@@ -32,14 +32,6 @@
       "artifact": "自动操作助手.exe",
       "runner": "windows-latest",
       "ascii_name": "zidongcaozuozhushou"
-    },
-    {
-      "name": "",
-      "dir": "desktop/",
-      "kind": "go-exe",
-      "artifact": ".exe",
-      "runner": "windows-latest",
-      "ascii_name": ""
     }
   ]
 }
