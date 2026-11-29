@@ -14,7 +14,6 @@
 | `auto-backup.yml` | 读 `build-manifest.json` 清单，自动打包软件并**新增独立 Release**（每次新增、永不覆盖） |
 | `透明橡皮擦.yml` | 专门负责把「透明橡皮擦」打包成 Windows exe |
 | `自动操作助手.yml` | 专门负责自检并把「自动操作助手」打包成 `自动操作助手.exe` |
-| `.yml` | 专门负责编译验证并把「」打包成 GUI + CLI 两个 Artifact（Release 人工更新） |
 | `README.md` | 就是这份说明 |
 
 ## 生成的文件在哪里
