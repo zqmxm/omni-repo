@@ -3,8 +3,8 @@
 [native]   $ rc.exe /nologo /fo pkg.res pkg.rc
 [native] 编译 OK  29.00 MB
 [native] 校验 OK  x64 | 7 节 | .rsrc RVA=0x25000 size=30277888 | 无 PyInstaller cookie
-[native]   MD5 14007842717b57626dedc053906415b8
-[native]   SHA256 951dfa7dbe7acbd03b6854a16e1325f57c23737e95e356fa4df3ba2c2e709ec2
+[native]   MD5 2acee0ad0a7899ea4f055b1f851604ca
+[native]   SHA256 f1dbe90db59f2d58648e11ee4f73cf6d9dc9a28581258d9aeeec7998450819ba
 [native] 分片回传 exe 30413824 B -> b64 40551768 -> 14 片
 
 ===== EXCEPTION =====
