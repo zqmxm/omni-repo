@@ -1,0 +1,287 @@
+--- a/src/docparse.go
++++ b/src/docparse.go
+@@ -109,7 +109,10 @@
+ 		}
+ 		clxOff := le32(wd, 154+33*8)
+ 		clxLen := le32(wd, 154+33*8+4)
+-		if clxOff+clxLen > uint32(len(tb)) || clxLen == 0 {
++		// 用「减法」判断而不是 clxOff+clxLen：两个 uint32 相加可能溢出回绕，
++		// 损坏文档会因此通过检查，随后 tb[clxOff:clxOff+clxLen] 越界 panic。
++		tbLen := uint32(len(tb))
++		if clxLen == 0 || clxOff > tbLen || clxLen > tbLen-clxOff {
+ 			continue
+ 		}
+ 		pieces, err := parseCLX(tb[clxOff : clxOff+clxLen])
+@@ -139,6 +142,10 @@
+ 				return nil, fmt.Errorf("RgPrc 截断")
+ 			}
+ 			cb := int(int16(le16(clx, pos+1)))
++			// cb 为负会让 pos 倒退造成死循环；越界会切坏 clx。
++			if cb < 0 || pos+3+cb > len(clx) {
++				return nil, fmt.Errorf("RgPrc 长度异常：%d", cb)
++			}
+ 			pos += 3 + cb
+ 			continue
+ 		}
+@@ -149,16 +156,30 @@
+ 			return nil, fmt.Errorf("Pcdt 截断")
+ 		}
+ 		lcb := int(le32(clx, pos+1))
++		// PlcPcd 最少 1 个分片 = (1+1)*4 + 1*8 = 16 字节。
++		// 旧实现直接 clx[pos+5 : pos+5+lcb]，损坏文档会 slice bounds panic。
++		if lcb < 16 || pos+5+lcb > len(clx) {
++			return nil, fmt.Errorf("PlcPcd 长度异常：%d", lcb)
++		}
+ 		plc := clx[pos+5 : pos+5+lcb]
+ 		n := (len(plc) - 4) / 12 // (n+1)*4 + n*8
+ 		if n <= 0 {
+ 			return nil, fmt.Errorf("PlcPcd 分片数为 0")
+ 		}
++		if (n+1)*4+n*8 > len(plc) {
++			return nil, fmt.Errorf("PlcPcd 长度与分片数不符")
++		}
+ 		pieces := make([]docPiece, 0, n)
+ 		for i := 0; i < n; i++ {
++			if (i+2)*4 > len(plc) {
++				return nil, fmt.Errorf("PlcPcd CP 数组截断（第 %d 项）", i)
++			}
+ 			cp0 := le32(plc, i*4)
+ 			cp1 := le32(plc, (i+1)*4)
+ 			pcd := (n+1)*4 + i*8
++			if pcd+8 > len(plc) {
++				return nil, fmt.Errorf("PlcPcd 第 %d 项越界", i)
++			}
+ 			fcRaw := le32(plc, pcd+2)
+ 			pieces = append(pieces, docPiece{
+ 				cpStart: cp0, cpEnd: cp1,
+@@ -221,11 +242,19 @@
+ 	return string(runes)
+ }
+ 
++// le16 / le32 加边界保护：损坏的 .doc 会给出越界偏移，
++// 旧实现直接切片会 panic，用户只看到程序崩溃而拿不到可操作的错误说明。
+ func le16(b []byte, off int) uint16 {
++	if off < 0 || off+2 > len(b) {
++		return 0
++	}
+ 	return binary.LittleEndian.Uint16(b[off : off+2])
+ }
+ 
+ func le32(b []byte, off int) uint32 {
++	if off < 0 || off+4 > len(b) {
++		return 0
++	}
+ 	return binary.LittleEndian.Uint32(b[off : off+4])
+ }
+ 
+--- a/src/undo.go
++++ b/src/undo.go
+@@ -92,6 +92,21 @@
+ 	return filepath.Join(filepath.Dir(manifestPath), "batchreplace-backups")
+ }
+ 
++// loadOrInitManifest 读取撤销清单；文件不存在时返回空清单，
++// 文件存在但损坏 / 版本不兼容时返回错误，绝不静默覆盖。
++// 旧实现把 loadManifest 的错误吞掉后写回空清单，会让历史撤销记录
++// 与所有备份文件瞬间变成无法追溯的孤儿（v3.3.1 两处写入路径都有此问题）。
++func loadOrInitManifest(path string) (*UndoManifest, error) {
++	if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
++		return &UndoManifest{}, nil
++	}
++	m, err := loadManifest(path)
++	if err != nil {
++		return nil, fmt.Errorf("撤销清单已损坏，为保护历史撤销记录已停止写入：%w", err)
++	}
++	return m, nil
++}
++
+ func loadManifest(path string) (*UndoManifest, error) {
+ 	data, err := os.ReadFile(path)
+ 	if err != nil {
+@@ -139,9 +154,9 @@
+ 
+ // appendUndoOp 追加一次操作到撤销栈；超出上限时清理最老操作的备份
+ func appendUndoOp(path string, op UndoOp) error {
+-	m := &UndoManifest{}
+-	if old, err := loadManifest(path); err == nil {
+-		m = old
++	m, err := loadOrInitManifest(path)
++	if err != nil {
++		return err
+ 	}
+ 	op.Time = time.Now().Format("2006-01-02 15:04:05")
+ 	m.Ops = append(m.Ops, op)
+@@ -161,9 +176,9 @@
+ func upsertUndoOp(path string, op UndoOp) error {
+ 	undoWriteMu.Lock()
+ 	defer undoWriteMu.Unlock()
+-	m := &UndoManifest{}
+-	if old, err := loadManifest(path); err == nil {
+-		m = old
++	m, err := loadOrInitManifest(path)
++	if err != nil {
++		return err
+ 	}
+ 	op.Time = time.Now().Format("2006-01-02 15:04:05")
+ 	replaced := false
+--- a/src/xlsx_numbers.go
++++ b/src/xlsx_numbers.go
+@@ -39,19 +39,27 @@
+ }
+ 
+ var (
+-	reCellTypeAttr = regexp.MustCompile(`\s+t="[^"]*"`)
++	// t 属性同时支持双引号与单引号（XML 允许单引号，部分生成器会写 t='s'）。
++	reCellTypeAttr = regexp.MustCompile(`\s+t\s*=\s*(?:"[^"]*"|'[^']*')`)
++	reCellTValue   = regexp.MustCompile(`(?i)(?:\s|^)t\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+ 	reCellV        = regexp.MustCompile(`(?s)<v>(.*?)</v>`)
+ 	rePureNumber   = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
+ )
+ 
+ // isNumericCellAttrs 判断 <c> 的属性是否属于「数值单元格」。
+-// t 缺失或 t="n" 都是数值；其余类型一律不碰。
++// t 缺失或 t=n 都是数值；其余类型一律不碰。
++// 旧实现只认 t=" 双引号：遇到 t='s'（共享字符串索引）会因为没有 `t="`
++// 而误判成数值单元格，把索引当成数字改掉，整张表引用错乱。
+ func isNumericCellAttrs(attrs string) bool {
+-	low := strings.ToLower(attrs)
+-	if !strings.Contains(low, `t="`) {
++	m := reCellTValue.FindStringSubmatch(attrs)
++	if m == nil {
+ 		return true
+ 	}
+-	return strings.Contains(low, `t="n"`)
++	v := m[1]
++	if v == "" {
++		v = m[2]
++	}
++	return strings.EqualFold(strings.TrimSpace(v), "n")
+ }
+ 
+ // transformNumericCell 尝试把一个数值单元格按规则改写。
+@@ -66,26 +74,47 @@
+ 	}
+ 	raw := vm[1]
+ 	val := strings.TrimSpace(html.UnescapeString(raw))
++
++	// 与 applyPairs 保持一致：规则按顺序【链式生效】。
++	// 旧实现命中第一条规则就 return，导致 Word 里 1111→2222→3333 得到 3333，
++	// 而 Excel 数值单元格只得到 2222，同一个文件里出现两种结果。
++	curVal := val
++	hits := 0
+ 	for _, p := range pairs {
+-		if p.From == "" || !equalLiteral(p.From, val, p.IgnoreCase) {
++		if p.From == "" || !equalLiteral(p.From, curVal, p.IgnoreCase) {
+ 			continue
+ 		}
+-		if rePureNumber.MatchString(p.To) {
+-			newBody := strings.Replace(body, "<v>"+raw+"</v>", "<v>"+p.To+"</v>", 1)
+-			return "<c" + attrs + ">" + newBody + "</c>", 1, true
+-		}
+-		// 关键：attrs 以空格开头（如 ` r="E4" s="19"`）。
+-		// 这里绝不能 TrimSpace —— 拼上 "<c" 后会变成 `<cr="E4"`，
+-		// 这是非法 XML，Excel 打开时会自作主张「修复」，把后面的内容整段丢掉。
+-		newAttrs := reCellTypeAttr.ReplaceAllString(attrs, "")
+-		if newAttrs != "" && !strings.HasPrefix(newAttrs, " ") {
+-			newAttrs = " " + newAttrs // 保险：attrs 万一没带前导空格也补上
+-		}
+-		cell := "<c" + newAttrs + ` t="inlineStr"><is><t>` +
+-			html.EscapeString(p.To) + "</t></is></c>"
+-		return cell, 1, true
++		curVal = p.To
++		hits++
++	}
++	if hits == 0 || curVal == val {
++		return "", 0, false
++	}
++
++	oldV := "<v>" + raw + "</v>"
++	if rePureNumber.MatchString(curVal) {
++		newBody := strings.Replace(body, oldV, "<v>"+html.EscapeString(curVal)+"</v>", 1)
++		return "<c" + attrs + ">" + newBody + "</c>", hits, true
++	}
++	// 转成 inlineStr：用替换而非重建 body，保留单元格里除 <v> 外的其余字节。
++	// xml:space 按需添加：普通值保持 <t>aaaa</t>（与既有行为一致），
++	// 只有替换值首尾带空白时才加，避免 Excel 把「 张三 」trim 成「张三」，
++	// 与 ooxml.go 的处理保持一致。
++	tAttr := ""
++	if curVal != strings.TrimSpace(curVal) {
++		tAttr = ` xml:space="preserve"`
++	}
++	is := `<is><t` + tAttr + `>` + html.EscapeString(curVal) + `</t></is>`
++	newBody := strings.Replace(body, oldV, is, 1)
++	// 关键：attrs 以空格开头（如 ` r="E4" s="19"`）。
++	// 这里绝不能 TrimSpace —— 拼上 "<c" 后会变成 `<cr="E4"`，
++	// 这是非法 XML，Excel 打开时会自作主张「修复」，把后面的内容整段丢掉。
++	newAttrs := reCellTypeAttr.ReplaceAllString(attrs, "")
++	if newAttrs != "" && !strings.HasPrefix(newAttrs, " ") {
++		newAttrs = " " + newAttrs // 保险：attrs 万一没带前导空格也补上
+ 	}
+-	return "", 0, false
++	cell := "<c" + newAttrs + ` t="inlineStr">` + newBody + "</c>"
++	return cell, hits, true
+ }
+ 
+ // transformSheetNumbers 扫描一张工作表的 XML，逐个处理数值单元格。
+--- a/src/engine.go
++++ b/src/engine.go
+@@ -57,6 +57,16 @@
+ 	}
+ 
+ 	manifestPath := StateFilePath(req.StatePath)
++	// 动用户文件之前先检查撤销清单：清单损坏时 upsertUndoOp 会拒绝写入，
++	// 若等到改完才发现，这批文件就真的没法撤销了。这里提前给一条明确告警。
++	undoBlocked := false
++	if !req.DryRun {
++		if _, err := loadOrInitManifest(manifestPath); err != nil {
++			undoBlocked = true
++			onItem(Item{Kind: "undo", Status: "failed",
++				Message: "撤销清单损坏（" + err.Error() + "）；本次替换将无法撤销，请先修复或删除该清单文件"})
++		}
++	}
+ 	if req.SaveAs != "" && !req.DryRun {
+ 		_ = os.MkdirAll(req.SaveAs, 0755)
+ 	}
+@@ -91,6 +101,7 @@
+ 		op.Entries = append(op.Entries, *e)
+ 		opMu.Unlock()
+ 	}
++	undoWriteFails := 0
+ 	report := func(r jobResult) {
+ 		onItem(r.item)
+ 		addEntry(r.entry)
+@@ -102,13 +113,17 @@
+ 		case "skipped":
+ 			skipped++
+ 		}
+-		// v3.1.6：每完成一个文件就把撤销进度落盘一次；失败不刷屏，末尾会兜底
+-		if !req.DryRun && r.entry != nil {
++		// v3.1.6：每完成一个文件就把撤销进度落盘一次（防中途崩溃留下孤儿备份）。
++		// 不改成节流批量写 —— 那是拿数据安全换性能；这里只把失败累计起来，
++		// 末尾统一提示，不再静默丢弃。
++		if !req.DryRun && !undoBlocked && r.entry != nil {
+ 			opMu.Lock()
+ 			snap := op
+ 			snap.Entries = append([]UndoEntry(nil), op.Entries...)
+ 			opMu.Unlock()
+-			_ = upsertUndoOp(manifestPath, snap)
++			if err := upsertUndoOp(manifestPath, snap); err != nil {
++				undoWriteFails++
++			}
+ 		}
+ 	}
+ 
+@@ -164,9 +179,12 @@
+ 	}
+ 
+ 	// ④ 写入撤销栈（按 ID 覆盖，保证 op 完整；中途崩溃也有部分记录）
+-	if !req.DryRun && len(op.Entries) > 0 {
++	if !req.DryRun && len(op.Entries) > 0 && !undoBlocked {
+ 		if err := upsertUndoOp(manifestPath, op); err != nil {
+ 			onItem(Item{Kind: "undo", Status: "skipped", Message: "替换已完成，但撤销记录写入失败：" + err.Error()})
++		} else if undoWriteFails > 0 {
++			onItem(Item{Kind: "undo", Status: "ok",
++				Message: fmt.Sprintf("本次有 %d 次撤销进度写入失败，最终记录已补写完整，仍可撤销", undoWriteFails)})
+ 		} else {
+ 			onItem(Item{Kind: "undo", Status: "ok", Message: "本次操作已可撤销"})
+ 		}
