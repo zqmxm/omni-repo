@@ -1,0 +1,15 @@
+[native]   OK md5 7407811f1e4d
+[native] 重打包 OK  227 文件  28.88 MB  全 ASCII 路径
+[native]   $ rc.exe /nologo /fo pkg.res pkg.rc
+[native] 编译 OK  29.00 MB
+[native] 校验 OK  x64 | 7 节 | .rsrc RVA=0x25000 size=30277888 | 无 PyInstaller cookie
+[native]   MD5 14007842717b57626dedc053906415b8
+[native]   SHA256 951dfa7dbe7acbd03b6854a16e1325f57c23737e95e356fa4df3ba2c2e709ec2
+[native] 分片回传 exe 30413824 B -> b64 40551768 -> 14 片
+
+===== EXCEPTION =====
+Traceback (most recent call last):
+    main()
+    step5_push_shards(exe)
+    log("  %d/%d" % (i + 1, len(parts)), flush=True)
+TypeError: log() got an unexpected keyword argument 'flush'
