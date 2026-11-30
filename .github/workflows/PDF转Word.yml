@@ -1,0 +1,64 @@
+name: 打包 PDF转Word EXE
+
+on:
+  push:
+    branches: [pdf2word-optimized-exe]
+    paths:
+      - "desktop/PDF转Word/**"
+      - ".github/workflows/PDF转Word.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 安装依赖
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r "desktop/PDF转Word/requirements.txt" "pyinstaller>=6,<7"
+
+      - name: 语法自检
+        shell: bash
+        working-directory: desktop/PDF转Word
+        run: |
+          python -m py_compile pdf2word_gui.py
+          python -c "import pymupdf, docx, PIL, lxml, PySide6; print('deps ok')"
+
+      - name: 打包单文件 exe
+        shell: bash
+        working-directory: desktop/PDF转Word
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed             --name "PDF转Word"             --collect-all PySide6             --hidden-import pymupdf             --hidden-import docx             --hidden-import lxml             pdf2word_gui.py
+          ls -lh "dist/PDF转Word.exe"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF转Word-exe
+          path: desktop/PDF转Word/dist/PDF转Word.exe
+          if-no-files-found: error
+
+      - name: 挂到 Release（可直接下载）
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: PDF转Word-v1.0.0-${{ github.run_id }}
+          name: PDF转Word v1.0.0（优化版）
+          body: |
+            PDF / Word 互转工具，基于全部优化后的源码由 Windows CI 编译。
+            单文件 exe，双击即用，无需安装 Python 或 Office。
+          files: desktop/PDF转Word/dist/PDF转Word.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
