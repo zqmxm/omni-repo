@@ -1,0 +1,13 @@
+[v2] repack 227 files 28.77 MB
+[v2]   $ rc.exe /nologo /fo pkg.res pkg.rc
+[v2]   $ cl.exe /nologo /O1 /MT /utf-8 /DUNICODE /D_UNICODE check.c /link /SUBSYSTEM:WINDOWS,5.01 /OSVERSION:5.1 /MACHINE:X86 /RELEASE /OUT:check.exe user32.lib kernel32.lib advapi32.lib
+[v2] check.exe 0.11 MB
+[v2] verify check.exe x86 PE32 | 5 节 | subsystem=2 | OS=5 Subsys=5 | checksum=0x297eb
+[v2]   MD5 33bc8bb1576b9b6124c6c9237af7adec
+[v2]   内嵌 zip 逐字节在 exe 内 | 无 PyInstaller
+[v2]   MD5 3944df92e22dc1e17a7fbb6a6a9860cc
+[v2]   REF_OK 1a7458c4c5
+[v2]   REF_OK 8d2646fb17
+
+===== EXCEPTION =====
+OK
