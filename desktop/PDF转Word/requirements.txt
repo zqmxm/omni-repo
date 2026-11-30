@@ -1,0 +1,10 @@
+# 运行与打包依赖（Windows / CI 用）
+# PDF/Word 读写
+pymupdf>=1.24,<3
+python-docx>=1.1,<2
+lxml>=5
+Pillow>=10
+# 图形界面
+PySide6>=6.6,<7
+# 本机 Word 自动化（仅 Windows，缺失时自动走内置引擎，不影响运行）
+pywin32>=306; sys_platform == "win32"

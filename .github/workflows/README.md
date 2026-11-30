@@ -11,6 +11,7 @@
 | `ci.yml` | 每次上传代码都跑一遍检查，确认没写错 |
 | `android.yml` | 自动把最小安卓模板打包成 APK 安装包 |
 | `自动抠图.yml` | 专门负责检查算法、把「自动抠图」打包成 `自动抠图.apk` |
+| `PDF转Word.yml` | 专门负责跑 8 项回归测试、把「PDF转Word」打成单文件 Windows exe |
 | `auto-backup.yml` | 读 `build-manifest.json` 清单，自动打包软件并**新增独立 Release**（每次新增、永不覆盖） |
 | `透明橡皮擦.yml` | 专门负责把「透明橡皮擦」打包成 Windows exe |
 | `自动操作助手.yml` | 专门负责自检并把「自动操作助手」打包成 `自动操作助手.exe` |

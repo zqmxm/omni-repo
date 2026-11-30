@@ -84,3 +84,11 @@ CI 用 `actions/setup-go@v5` + `go test` + 上面的构建命令，参考 `.gith
 这两个都是**已经产出成品的归档**：源码在本目录，exe 只在 Release（仓库不收二进制）。成品含内置中文 OCR 模型 / 纯本地文件操作，CI 无法重建，所以没接 `build-manifest.json` 自动构建，也没加 workflow；后续每次更新都会**新增一个独立 Release**，历史保留。
 
 两个目录里都有 `README.md`（怎么用、每个文件是什么）、`VERSION`、`CHECKSUMS.md`（成品校验值）。「夸克扫描王批量处理/历史版本/」放的是已作废的中间版源码，只备查，不要拿去编译。
+
+## PDF转Word（PDF 与 Word 互转，PySide6 图形界面）
+
+- 目录：`desktop/PDF转Word/`
+- 依赖：`requirements.txt`（PySide6 + PyMuPDF + python-docx 等）
+- 自检：`python -m unittest discover -s tests -v`
+- 打包：`python build.py` 或双击 `build.bat`，产物 `dist/PDF转Word.exe`
+- CI：`.github/workflows/PDF转Word.yml` 在 Windows 上自动测试并出单文件 exe

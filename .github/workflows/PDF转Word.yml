@@ -1,0 +1,46 @@
+name: 构建 PDF转Word EXE
+
+on:
+  push:
+    paths:
+      - "desktop/PDF转Word/**"
+      - ".github/workflows/PDF转Word.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: 安装依赖
+        run: pip install -r "desktop/PDF转Word/requirements.txt" "pyinstaller>=6,<7"
+      - name: 自检（8 项核心回归）
+        working-directory: desktop/PDF转Word
+        run: python -m unittest discover -s tests -v
+      - name: 打包单文件 exe
+        working-directory: desktop/PDF转Word
+        run: python build.py
+      - name: 校验产物是 Windows PE 且非空
+        shell: bash
+        run: |
+          F="desktop/PDF转Word/dist/PDF转Word.exe"
+          test -s "$F" || { echo "产物为空"; exit 1; }
+          head -c 2 "$F" | grep -q "MZ" || { echo "不是 Windows PE"; exit 1; }
+          ls -lh "$F"
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF转Word-Windows-x64
+          path: desktop/PDF转Word/dist/PDF转Word.exe
+          if-no-files-found: error
+          retention-days: 30

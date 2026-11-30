@@ -33,6 +33,14 @@
       "artifact": "自动操作助手.exe",
       "runner": "windows-latest",
       "ascii_name": "zidongcaozuozhushou"
+    },
+    {
+      "name": "PDF转Word",
+      "dir": "desktop/PDF转Word",
+      "kind": "python-exe",
+      "artifact": "PDF转Word.exe",
+      "runner": "windows-latest",
+      "ascii_name": "pdf2word"
     }
   ],
   "_备份规则": "v2 永不覆盖：每次 publish / 每次 push 触发 auto-backup 都生成全局唯一 tag，历史 Release 一律保留，不删不覆盖"
