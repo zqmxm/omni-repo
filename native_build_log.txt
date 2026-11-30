@@ -3,13 +3,60 @@
 [native]   $ rc.exe /nologo /fo pkg.res pkg.rc
 [native] 编译 OK  29.00 MB
 [native] 校验 OK  x64 | 7 节 | .rsrc RVA=0x25000 size=30277888 | 无 PyInstaller cookie
-[native]   MD5 2acee0ad0a7899ea4f055b1f851604ca
-[native]   SHA256 f1dbe90db59f2d58648e11ee4f73cf6d9dc9a28581258d9aeeec7998450819ba
+[native]   MD5 fab683ff0f22b1183334b55a84c70a39
+[native]   SHA256 1a599aa4b7f64d9206cb86de659122da0b9a379116e96d78cb5d02e3a84b6d8b
 [native] 分片回传 exe 30413824 B -> b64 40551768 -> 14 片
+[native]   5/14
+[native]   10/14
+[native]   14/14
 
 ===== EXCEPTION =====
 Traceback (most recent call last):
+    api("POST", "/git/refs", {"ref": ref, "sha": c["sha"]})
+    with urllib.request.urlopen(q, timeout=timeout) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 215, in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 521, in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 630, in http_response
+    response = self.parent.error(
+               ^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 559, in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 492, in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 639, in http_error_default
+    raise HTTPError(req.full_url, code, msg, hdrs, fp)
+urllib.error.HTTPError: HTTP Error 422: Unprocessable Entity
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
     main()
     step5_push_shards(exe)
-    log("  %d/%d" % (i + 1, len(parts)), flush=True)
-TypeError: log() got an unexpected keyword argument 'flush'
+    api("PATCH", "/git/refs/" + ref, {"sha": c["sha"], "force": True})
+    with urllib.request.urlopen(q, timeout=timeout) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 215, in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 521, in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 630, in http_response
+    response = self.parent.error(
+               ^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 559, in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 492, in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+  File "C:\hostedtoolcache\windows\Python\3.12.10\x64\Lib\urllib\request.py", line 639, in http_error_default
+    raise HTTPError(req.full_url, code, msg, hdrs, fp)
+urllib.error.HTTPError: HTTP Error 422: Unprocessable Entity
