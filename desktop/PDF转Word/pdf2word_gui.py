@@ -4,7 +4,8 @@
 
 功能：
 - PDF 转 Word：高清图片版，版式 100% 还原，默认 300 dpi
-- Word 转 PDF：优先使用本机 Word 引擎；无 Word 时支持本工具生成的图片版 Word 兜底
+- Word 转 PDF：先排出版式，再统一栅格化成【图片版 PDF】
+  —— 每页一张整页图，无文字层，文字不可选中、不可编辑、不可搜索
 - 支持拖入 / 添加多个文件，也可把文件直接拖到 EXE 图标上启动
 - 默认输出到桌面
 """
@@ -15,6 +16,7 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import threading
 import traceback
 import zipfile
@@ -342,8 +344,116 @@ def _image_order_key(name):
     return int(match.group(1)) if match else 0
 
 
-def convert_word_to_pdf(word_path, out_dir, log=None, progress=None):
-    """Word 转 PDF：优先本机 Word 引擎，失败时对图片版 Word 做兜底。"""
+
+# ---- Word 转 PDF：统一栅格化成图片版 -----------------------------------------
+# 设计：不管用哪种引擎（本机 Word COM / 内置排版），都先得到「版式 PDF」中间产物，
+# 再逐页栅格化成图片写进最终 PDF。这样交付物永远是图片格式，文字不可选中/编辑。
+# 优化：中间页若「无文字且恰好一张整页图」（本工具生成的图片版 Word 就是这种），
+# 直接把原图字节搬过去，不做二次重采样，画质无损。
+
+IMAGE_DPI_DEFAULT = 300
+
+
+def render_pdf_as_image_pdf(src_pdf, out_pdf, dpi=IMAGE_DPI_DEFAULT,
+                            log=None, progress=None, name=None):
+    """把一份版式 PDF 逐页栅格化，输出【图片版 PDF】。
+
+    - 每页保持原页面尺寸，整页铺一张图
+    - 成品不含任何文字层（get_text() 为空），不可选中/编辑/搜索
+    - 已是「整页单图」的页直接搬原图，不二次压缩
+    """
+    log = log or (lambda message: None)
+    progress = progress or (lambda current, total, name: None)
+    name = name or os.path.basename(src_pdf)
+    if not os.path.isfile(src_pdf):
+        raise FileNotFoundError("找不到中间版式文件：{}".format(src_pdf))
+    if dpi <= 0:
+        raise ValueError("图片清晰度 dpi 必须为正数")
+
+    with fitz.open(src_pdf) as src:
+        total = src.page_count
+        if total == 0:
+            raise ValueError("版式 PDF 没有任何页面，无法转图片版")
+
+        # 按每页真实尺寸累加估算内存，高 dpi 多页时提前提示
+        est_pixels = 0.0
+        for page in src:
+            est_pixels += (page.rect.width / 72.0 * dpi) * (page.rect.height / 72.0 * dpi)
+        if est_pixels > 600_000_000:
+            log("  提示：{} 页 × {} dpi 较高，可能占用较多内存，请耐心等待".format(total, dpi))
+
+        matrix = fitz.Matrix(dpi / 72.0, dpi / 72.0)
+        with fitz.open() as out:
+            for index, page in enumerate(src, 1):
+                rect = page.rect
+                new_page = out.new_page(width=rect.width, height=rect.height)
+                has_text = bool(page.get_text().strip())
+                images = page.get_images(full=True)
+
+                if not has_text and len(images) == 1:
+                    # 整页单图：原样搬图，避免二次栅格化损失画质
+                    try:
+                        info = src.extract_image(images[0][0])
+                        data = info.get("image")
+                        if not data:
+                            raise ValueError("空图片")
+                        new_page.insert_image(new_page.rect, stream=data,
+                                              keep_proportion=False)
+                    except Exception:
+                        pix = page.get_pixmap(matrix=matrix, alpha=False,
+                                              colorspace=fitz.csRGB)
+                        new_page.insert_image(new_page.rect,
+                                              stream=pix.tobytes("png"),
+                                              keep_proportion=False)
+                else:
+                    # 含文字 / 表格 / 多图的页：整页渲染成一张图
+                    pix = page.get_pixmap(matrix=matrix, alpha=False,
+                                          colorspace=fitz.csRGB)
+                    new_page.insert_image(new_page.rect,
+                                          stream=pix.tobytes("png"),
+                                          keep_proportion=False)
+
+                log("  已转图片第 {}/{} 页".format(index, total))
+                progress(index, total, name)
+            out.save(out_pdf)
+
+    verify_image_pdf(out_pdf, expected_pages=total)
+    log("图片版校验通过：{} 页全部无文字层、每页含整页图".format(total))
+    return out_pdf
+
+
+def verify_image_pdf(pdf_path, expected_pages):
+    """校验成品确实是图片版：页数一致、每页有图、没有任何文字层。
+
+    不合格就删除坏文件，绝不交付「看起来是图片、其实还能选中文字」的半成品。
+    """
+    try:
+        with fitz.open(pdf_path) as doc:
+            if doc.page_count != expected_pages:
+                raise ValueError("页数 {} != 期望 {}".format(doc.page_count, expected_pages))
+            for index, page in enumerate(doc, 1):
+                if page.get_text().strip():
+                    raise ValueError("第 {} 页仍含文字层（可编辑），不是纯图片版".format(index))
+                if len(page.get_images(full=True)) < 1:
+                    raise ValueError("第 {} 页没有整页图片".format(index))
+    except Exception as exc:
+        try:
+            os.remove(pdf_path)
+        except Exception:
+            pass
+        raise ValueError("图片版校验失败，已删除不合格文件：{}".format(exc))
+
+def convert_word_to_pdf(word_path, out_dir, log=None, progress=None,
+                        image_dpi=IMAGE_DPI_DEFAULT):
+    """Word 转【图片版 PDF】。
+
+    流程固定两步，交付物永远是图片格式：
+      1) 排出版式 PDF（中间文件）：
+         - 优先本机 Word/WPS COM 引擎，版式最准确
+         - 没有 Word 时走内置引擎（支持图片版 Word、文字/表格 Word）
+      2) 把中间 PDF 逐页栅格化成整页图，写成最终图片版 PDF
+    中间文件转换结束立即删除，不留在输出目录。
+    """
     log = log or (lambda message: None)
     progress = progress or (lambda current, total, name: None)
     if not os.path.isfile(word_path):
@@ -355,54 +465,77 @@ def convert_word_to_pdf(word_path, out_dir, log=None, progress=None):
     os.makedirs(out_dir, exist_ok=True)
     output_path = unique_output_path(out_dir, word_path, ext=".pdf")
     name = os.path.basename(word_path)
-    log("正在处理：{}".format(name))
+    log("正在处理：{}（输出为图片版 PDF）".format(name))
 
-    # 方案一：本机 Word/WPS 自动化，版式最准确。
+    # 中间版式 PDF 放在输出目录的隐藏临时文件，finally 一定清理
+    fd, layout_pdf = tempfile.mkstemp(
+        prefix=".p2w_layout_", suffix=".pdf", dir=out_dir)
+    os.close(fd)
+
     try:
-        import pythoncom
-        import win32com.client as wc
-
-        pythoncom.CoInitialize()
-        word = None
-        document = None
+        # ---- 第一步：排出版式 ----
         try:
-            word = wc.DispatchEx("Word.Application")
-            word.Visible = False
-            word.DisplayAlerts = 0
-            document = word.Documents.Open(
-                os.path.abspath(word_path),
-                ReadOnly=True,
-                AddToRecentFiles=False,
-            )
-            document.ExportAsFixedFormat(
-                OutputFileName=os.path.abspath(output_path),
-                ExportFormat=17,  # wdExportFormatPDF
-            )
-            log("  已用本机 Word 引擎导出 PDF")
-            progress(1, 1, name)
-            return output_path
-        finally:
-            if document is not None:
-                try:
-                    document.Close(False)
-                except Exception:
-                    pass
-            if word is not None:
-                try:
-                    word.Quit()
-                except Exception:
-                    pass
-            pythoncom.CoUninitialize()
-    except Exception as exc:
-        log("  本机 Word 引擎不可用，尝试内置兜底：{}".format(exc))
+            import pythoncom
+            import win32com.client as wc
 
-    # 方案二：无 Word 引擎时的内置排版兜底（不依赖任何系统字体/软件）。
-    try:
-        return _convert_docx_to_pdf_builtin(
-            word_path, output_path, log=log, progress=progress, name=name
+            pythoncom.CoInitialize()
+            word = None
+            document = None
+            try:
+                word = wc.DispatchEx("Word.Application")
+                word.Visible = False
+                word.DisplayAlerts = 0
+                document = word.Documents.Open(
+                    os.path.abspath(word_path),
+                    ReadOnly=True,
+                    AddToRecentFiles=False,
+                )
+                document.ExportAsFixedFormat(
+                    OutputFileName=os.path.abspath(layout_pdf),
+                    ExportFormat=17,  # wdExportFormatPDF
+                )
+                log("  已用本机 Word 引擎排出准确版式")
+            finally:
+                if document is not None:
+                    try:
+                        document.Close(False)
+                    except Exception:
+                        pass
+                if word is not None:
+                    try:
+                        word.Quit()
+                    except Exception:
+                        pass
+                pythoncom.CoUninitialize()
+        except Exception as exc:
+            log("  本机 Word 引擎不可用，使用内置排版：{}".format(exc))
+            if os.path.exists(layout_pdf):
+                try:
+                    os.remove(layout_pdf)
+                except Exception:
+                    pass
+            _convert_docx_to_pdf_builtin(
+                word_path, layout_pdf, log=log, progress=progress,
+                name=name, final=False,
+            )
+
+        if not os.path.isfile(layout_pdf) or os.path.getsize(layout_pdf) == 0:
+            raise ValueError("版式排版失败，没有生成中间 PDF")
+
+        # ---- 第二步：统一栅格化成图片版 ----
+        log("  正在把版式转成图片版（{} dpi）…".format(image_dpi))
+        render_pdf_as_image_pdf(
+            layout_pdf, output_path, dpi=image_dpi,
+            log=log, progress=progress, name=name,
         )
-    except Exception as exc:
-        raise ValueError("Word 转 PDF 失败：{}".format(exc))
+        log("已生成：{}".format(output_path))
+        return output_path
+    finally:
+        if os.path.exists(layout_pdf):
+            try:
+                os.remove(layout_pdf)
+            except Exception:
+                pass
 
 
 
@@ -660,13 +793,17 @@ def _layout_content(document, archive, pdf, log, progress, name,
 
     return pdf
 
-def _convert_docx_to_pdf_builtin(word_path, output_path, log, progress, name):
+def _convert_docx_to_pdf_builtin(word_path, output_path, log, progress, name,
+                                 final=True):
     """纯 Python 把 docx 转成 PDF，无需安装 Word 或任何字体。
 
     - 锚定图片版 Word（本工具生成）：按页面尺寸把页图逐张写成 PDF 页。
       即使用户在 Word 里后加了文字/批注，页图也不会丢 —— 文字另起一页追加。
     - inline 图片版 Word（第三方工具生成）：按媒体文件逐张成页，兼容旧行为。
     - 普通 Word：按 body 原顺序排版段落、表格、图片。
+
+    final=False 时本函数只产出「版式 PDF」中间文件，由调用方再栅格化成图片版，
+    因此不打印「已生成」、不把中间文件当成交付物。
     """
     if os.path.splitext(word_path)[1].lower() != ".docx":
         raise ValueError("没有 Word 引擎时，仅支持 .docx 文件；.doc 请先另存为 .docx")
@@ -733,7 +870,8 @@ def _convert_docx_to_pdf_builtin(word_path, output_path, log, progress, name):
                 raise ValueError("文档里没有可导出的内容（既无文字、表格，也无图片）")
             pdf.save(output_path)
 
-    log("已生成：{}".format(output_path))
+    if final:
+        log("已生成：{}".format(output_path))
     return output_path
 
 
@@ -951,16 +1089,25 @@ class App(QMainWindow):
         pdf_layout.addLayout(dpi_row)
         root.addWidget(self.pdf_options)
 
-        # Word 转 PDF 说明
-        self.word_hint = QGroupBox(" Word 转 PDF 说明 ")
+        # Word 转 PDF 说明（成品固定为图片版）
+        self.word_hint = QGroupBox(" Word 转 PDF 选项 ")
         word_layout = QVBoxLayout(self.word_hint)
         hint = QLabel(
-            "优先使用本机 Word 引擎，版式最准确；\n"
-            "没有 Word 也能转：内置引擎支持文字版和图片版 Word，\n"
-            "不依赖系统字体。"
+            "成品是【图片版 PDF】：每页一张整页图，文字不可选中、不可编辑。\n"
+            "先排出准确版式（优先本机 Word，没装 Word 用内置引擎），再统一转成图片。"
         )
         hint.setWordWrap(True)
         word_layout.addWidget(hint)
+        word_dpi_row = QHBoxLayout()
+        word_dpi_row.addSpacing(2)
+        word_dpi_row.addWidget(QLabel("图片清晰度："))
+        self.word_dpi_combo = QComboBox()
+        self.word_dpi_combo.addItems(["150 dpi", "200 dpi", "300 dpi", "400 dpi"])
+        self.word_dpi_combo.setCurrentText("300 dpi")
+        self.word_dpi_combo.setFixedWidth(100)
+        word_dpi_row.addWidget(self.word_dpi_combo)
+        word_dpi_row.addStretch(1)
+        word_layout.addLayout(word_dpi_row)
         self.word_hint.setVisible(False)
         root.addWidget(self.word_hint)
 
@@ -1150,7 +1297,8 @@ class App(QMainWindow):
             return
 
         to_pdf = self._to_pdf()
-        dpi = 300 if to_pdf else int(self.dpi_combo.currentText().split()[0])
+        dpi = int(self.dpi_combo.currentText().split()[0])
+        image_dpi = int(self.word_dpi_combo.currentText().split()[0])
 
         self.busy = True
         self.start_button.setEnabled(False)
@@ -1162,18 +1310,18 @@ class App(QMainWindow):
         self.progress.setFormat("准备中…")
         self._log(
             "开始转换，共 {} 个文件，方向：{}".format(
-                len(files), "Word 转 PDF" if to_pdf else "PDF 转 Word"
+                len(files), "Word 转 PDF（图片版）" if to_pdf else "PDF 转 Word"
             )
         )
 
         worker = threading.Thread(
             target=self._worker,
-            args=(files, out_dir, to_pdf, dpi),
+            args=(files, out_dir, to_pdf, dpi, image_dpi),
             daemon=True,
         )
         worker.start()
 
-    def _worker(self, files, out_dir, to_pdf, dpi):
+    def _worker(self, files, out_dir, to_pdf, dpi, image_dpi):
         success = 0
         failed = 0
         outputs = []
@@ -1186,7 +1334,8 @@ class App(QMainWindow):
                     ),
                 )
                 if to_pdf:
-                    output = convert_word_to_pdf(path, out_dir, **common)
+                    output = convert_word_to_pdf(
+                        path, out_dir, image_dpi=image_dpi, **common)
                 else:
                     output = convert_one(path, out_dir, dpi=dpi, **common)
                 success += 1
@@ -1232,7 +1381,10 @@ def cli_main(argv):
     parser.add_argument("files", nargs="+", help="PDF 或 Word 文件路径")
     parser.add_argument("--to-pdf", action="store_true",
                         help="强制按 Word 转 PDF 处理（默认按文件后缀自动判断）")
-    parser.add_argument("--dpi", type=int, default=300, help="PDF 转 Word 渲染清晰度")
+    parser.add_argument("--dpi", type=int, default=300,
+                        help="PDF 转 Word 渲染清晰度")
+    parser.add_argument("--image-dpi", type=int, default=IMAGE_DPI_DEFAULT,
+                        help="Word 转 PDF 图片版清晰度（默认 300）")
     parser.add_argument("--out", default=desktop_path())
     args = parser.parse_args(argv)
 
@@ -1252,7 +1404,8 @@ def cli_main(argv):
         try:
             if to_pdf:
                 output = convert_word_to_pdf(
-                    path, args.out, log=lambda message: print(message))
+                    path, args.out, image_dpi=args.image_dpi,
+                    log=lambda message: print(message))
             else:
                 output = convert_one(
                     path, args.out, dpi=args.dpi,
@@ -1288,10 +1441,11 @@ def main():
 
     # 命令行参数直接可用，不再强制要求 --cli 前缀；
     # 拖到 EXE 图标上的文件路径不以 - 开头，不会被误判。
-    cli_flags = ("--to-pdf", "--dpi", "--out", "-h", "--help")
+    cli_flags = ("--to-pdf", "--dpi", "--image-dpi", "--out", "-h", "--help")
     looks_cli = bool(argv) and (
         argv[0] == "--cli"
-        or any(a in cli_flags or a.startswith(("--dpi=", "--out=")) for a in argv)
+        or any(a in cli_flags or a.startswith(
+            ("--dpi=", "--image-dpi=", "--out=")) for a in argv)
     )
     if looks_cli:
         rest = argv[1:] if argv[0] == "--cli" else argv

@@ -24,7 +24,7 @@ jobs:
           cache: pip
       - name: 安装依赖
         run: pip install -r "desktop/PDF转Word/requirements.txt" "pyinstaller>=6,<7"
-      - name: 自检（8 项核心回归）
+      - name: 自检（11 项核心回归）
         working-directory: desktop/PDF转Word
         run: python -m unittest discover -s tests -v
       - name: 打包单文件 exe

@@ -183,5 +183,64 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(any(f.endswith(".pdf") for f in files))
 
 
+    def test_word_to_pdf_is_image_only(self):
+        """v1.0.5：普通 Word 转出来的 PDF 必须是图片版，无文字层。"""
+        doc = Document()
+        doc.add_paragraph("甲方乙方合同条款 " * 30)
+        doc.add_paragraph("English terms image only. " * 8)
+        p = os.path.join(self.td, "w.docx")
+        doc.save(p)
+        out_dir = os.path.join(self.td, "o1")
+        os.makedirs(out_dir)
+        out = p2w.convert_word_to_pdf(p, out_dir, image_dpi=120,
+                                      log=quiet, progress=nop)
+        with fitz.open(out) as d:
+            texts = [pg.get_text().strip() for pg in d]
+            imgs = [len(pg.get_images(full=True)) for pg in d]
+            pages = d.page_count
+        self.assertGreater(pages, 0)
+        self.assertTrue(all(n >= 1 for n in imgs), imgs)
+        self.assertTrue(all(t == "" for t in texts), texts)
+        self.assertIsNone(p2w.verify_image_pdf(out, pages))
+        leftovers = [f for f in os.listdir(out_dir) if f.startswith(".p2w_layout_")]
+        self.assertEqual(leftovers, [])
+
+    def test_edited_image_word_all_pages_are_images(self):
+        """图片版 Word 加了文字后，所有页（含文字页）都必须是图片。"""
+        pdf = os.path.join(self.td, "s2.pdf")
+        with fitz.open() as d:
+            for i in range(2):
+                pg = d.new_page(width=595, height=842)
+                pg.insert_text((72, 100), "PAGE %d" % i, fontsize=24)
+            d.save(pdf)
+        img_docx = p2w.convert_one(pdf, self.td, dpi=120, log=quiet, progress=nop)
+        edited = Document(img_docx)
+        edited.add_paragraph("备注：已核对")
+        ep = os.path.join(self.td, "e2.docx")
+        edited.save(ep)
+        out_dir = os.path.join(self.td, "o2")
+        os.makedirs(out_dir)
+        out = p2w.convert_word_to_pdf(ep, out_dir, image_dpi=120,
+                                      log=quiet, progress=nop)
+        with fitz.open(out) as d:
+            texts = [pg.get_text().strip() for pg in d]
+            imgs = [len(pg.get_images(full=True)) for pg in d]
+            pages = d.page_count
+        self.assertGreaterEqual(pages, 3)
+        self.assertTrue(all(n >= 1 for n in imgs), imgs)
+        self.assertTrue(all(t == "" for t in texts), texts)
+
+    def test_verify_image_pdf_rejects_text_pdf(self):
+        """含文字层的 PDF 必须被校验拒绝并删除，不能当图片版交付。"""
+        p = os.path.join(self.td, "text.pdf")
+        with fitz.open() as d:
+            pg = d.new_page(width=595, height=842)
+            pg.insert_text((72, 100), "可编辑文字", fontname="china-s", fontsize=20)
+            d.save(p)
+        with self.assertRaises(ValueError):
+            p2w.verify_image_pdf(p, 1)
+        self.assertFalse(os.path.exists(p))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
