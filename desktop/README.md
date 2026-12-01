@@ -89,6 +89,6 @@ CI 用 `actions/setup-go@v5` + `go test` + 上面的构建命令，参考 `.gith
 
 - 目录：`desktop/PDF转Word/`
 - 依赖：`requirements.txt`（PySide6 + PyMuPDF + python-docx 等）
-- 自检：`python -m unittest discover -s tests -v`（11 项，含 Word→PDF 图片版校验）
+- 自检：`python -m unittest discover -s tests -v`（12 项，含 Word→PDF 图片版与小屏窗口几何）
 - 打包：`python build.py` 或双击 `build.bat`，产物 `dist/PDF转Word.exe`
 - CI：`.github/workflows/PDF转Word.yml` 在 Windows 上自动测试并出单文件 exe

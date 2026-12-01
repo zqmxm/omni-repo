@@ -242,5 +242,28 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(os.path.exists(p))
 
 
+    def test_default_window_fits_small_screens(self):
+        """v1.0.6：默认窗口必须完整落在笔记本可用区域内，点得到底部按钮。"""
+        for aw, ah in ((1366, 728), (1280, 680), (1024, 560), (1920, 1040)):
+            x, y, w, h = p2w.default_window_rect(0, 0, aw, ah)
+            self.assertGreaterEqual(x, 0)
+            self.assertGreaterEqual(y, 0)
+            self.assertLessEqual(x + w, aw)
+            self.assertLessEqual(y + h, ah)
+            self.assertLess(h, ah)
+            self.assertGreaterEqual(w, p2w.WIN_MIN_W)
+            self.assertGreaterEqual(h, p2w.WIN_MIN_H)
+        # 带偏移的副屏
+        x, y, w, h = p2w.default_window_rect(1920, 0, 1366, 728)
+        self.assertGreaterEqual(x, 1920)
+        self.assertLessEqual(x + w, 1920 + 1366)
+        # 极小可用区也不能越界
+        x, y, w, h = p2w.default_window_rect(100, 50, 700, 500)
+        self.assertGreaterEqual(x, 100)
+        self.assertGreaterEqual(y, 50)
+        self.assertLessEqual(x + w, 800)
+        self.assertLessEqual(y + h, 550)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

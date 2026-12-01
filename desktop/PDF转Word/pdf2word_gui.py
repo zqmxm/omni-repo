@@ -8,6 +8,7 @@
   —— 每页一张整页图，无文字层，文字不可选中、不可编辑、不可搜索
 - 支持拖入 / 添加多个文件，也可把文件直接拖到 EXE 图标上启动
 - 默认输出到桌面
+- 默认按屏幕可用区域居中开小窗，可自由拖大拖小，小屏笔记本也点得到「开始转换」
 """
 
 import argparse
@@ -102,6 +103,39 @@ QFrame {
 }
 QLabel { background: transparent; color: #2f5ec7; }
 """
+
+
+# ---- 窗口默认尺寸 ------------------------------------------------------------
+# 旧版写死 setGeometry(90, 30, 980, 1020) + setMinimumSize(900, 900)，
+# 在 1366x768 / 1280x720 的笔记本上窗口比可用桌面还高，底部「开始转换」
+# 被顶到屏幕外点不到，又因为最小尺寸 900 而缩不回来。
+# 现在按「屏幕可用区域（已扣掉任务栏）」的 86% 居中，并设很小的下限，
+# 用户想拉大就拉大，想缩到小屏里也缩得动。
+WIN_MIN_W = 520
+WIN_MIN_H = 440
+WIN_MAX_W = 900
+WIN_MAX_H = 720
+WIN_RATIO = 0.86
+WIN_EDGE_GAP = 20
+
+
+def default_window_rect(avail_x, avail_y, avail_w, avail_h):
+    """按屏幕可用区域算一个居中的默认小窗，返回 (x, y, w, h)。
+
+    纯函数、不依赖 Qt，方便在无 GUI 环境里用各种分辨率验证。
+    保证结果永远落在可用区域内，且不小于 WIN_MIN_W x WIN_MIN_H。
+    """
+    avail_w = max(1, int(avail_w))
+    avail_h = max(1, int(avail_h))
+    max_w = max(WIN_MIN_W, avail_w - WIN_EDGE_GAP)
+    max_h = max(WIN_MIN_H, avail_h - WIN_EDGE_GAP)
+    w = min(WIN_MAX_W, max_w, max(WIN_MIN_W, int(avail_w * WIN_RATIO)))
+    h = min(WIN_MAX_H, max_h, max(WIN_MIN_H, int(avail_h * WIN_RATIO)))
+    w = min(w, max_w)
+    h = min(h, max_h)
+    x = int(avail_x) + (avail_w - w) // 2
+    y = int(avail_y) + (avail_h - h) // 2
+    return x, y, w, h
 
 PDF_EXTS = (".pdf",)
 WORD_EXTS = (".doc", ".docx")
@@ -912,8 +946,21 @@ class App(QMainWindow):
         self.busy = False
 
         self.setWindowTitle("PDF 转 Word")
-        self.setGeometry(90, 30, 980, 1020)
-        self.setMinimumSize(900, 900)
+        # 默认按「屏幕可用区域」居中开一个小窗，不写死尺寸：
+        # 笔记本上旧版的 980x1020 会顶出屏幕，底部按钮点不到。
+        try:
+            screen = QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else None
+        except Exception:
+            avail = None
+        if avail is not None and avail.width() > 0 and avail.height() > 0:
+            x, y, w, h = default_window_rect(
+                avail.x(), avail.y(), avail.width(), avail.height())
+        else:
+            x, y, w, h = 80, 60, 860, 620
+        self.setGeometry(x, y, w, h)
+        # 下限设得很小：窗口可自由拖大拖小，小屏也能缩进去。
+        self.setMinimumSize(WIN_MIN_W, WIN_MIN_H)
         self.setAcceptDrops(True)
 
         # PyInstaller onefile 模式下 __file__ 指向临时解压目录，
@@ -951,7 +998,7 @@ class App(QMainWindow):
             QGroupBox {
                 border: 1px solid #c8c8c8;
                 border-radius: 4px;
-                margin-top: 8px;
+                margin-top: 6px;
                 background: #f2f2f2;
             }
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
@@ -959,7 +1006,7 @@ class App(QMainWindow):
                 background: #e6e6e6;
                 border: 1px solid #bcbcbc;
                 border-radius: 4px;
-                padding: 5px 10px;
+                padding: 4px 10px;
             }
             QPushButton:hover { background: #dcdcdc; }
             QPushButton:disabled { background: #cccccc; color: #777777; }
@@ -968,9 +1015,9 @@ class App(QMainWindow):
                 color: white;
                 border: none;
                 border-radius: 8px;
-                font-size: 14pt;
+                font-size: 13pt;
                 font-weight: bold;
-                min-height: 44px;
+                min-height: 42px;
             }
             QPushButton#startButton:hover { background: #2f5ec7; }
             QPushButton#startButton:disabled { background: #7f9be0; color: #eaf0ff; }
@@ -992,19 +1039,20 @@ class App(QMainWindow):
             """
         )
 
+        # 整体留白与间距收紧，让小窗口也能一次性显示到「开始转换」。
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(18, 14, 18, 14)
-        root.setSpacing(6)
+        root.setContentsMargins(14, 10, 14, 10)
+        root.setSpacing(4)
 
         title = QLabel("PDF 转 Word")
-        title.setFont(self._font(26, bold=True))
+        title.setFont(self._font(20, bold=True))
         root.addWidget(title)
 
         subtitle = QLabel("选文件 → 选方向 → 点「开始转换」")
         subtitle.setStyleSheet("color: #888888;")
-        subtitle.setFont(self._font(11))
+        subtitle.setFont(self._font(10))
         root.addWidget(subtitle)
 
         func_row = QHBoxLayout()
@@ -1016,11 +1064,11 @@ class App(QMainWindow):
         func_row.addWidget(self.func_combo)
         func_row.addStretch(1)
         root.addLayout(func_row)
-        root.addSpacing(6)
+        root.addSpacing(4)
 
-        # 拖放区
+        # 拖放区（高度压到 64，小屏也放得下）
         self.drop_zone = QFrame()
-        self.drop_zone.setFixedHeight(92)
+        self.drop_zone.setFixedHeight(64)
         self.drop_zone.setStyleSheet(DROP_STYLE)
         drop_layout = QVBoxLayout(self.drop_zone)
         drop_layout.setContentsMargins(0, 0, 0, 0)
@@ -1028,22 +1076,22 @@ class App(QMainWindow):
 
         arrow = QLabel("↓")
         arrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        arrow.setFont(self._font(20, bold=True))
+        arrow.setFont(self._font(16, bold=True))
         self.drop_label = QLabel("把 PDF 文件拖到这里，即可加入列表")
         self.drop_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.drop_label.setFont(self._font(12))
+        self.drop_label.setFont(self._font(11))
         drop_layout.addWidget(arrow)
         drop_layout.addWidget(self.drop_label)
         root.addWidget(self.drop_zone)
-        root.addSpacing(6)
+        root.addSpacing(4)
 
-        # 文件列表
+        # 文件列表（可随窗口拉伸，下限 96 而不是写死 170）
         self.file_label = QLabel("PDF 文件（可多选，也可直接拖入）")
         root.addWidget(self.file_label)
         list_area = QHBoxLayout()
         self.file_list = QListWidget()
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.file_list.setFixedHeight(170)
+        self.file_list.setMinimumHeight(96)
         list_area.addWidget(self.file_list, 1)
 
         button_column = QVBoxLayout()
@@ -1054,19 +1102,19 @@ class App(QMainWindow):
         clear_button = QPushButton("清空")
         clear_button.clicked.connect(self._clear_files)
         for button in (add_button, remove_button, clear_button):
-            button.setFixedWidth(100)
+            button.setFixedWidth(96)
             button_column.addWidget(button)
         button_column.addStretch(1)
         list_area.addLayout(button_column)
-        root.addLayout(list_area)
+        root.addLayout(list_area, 1)
 
         # 输出目录
-        root.addSpacing(8)
+        root.addSpacing(4)
         root.addWidget(QLabel("输出文件夹"))
         out_row = QHBoxLayout()
         self.out_edit = QLineEdit(desktop_path())
         browse_button = QPushButton("浏览…")
-        browse_button.setFixedWidth(100)
+        browse_button.setFixedWidth(96)
         browse_button.clicked.connect(self._choose_output)
         out_row.addWidget(self.out_edit, 1)
         out_row.addWidget(browse_button)
@@ -1076,6 +1124,7 @@ class App(QMainWindow):
         self.pdf_options = QGroupBox(" PDF 转 Word 选项 ")
         pdf_layout = QVBoxLayout(self.pdf_options)
         info = QLabel("高清图片版 —— 版式 100% 还原，逐页锚定不裁切，文字不可编辑")
+        info.setWordWrap(True)
         pdf_layout.addWidget(info)
         dpi_row = QHBoxLayout()
         dpi_row.addSpacing(2)
@@ -1111,24 +1160,27 @@ class App(QMainWindow):
         self.word_hint.setVisible(False)
         root.addWidget(self.word_hint)
 
-        # 日志区
-        root.addSpacing(10)
+        # 日志区：可伸缩，给一个小下限，窗口缩小时优先压缩这里，
+        # 从而保证下面的进度条和「开始转换」始终留在可视区。
+        root.addSpacing(4)
         log_box = QGroupBox(" ")
         log_layout = QVBoxLayout(log_box)
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
+        self.log_text.setMinimumHeight(56)
         log_layout.addWidget(self.log_text)
         root.addWidget(log_box, 1)
 
         # 进度条
         self.progress = QProgressBar()
-        self.progress.setFixedHeight(20)
+        self.progress.setFixedHeight(18)
         self.progress.setVisible(False)
         root.addWidget(self.progress)
 
-        # 开始按钮
+        # 开始按钮：显式最小高度，永远不会被挤没
         self.start_button = QPushButton("开始转换")
         self.start_button.setObjectName("startButton")
+        self.start_button.setMinimumHeight(42)
         self.start_button.clicked.connect(self._start_conversion)
         root.addWidget(self.start_button)
 
