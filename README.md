@@ -125,3 +125,31 @@ python scripts/new_project.py --name my-app  --template android
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+
+---
+
+## 仓库自动化（v3）
+
+写进 `AGENTS.md` 的规矩，现在由机器复查，不再靠人记：
+
+| 能力 | 入口 | 做什么 |
+| --- | --- | --- |
+| 增量自动构建 | `auto-backup.yml` | 只构建本次改动涉及的软件；清单没变、没动软件目录就**跳过**，不再连发重复 Release；同分支并发自动取消 |
+| 全仓体检 | `scripts/omni_doctor.py` | 一条命令报出：几个软件、谁没 README/VERSION/自检、谁没进清单、谁没流水线、规范是否打架、有无二进制或明文密钥入库 |
+| 自动仓库地图 | `scripts/gen_repo_map.py` | 从真实目录生成 `仓库地图.md`；`--check` 在 CI 里拦截手写文档过期 |
+| 只读巡检 | `repo-doctor.yml` | 每次 push / PR / 每周一跑体检，结论写进 Actions 的 **Step Summary**，上传报告 artifact；**不改仓库、不建 Release** |
+| 依赖与供应链 | `dependabot.yml` / `SECURITY.md` / `CODEOWNERS` | 每周自动提依赖 PR，规则文件强制所有者审，密钥绝不入库 |
+
+本地直接用（不需要 token、不需要联网）：
+
+```bash
+python scripts/omni_doctor.py                 # 看全仓体检报告
+python scripts/omni_doctor.py --strict        # 有硬性违规则退出码 1
+python scripts/gen_repo_map.py --check       # 检查地图是否过期
+python scripts/gen_repo_map.py --write       # 重新生成地图
+```
+
+> 目前 8 个软件里有 4 个在 `build-manifest.json` 标了 `auto_build: false`：
+> 它们已登记、有成品，但构建链路由人工维护。doctor 会如实列为「待接入」，
+> **不会假装自动构建**。补好构建脚本后把它改成 `true` 即可纳入自动备份。

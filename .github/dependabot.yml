@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule: { interval: "weekly", day: "monday" }
+    labels: ["dependencies", "ci"]
+    commit-message: { prefix: "chore(deps)" }
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    labels: ["dependencies", "python"]
+  - package-ecosystem: "gomod"
+    directory: "/desktop/自动操作助手"
+    schedule: { interval: "weekly" }
+    labels: ["dependencies", "go"]
+  - package-ecosystem: "gradle"
+    directory: "/android/自动抠图"
+    schedule: { interval: "weekly" }
+    labels: ["dependencies", "android"]

@@ -20,38 +20,106 @@ on:
         required: false
         type: string
 
+# 同一分支重复 push 只保留最新一次，避免连发一堆重复 Release
+concurrency:
+  group: auto-backup-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
   prepare:
-    name: 读取构建清单
+    name: 按改动路径挑出要构建的软件
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.read.outputs.matrix }}
+      reason: ${{ steps.read.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
-      - name: 解析 build-manifest.json
+        with:
+          fetch-depth: 2
+      - name: 解析 build-manifest.json（增量）
         id: read
+        env:
+          TARGET_APP: ${{ inputs.app }}
         run: |
           python3 - <<'PY'
-          import json, os
-          manifest = json.load(open('build-manifest.json', encoding='utf-8'))
-          apps = list(manifest.get('apps', []))
-          target = "${{ inputs.app }}".strip()
+          import json, os, subprocess, sys
+
+          def sh(cmd):
+              try:
+                  return subprocess.check_output(cmd, shell=True, text=True,
+                                                stderr=subprocess.DEVNULL).strip()
+              except Exception:
+                  return ''
+
+          cur = json.load(open('build-manifest.json', encoding='utf-8'))
+          apps = list(cur.get('apps', []))
+
+          # 只把真正能自动构建的软件送进矩阵；auto_build:false 的是手工发布，
+          # 登记在清单里但绝不假装自动构建（避免"假绿"）。
+          buildable = [a for a in apps if a.get('auto_build', True)]
+
+          # 判断是否只是文档/脚本改动，或清单里可构建条目没变
+          changed = [l for l in sh(
+              'git diff --name-only HEAD^ HEAD').splitlines() if l]
+          core = lambda m: [(a.get('name'), a.get('kind'), a.get('artifact'),
+                             a.get('dir'), a.get('auto_build', True))
+                            for a in m.get('apps', []) if a.get('auto_build', True)]
+          try:
+              before = json.loads(sh('git show HEAD^:build-manifest.json') or '{}')
+          except Exception:
+              before = {}
+          core_changed = not before or core(before) != core(cur)
+
+          event = os.environ.get('GITHUB_EVENT_NAME', '')
+          target = os.environ.get('TARGET_APP', '').strip()
+          reason = ''
+
           if target:
-              apps = [a for a in apps if a['name'] == target]
-              if not apps:
-                  raise SystemExit(f'清单中找不到: {target}')
-          print('matrix=' + json.dumps({'include': apps}, ensure_ascii=False))
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
-              f.write('matrix=' + json.dumps({'include': apps}, ensure_ascii=False) + '\n')
+              picked = [a for a in buildable if a['name'] == target]
+              if not picked:
+                  raise SystemExit(f'清单中找不到可自动构建的软件: {target}')
+              reason = f'手动指定：{target}'
+          elif event == 'workflow_dispatch':
+              picked = buildable
+              reason = '手动全量触发'
+          elif core_changed:
+              picked = buildable
+              reason = 'build-manifest.json 可构建条目发生变化 → 全量重建'
+          else:
+              touched = [a for a in buildable
+                         if any(p.startswith(a['dir'] + '/') for p in changed)]
+              picked = touched
+              if picked:
+                  reason = '仅构建本次改动涉及的软件：' + ', '.join(a['name'] for a in picked)
+              else:
+                  reason = ('本次改动未涉及任何已接入软件目录，且清单可构建条目未变 → '
+                            '跳过全部构建（不产生重复 Release）')
+
+          skipped = [a['name'] for a in apps if not a.get('auto_build', True)]
+          matrix = {'include': picked}
+          out = os.environ['GITHUB_OUTPUT']
+          with open(out, 'a', encoding='utf-8') as f:
+              f.write('matrix=' + json.dumps(matrix, ensure_ascii=False) + '\n')
+              f.write('reason=' + reason.replace('\n', ' ') + '\n')
+
+          summary = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary:
+              with open(summary, 'a', encoding='utf-8') as f:
+                  f.write('## 增量构建决策\n\n')
+                  f.write(f'- **原因**：{reason}\n')
+                  f.write(f'- **本次构建**：{", ".join(a["name"] for a in picked) or "（无）"}\n')
+                  f.write(f'- **手工发布（待接入）**：{", ".join(skipped) or "（无）"}\n')
+                  f.write(f'- **改动文件数**：{len(changed)}\n')
+          print('reason:', reason)
           PY
 
   build:
     name: 构建并备份 ${{ matrix.name }}
     needs: prepare
-    if: ${{ needs.prepare.outputs.matrix != '{"include":[]}' }}
+    if: ${{ needs.prepare.outputs.matrix != '{"include":[]}' && needs.prepare.outputs.reason != '' }}
     runs-on: ${{ matrix.runner || 'windows-latest' }}
     env:
       PYTHONUTF8: "1"

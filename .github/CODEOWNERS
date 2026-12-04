@@ -1,0 +1,9 @@
+# 默认所有改动都由仓库所有者把关
+*                       @zqmxm
+
+# 规则文件改动必须所有者审
+/AGENTS.md              @zqmxm
+/BACKUP_GUIDE.md        @zqmxm
+/build-manifest.json    @zqmxm
+/.github/workflows/     @zqmxm
+/scripts/               @zqmxm
