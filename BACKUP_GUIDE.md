@@ -71,7 +71,7 @@ python scripts/omni.py publish --name <软件名> --artifact <产物路径>
 2. 把工作区所有源码变更提交并同步到 GitHub（走 API，兼容代理环境）
 3. 递增 `VERSION`
 4. **新建独立 Release**（唯一 tag）：上传新的 exe/apk 和源码 zip；不碰任何已有 Release
-5. **删除该软件的历史 Release**，GitHub 上只剩最新版；源码 git 历史不受影响
+5. **保留全部历史 Release**：每次备份新增独立 tag 的 Release，旧附件和历史 Release 一律不删不覆盖；源码 git 历史照常保留
 6. 输出 Release 下载链接（回复用户时必须同时给出源码位置和成品链接）
 
 其他命令：

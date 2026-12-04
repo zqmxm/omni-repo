@@ -1,0 +1,37 @@
+name: 自检 文件区域批量重命名
+
+on:
+  push:
+    paths:
+      - "desktop/文件区域批量重命名/**"
+      - ".github/workflows/文件区域批量重命名.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selfcheck:
+    name: 源码自检 + 成品校验值核对
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 语法编译检查
+        run: python -m py_compile desktop/文件区域批量重命名/app.py desktop/文件区域批量重命名/_assemble.py
+      - name: 依赖可安装性检查
+        run: pip install --dry-run -r desktop/文件区域批量重命名/requirements.txt
+      - name: 校验 CHECKSUMS.md 声明完整
+        shell: bash
+        run: |
+          grep -q 'A98C2A3A' desktop/文件区域批量重命名/CHECKSUMS.md
+          grep -q '132,973,947' desktop/文件区域批量重命名/CHECKSUMS.md
+          echo "校验值声明完整"
+      - name: README 命名铁律检查
+        shell: bash
+        run: grep -q '^# 文件区域批量重命名' desktop/文件区域批量重命名/README.md

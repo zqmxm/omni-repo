@@ -1,0 +1,43 @@
+name: 构建 批量替换助手 EXE
+
+on:
+  push:
+    paths:
+      - "desktop/批量替换助手/**"
+      - ".github/workflows/批量替换助手.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Go 测试 + 打包 exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.21"
+      - name: 单元测试
+        working-directory: desktop/批量替换助手
+        run: go test ./src -v
+      - name: 打包单文件 exe
+        working-directory: desktop/批量替换助手
+        run: go build -ldflags="-H=windowsgui -s -w" -o "dist/批量替换助手.exe" ./src
+        env:
+          CGO_ENABLED: "0"
+      - name: 校验产物是 Windows PE 且非空
+        shell: bash
+        run: |
+          F="desktop/批量替换助手/dist/批量替换助手.exe"
+          test -s "$F" || { echo "产物为空"; exit 1; }
+          head -c 2 "$F" | grep -q "MZ" || { echo "不是 Windows PE"; exit 1; }
+          ls -lh "$F"
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: 批量替换助手-Windows-x64
+          path: desktop/批量替换助手/dist/批量替换助手.exe
+          if-no-files-found: error
+          retention-days: 30

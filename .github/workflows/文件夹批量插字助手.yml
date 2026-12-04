@@ -1,0 +1,41 @@
+name: 自检 文件夹批量插字助手
+
+on:
+  push:
+    paths:
+      - "desktop/文件夹批量插字助手/**"
+      - ".github/workflows/文件夹批量插字助手.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selfcheck:
+    name: 逻辑自检 + 语法检查
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        run: pip install -r desktop/文件夹批量插字助手/requirements.txt
+      - name: 逻辑测试
+        working-directory: desktop/文件夹批量插字助手
+        run: python test_logic.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: 自检脚本
+        working-directory: desktop/文件夹批量插字助手
+        run: python selfcheck.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: 语法编译检查
+        run: python -m py_compile desktop/文件夹批量插字助手/folder_inserter.py
+      - name: README 命名铁律检查
+        shell: bash
+        run: grep -q '^# 文件夹批量插字助手' desktop/文件夹批量插字助手/README.md

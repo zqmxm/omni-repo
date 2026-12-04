@@ -1,0 +1,35 @@
+name: 自检 夸克扫描王批量处理
+
+on:
+  push:
+    paths:
+      - "desktop/夸克扫描王批量处理/**"
+      - ".github/workflows/夸克扫描王批量处理.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selfcheck:
+    name: C 源码编译自检 + 成品校验值核对
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查主源码存在
+        shell: bash
+        run: test -s desktop/夸克扫描王批量处理/qb_stable.c
+      - name: MinGW 编译检查（仅验证可编译，不出成品）
+        shell: bash
+        run: |
+          gcc -c desktop/夸克扫描王批量处理/qb_stable.c -o /tmp/qb_stable.o -Wall 2>&1 | head -30
+          test -s /tmp/qb_stable.o && echo "qb_stable.c 编译通过"
+      - name: 校验 CHECKSUMS.md 声明完整
+        shell: bash
+        run: |
+          grep -q '3895089B' desktop/夸克扫描王批量处理/CHECKSUMS.md
+          grep -q '88,064' desktop/夸克扫描王批量处理/CHECKSUMS.md
+          echo "校验值声明完整"
+      - name: README 命名铁律检查
+        shell: bash
+        run: grep -q '^# 夸克扫描王批量处理' desktop/夸克扫描王批量处理/README.md
