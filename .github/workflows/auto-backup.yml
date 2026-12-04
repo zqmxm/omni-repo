@@ -152,7 +152,7 @@ jobs:
 
       - name: Go 环境（Go 桌面软件需要）
         if: matrix.kind == 'go-exe'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.21"
 
