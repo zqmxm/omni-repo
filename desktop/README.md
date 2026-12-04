@@ -80,6 +80,7 @@ CI 用 `actions/setup-go@v5` + `go test` + 上面的构建命令，参考 `.gith
 | --- | --- | --- | --- |
 | 文件区域批量重命名 | `desktop/文件区域批量重命名/` | 从 PDF / Word / Excel 的固定位置读文字，给整批文件各自改名 | Releases → `文件区域批量重命名-latest` |
 | 夸克扫描王批量处理 | `desktop/夸克扫描王批量处理/` | 批量把 PDF 放进夸克扫描王、批量收回到指定文件夹 | Releases → `夸克扫描王批量处理-latest` |
+| 文档批量替换工具 | `desktop/文档批量替换工具/` | 批量替换 Word / Excel 里的原文，带撤销键，单文件 exe | Releases → `文档批量替换工具-latest` |
 
 这两个都是**已经产出成品的归档**：源码在本目录，exe 只在 Release（仓库不收二进制）。成品含内置中文 OCR 模型 / 纯本地文件操作，CI 无法重建，所以没接 `build-manifest.json` 自动构建，也没加 workflow；后续每次更新都会**新增一个独立 Release**，历史保留。
 
