@@ -43,9 +43,12 @@ jobs:
         id: read
         env:
           TARGET_APP: ${{ inputs.app }}
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import json, os, subprocess, sys
+          # Python 只往 stdout 打印两行纯文本，由 bash 捕获后写 GITHUB_OUTPUT，
+          # 避免任何多行 / 中文 / 转义问题让 output 丢失。
+          RESULT=$(python3 - <<'PY'
+          import json, os, subprocess
 
           def sh(cmd):
               try:
@@ -56,14 +59,9 @@ jobs:
 
           cur = json.load(open('build-manifest.json', encoding='utf-8'))
           apps = list(cur.get('apps', []))
-
-          # 只把真正能自动构建的软件送进矩阵；auto_build:false 的是手工发布，
-          # 登记在清单里但绝不假装自动构建（避免"假绿"）。
           buildable = [a for a in apps if a.get('auto_build', True)]
 
-          # 判断是否只是文档/脚本改动，或清单里可构建条目没变
-          changed = [l for l in sh(
-              'git diff --name-only HEAD^ HEAD').splitlines() if l]
+          changed = [l for l in sh('git diff --name-only HEAD^ HEAD').splitlines() if l]
           core = lambda m: [(a.get('name'), a.get('kind'), a.get('artifact'),
                              a.get('dir'), a.get('auto_build', True))
                             for a in m.get('apps', []) if a.get('auto_build', True)]
@@ -73,15 +71,14 @@ jobs:
               before = {}
           core_changed = not before or core(before) != core(cur)
 
-          event = os.environ.get('GITHUB_EVENT_NAME', '')
           target = os.environ.get('TARGET_APP', '').strip()
-          reason = ''
+          event = os.environ.get('GITHUB_EVENT_NAME', '')
 
           if target:
               picked = [a for a in buildable if a['name'] == target]
               if not picked:
-                  raise SystemExit(f'清单中找不到可自动构建的软件: {target}')
-              reason = f'手动指定：{target}'
+                  raise SystemExit('清单中找不到可自动构建的软件: ' + target)
+              reason = '手动指定：' + target
           elif event == 'workflow_dispatch':
               picked = buildable
               reason = '手动全量触发'
@@ -89,37 +86,35 @@ jobs:
               picked = buildable
               reason = 'build-manifest.json 可构建条目发生变化 → 全量重建'
           else:
-              touched = [a for a in buildable
-                         if any(p.startswith(a['dir'] + '/') for p in changed)]
-              picked = touched
-              if picked:
-                  reason = '仅构建本次改动涉及的软件：' + ', '.join(a['name'] for a in picked)
-              else:
-                  reason = ('本次改动未涉及任何已接入软件目录，且清单可构建条目未变 → '
-                            '跳过全部构建（不产生重复 Release）')
+              picked = [a for a in buildable
+                        if any(p.startswith(a['dir'] + '/') for p in changed)]
+              reason = ('仅构建本次改动涉及的软件：' + ', '.join(a['name'] for a in picked)
+                        if picked else
+                        '本次改动未涉及任何已接入软件目录，且清单可构建条目未变 → 跳过全部构建')
 
-          skipped = [a['name'] for a in apps if not a.get('auto_build', True)]
-          matrix = {'include': picked}
-          out = os.environ['GITHUB_OUTPUT']
-          with open(out, 'a', encoding='utf-8') as f:
-              f.write('matrix=' + json.dumps(matrix, ensure_ascii=False) + '\n')
-              f.write('reason=' + reason.replace('\n', ' ') + '\n')
-
-          summary = os.environ.get('GITHUB_STEP_SUMMARY')
-          if summary:
-              with open(summary, 'a', encoding='utf-8') as f:
-                  f.write('## 增量构建决策\n\n')
-                  f.write(f'- **原因**：{reason}\n')
-                  f.write(f'- **本次构建**：{", ".join(a["name"] for a in picked) or "（无）"}\n')
-                  f.write(f'- **手工发布（待接入）**：{", ".join(skipped) or "（无）"}\n')
-                  f.write(f'- **改动文件数**：{len(changed)}\n')
-          print('reason:', reason)
+          print('MATRIX=' + json.dumps({'include': picked}, ensure_ascii=False))
+          print('REASON=' + ' '.join(reason.split()))
           PY
+          )
+          echo "$RESULT"
+          echo "$RESULT" | grep '^MATRIX=' | sed 's/^MATRIX=//' | while read -r line; do
+            echo "matrix=$line" >> "$GITHUB_OUTPUT"
+          done
+          echo "$RESULT" | grep '^REASON=' | sed 's/^REASON=//' | while read -r line; do
+            echo "reason=$line" >> "$GITHUB_OUTPUT"
+          done
+          {
+            echo "## 增量构建决策"
+            echo ""
+            echo "$RESULT" | sed 's/^MATRIX=.*/- **矩阵**：已生成/; s/^REASON=/- **原因**：/'
+            echo ""
+            echo "- **手工发布（待接入）**：$(python3 -c "import json;print(', '.join(a['name'] for a in json.load(open('build-manifest.json',encoding='utf-8'))['apps'] if not a.get('auto_build',True)))")"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: 构建并备份 ${{ matrix.name }}
     needs: prepare
-    if: ${{ needs.prepare.outputs.matrix != '{"include":[]}' && needs.prepare.outputs.reason != '' }}
+    if: ${{ needs.prepare.outputs.matrix != '' && needs.prepare.outputs.matrix != '{"include":[]}' }}
     runs-on: ${{ matrix.runner || 'windows-latest' }}
     env:
       PYTHONUTF8: "1"
@@ -127,7 +122,7 @@ jobs:
       PYTHONLEGACYWINDOWSSTDIO: "1"
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix || '{"include":[]}') }}
     steps:
       - uses: actions/checkout@v4
 
