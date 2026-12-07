@@ -15,20 +15,25 @@ jobs:
           fetch-depth: 1
 
       - name: 取回 v2.7 成品到临时分支
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: 扫描全能王去水印批量工具-v2.7.0-20261207-165357-47871839667
+        shell: bash
         run: |
-          set -e
-          echo "Release tag = $TAG"
+          set +e
+          TAG='扫描全能王去水印批量工具-v2.7.0-20261207-165357-47871839667'
+          ENC=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1],safe=''))" "$TAG")
+          BASE="https://github.com/zqmxm/omni-repo/releases/download/$ENC"
           git checkout -B temp-exe-fetch
           rm -rf .ci-dist && mkdir -p .ci-dist
-          gh release download "$TAG" --repo zqmxm/omni-repo --pattern '2.7.0.exe' --pattern 'Setup.2.7.0.exe' --pattern 'CHECKSUMS.txt' --dir .ci-dist
-          ls -la .ci-dist
-          test -f .ci-dist/2.7.0.exe
-          test -f .ci-dist/Setup.2.7.0.exe
+          {
+            echo "TAG=$TAG"
+            echo "BASE=$BASE"
+            curl -fL --retry 3 --connect-timeout 20 -o '.ci-dist/2.7.0.exe' "$BASE/2.7.0.exe"; echo "portable curl exit=$?"
+            curl -fL --retry 3 --connect-timeout 20 -o '.ci-dist/Setup.2.7.0.exe' "$BASE/Setup.2.7.0.exe"; echo "setup curl exit=$?"
+            curl -fL --retry 3 --connect-timeout 20 -o '.ci-dist/CHECKSUMS.txt' "$BASE/CHECKSUMS.txt"; echo "sums curl exit=$?"
+            ls -la .ci-dist
+            head -c 2 .ci-dist/2.7.0.exe | xxd
+          } 2>&1 | tee .ci-dist/_fetch.log
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f .ci-dist
-          git commit -m "temp: exe 取回中转（用完即删）"
-          git push -f origin temp-exe-fetch
+          git commit -m "temp: exe 取回中转（用完即删）" || true
+          git push -f origin temp-exe-fetch || true
