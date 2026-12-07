@@ -265,7 +265,7 @@ jobs:
 
       - name: 新增独立 Release（永不覆盖历史）
         if: ${{ !matrix.noop }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ matrix.name }} v${{ steps.ver.outputs.version }}
