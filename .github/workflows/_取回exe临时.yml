@@ -5,51 +5,47 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
-  build-and-stage:
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: desktop/扫描全能王去水印批量工具
-        shell: pwsh
+  stage:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-node@v4
+      - name: 复用已构建成功的 Artifact
+        uses: actions/download-artifact@v4
         with:
-          node-version: '20'
+          name: 扫描全能王去水印批量工具-win-x64
+          run-id: 47871839667
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: _downloaded
 
-      - name: 安装依赖并打包
-        run: |
-          Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-          npm install --no-audit --no-fund
-          npm run dist
-          Get-ChildItem dist\*.exe | Select-Object Name,Length | Format-Table -AutoSize
-
-      - name: 把成品回传到临时分支（ASCII 文件名，便于取回）
+      - name: 整理到临时分支
         shell: bash
         run: |
           set -e
           cd "$GITHUB_WORKSPACE"
           git checkout -B temp-exe-fetch
           rm -rf .ci-dist && mkdir -p .ci-dist
-          for f in desktop/扫描全能王去水印批量工具/dist/*.exe; do
+          find _downloaded -type f -name '*.exe' -print
+          for f in $(find _downloaded -type f -name '*.exe'); do
             case "$f" in
-              *Setup*) cp "$f" .ci-dist/setup.exe ;;
-              *)       cp "$f" .ci-dist/portable.exe ;;
+              *Setup*|*setup*) cp "$f" .ci-dist/setup.exe ;;
+              *)               cp "$f" .ci-dist/portable.exe ;;
             esac
           done
+          cp $(find _downloaded -type f -name 'CHECKSUMS.txt' | head -1) .ci-dist/CHECKSUMS.txt || true
+          ls -la .ci-dist
           {
-            echo '# 成品 EXE 校验'
-            for f in desktop/扫描全能王去水印批量工具/dist/*.exe; do
+            echo '# 成品 EXE 校验（本地重算）'
+            for f in .ci-dist/*.exe; do
               echo "$(basename "$f")  $(stat -c%s "$f") 字节  SHA256=$(sha256sum "$f" | cut -d' ' -f1)"
             done
-          } > .ci-dist/CHECKSUMS.txt
-          ls -la .ci-dist
-          cat .ci-dist/CHECKSUMS.txt
+          } > .ci-dist/_local_sum.txt
+          cat .ci-dist/_local_sum.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f .ci-dist
@@ -61,23 +57,16 @@ jobs:
         shell: bash
         run: echo "tag=扫描全能王去水印批量工具-v2.7.0-$(date -u +%Y%m%d-%H%M%S)-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
-      - name: 发布成品到独立 Release
+      - name: 重建成品 Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: 扫描全能王去水印批量工具 v2.7.0
           body: |
-            Windows x64：免安装绿色版 + NSIS 安装版，附 CHECKSUMS.txt。
+            Windows x64：免安装绿色版（portable）与 NSIS 安装版（setup）。
             源码见 desktop/扫描全能王去水印批量工具/。二进制按仓库规范不入库。
             请仅处理自己有版权或已获授权的素材。
           files: |
-            desktop/扫描全能王去水印批量工具/dist/*.exe
-            desktop/扫描全能王去水印批量工具/dist/CHECKSUMS.txt
+            .ci-dist/*.exe
+            .ci-dist/CHECKSUMS.txt
           fail_on_unmatched_files: true
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 扫描全能王去水印批量工具-win-x64
-          path: desktop/扫描全能王去水印批量工具/dist/*.exe
-          if-no-files-found: error
-          retention-days: 30
