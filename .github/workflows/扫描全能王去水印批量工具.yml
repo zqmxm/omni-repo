@@ -7,6 +7,9 @@ on:
       - '.github/workflows/扫描全能王去水印批量工具.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-win-x64:
     runs-on: windows-latest
@@ -41,6 +44,28 @@ jobs:
 
       - name: 列出产物
         run: Get-ChildItem dist\*.exe | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: 回传产物（临时中转，取回后删除）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:GITHUB_WORKSPACE '.ci-dist'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Get-ChildItem dist\*.exe | ForEach-Object {
+            Copy-Item $_.FullName -Destination (Join-Path $dest $_.Name) -Force
+          }
+          Get-ChildItem $dest | Select-Object Name,Length | Format-Table -AutoSize
+
+      - name: 提交中转文件
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f .ci-dist
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "chore: 临时中转产物（取回后删除） [skip ci]"
+            git push
+          }
 
       - uses: actions/upload-artifact@v4
         with:
