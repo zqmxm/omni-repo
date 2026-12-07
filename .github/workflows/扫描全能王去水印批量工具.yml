@@ -54,17 +54,24 @@ jobs:
           }
           $lines | Out-File -FilePath dist\CHECKSUMS.txt -Encoding utf8
 
+      - name: 生成唯一 Release tag
+        id: tag
+        shell: bash
+        run: echo "tag=扫描全能王去水印批量工具-v2.7.0-$(date -u +%Y%m%d-%H%M%S)-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+
       - name: 发布到独立 Release（exe 不入库）
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ts = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
-          $tag = "扫描全能王去水印批量工具-v2.7.0-$ts-$env:GITHUB_RUN_ID"
-          $assets = @(Get-ChildItem dist\*.exe | ForEach-Object { $_.FullName })
-          $assets += (Resolve-Path dist\CHECKSUMS.txt).Path
-          gh release create $tag @assets --title "扫描全能王去水印批量工具 v2.7.0" --notes "Windows x64：免安装绿色版 + NSIS 安装版。源码见 desktop/扫描全能王去水印批量工具/。仅处理自己有版权或已获授权的素材。"
-          Write-Output "Release tag = $tag"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: 扫描全能王去水印批量工具 v2.7.0
+          body: |
+            Windows x64 成品：免安装绿色版 + NSIS 安装版，附 CHECKSUMS.txt（大小 / SHA256）。
+            源码见 `desktop/扫描全能王去水印批量工具/`。二进制按仓库规范不入库。
+            请仅处理自己有版权或已获授权的素材。
+          files: |
+            desktop/扫描全能王去水印批量工具/dist/*.exe
+            desktop/扫描全能王去水印批量工具/dist/CHECKSUMS.txt
+          fail_on_unmatched_files: true
 
       - uses: actions/upload-artifact@v4
         with:
