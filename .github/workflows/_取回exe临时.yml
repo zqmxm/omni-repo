@@ -1,0 +1,32 @@
+name: 取回exe临时
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 取回最新 v2.7 Release 附件到临时分支
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          tag=$(gh release list --limit 30 --json tagName --jq '.[] | select(.tagName | startswith("扫描全能王去水印批量工具-v2.7.0")) | .tagName' | head -1)
+          echo "Release tag = $tag"
+          git checkout -B temp-exe-fetch
+          rm -rf .ci-dist && mkdir -p .ci-dist
+          gh release download "$tag" --pattern '*' --dir .ci-dist
+          ls -la .ci-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f .ci-dist
+          git commit -m "temp: exe 取回中转（用完即删）"
+          git push -f origin temp-exe-fetch
