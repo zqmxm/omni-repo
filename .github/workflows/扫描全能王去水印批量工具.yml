@@ -59,12 +59,18 @@ jobs:
       - name: 提交中转文件
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location $env:GITHUB_WORKSPACE
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f .ci-dist
+          git status --short
           if (-not (git diff --cached --quiet)) {
             git commit -m "chore: 临时中转产物（取回后删除） [skip ci]"
             git push
+          } else {
+            Write-Error "没有文件被暂存，回传失败"
+            exit 1
           }
 
       - uses: actions/upload-artifact@v4
