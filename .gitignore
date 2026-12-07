@@ -65,4 +65,3 @@ secrets.*
 !secrets.example.*
 
 # ---- CI 临时中转产物（绝不入库，exe 只走 Release / Artifact）----
-.ci-dist/
