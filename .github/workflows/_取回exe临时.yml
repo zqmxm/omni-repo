@@ -62,7 +62,7 @@ jobs:
         run: echo "tag=扫描全能王去水印批量工具-v2.7.0-$(date -u +%Y%m%d-%H%M%S)-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
       - name: 发布成品到独立 Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: 扫描全能王去水印批量工具 v2.7.0
