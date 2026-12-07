@@ -20,12 +20,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: npm
-          cache-dependency-path: desktop/扫描全能王去水印批量工具/package-lock.json
 
       - name: 安装依赖
         run: |
           Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+          node -v
+          npm -v
           npm install --no-audit --no-fund
 
       - name: 校验源码语法
