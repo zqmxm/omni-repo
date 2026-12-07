@@ -65,3 +65,10 @@ secrets.*
 !secrets.example.*
 
 # ---- CI 临时中转产物（绝不入库，exe 只走 Release / Artifact）----
+
+# ---- 扫描全能王去水印批量工具：图标是源码，允许入库 ----
+!desktop/扫描全能王去水印批量工具/build/
+!desktop/扫描全能王去水印批量工具/build/icon.ico
+
+# ---- CI 临时中转产物（绝不入库，exe 只走 Release / Artifact）----
+.ci-dist/
