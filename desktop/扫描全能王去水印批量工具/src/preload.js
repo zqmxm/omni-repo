@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('bridge', {
   openDir: (p) => ipcRenderer.invoke('open-dir', p),
   testFirst: (s) => ipcRenderer.send('test-first', s),
   startBatch: (s) => ipcRenderer.send('start-batch', s),
+  checkLines: (s) => ipcRenderer.send('check-lines', s),
   stopBatch: () => ipcRenderer.send('stop-batch'),
   onLog: (cb) => on('engine-log', cb),
   onStatus: (cb) => on('engine-status', cb),

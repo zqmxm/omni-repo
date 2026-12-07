@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>扫描全能王去水印 _批量工具 v2.2</title>
+  <title>扫描全能王去水印 _批量工具 v2.7</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -23,6 +23,19 @@
     <div class="block">
       <button id="btnTest" class="btn big">① 测试第一张（结果保存到输出目录）</button>
       <div class="hint">测试结果保存为 _测试预览_.jpg / _.png，请在输出文件夹里打开查看。</div>
+      <div class="line-row"><button id="btnCheck" class="btn btn-line">检测入口</button><span>同一官方服务的 3 个 IP 入口，逐个验证是否真能去掉水印</span></div>
+    </div>
+
+    <div class="platform-box">
+      <div class="platform-row">
+        <label for="selPlatform">处理平台：</label>
+        <select id="selPlatform">
+          <option value="camscanner" selected>扫描全能王 · 直出模式（推荐，全自动）</option>
+          <option value="camscanner_file">扫描全能王 · 文件模式（备用链路，全自动）</option>
+        </select>
+      </div>
+      <div id="platformNote" class="platform-note"></div>
+      <div class="platform-warn">两个模式都能擦除画面上的可见水印，全自动无需框选。它们走同一官方引擎的两条不同调用链路：直出模式一步返回图片（快）；文件模式先出结果文件再下载（慢一点）。某条链路临时异常时软件会自动切到另一条。已移除对照片水印无效的 remove.sh / claudewatermark。</div>
     </div>
 
     <div class="opts">
@@ -53,6 +66,7 @@
       <div>无需 key、无需填任何东西；若报 401 / 403，请检查网络或稍后重试。</div>
       <div>只处理 jpg / jpeg / png（官方口径），单张 ≤40MB；节奏避开 429 限流。</div>
       <div>「校验结果」会把云端返回原图判为未去除，不误报成功。</div>
+      <div>两个模式均免费、免密钥、全自动、参数内置，下拉即切；某链路异常会自动切到另一条。</div>
     </div>
 
     <div class="block">
