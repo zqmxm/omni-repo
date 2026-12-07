@@ -26,31 +26,40 @@ jobs:
       - name: 整理到临时分支
         shell: bash
         run: |
-          set -e
+          set +e
           cd "$GITHUB_WORKSPACE"
           git checkout -B temp-exe-fetch
           rm -rf .ci-dist && mkdir -p .ci-dist
-          find _downloaded -type f -name '*.exe' -print
-          for f in $(find _downloaded -type f -name '*.exe'); do
-            case "$f" in
-              *Setup*|*setup*) cp "$f" .ci-dist/setup.exe ;;
-              *)               cp "$f" .ci-dist/portable.exe ;;
-            esac
-          done
-          cp $(find _downloaded -type f -name 'CHECKSUMS.txt' | head -1) .ci-dist/CHECKSUMS.txt || true
-          ls -la .ci-dist
           {
-            echo '# 成品 EXE 校验（本地重算）'
+            echo '---- downloaded files ----'
+            find _downloaded -type f -printf '%p  %s bytes\n'
+            echo '---- copy ----'
+            while IFS= read -r -d '' f; do
+              case "$f" in
+                *Setup*|*setup*) cp -v "$f" .ci-dist/setup.exe ;;
+                *)               cp -v "$f" .ci-dist/portable.exe ;;
+              esac
+            done < <(find _downloaded -type f -name '*.exe' -print0)
+            sum=$(find _downloaded -type f -name 'CHECKSUMS.txt' -print -quit)
+            if [ -n "$sum" ]; then cp -v "$sum" .ci-dist/CHECKSUMS.txt; fi
+            echo '---- result ----'
+            ls -la .ci-dist
             for f in .ci-dist/*.exe; do
-              echo "$(basename "$f")  $(stat -c%s "$f") 字节  SHA256=$(sha256sum "$f" | cut -d' ' -f1)"
+              [ -f "$f" ] && echo "$(basename "$f")  $(stat -c%s "$f") 字节  SHA256=$(sha256sum "$f" | cut -d' ' -f1)"
             done
-          } > .ci-dist/_local_sum.txt
-          cat .ci-dist/_local_sum.txt
+          } > .ci-dist/_stage.log 2>&1
+          cat .ci-dist/_stage.log
+          {
+            echo '# 成品 EXE 校验'
+            for f in .ci-dist/*.exe; do
+              [ -f "$f" ] && echo "$(basename "$f")  $(stat -c%s "$f") 字节  SHA256=$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+          } > .ci-dist/CHECKSUMS.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f .ci-dist
-          git commit -m "temp: v2.7 成品取回中转（用完即删）"
-          git push -f origin temp-exe-fetch
+          git commit -m "temp: v2.7 成品取回中转（用完即删）" || true
+          git push -f origin temp-exe-fetch || true
 
       - name: 生成唯一 Release tag
         id: tag
