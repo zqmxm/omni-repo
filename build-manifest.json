@@ -57,17 +57,6 @@
       "build_hint": "C 启动器 + PyInstaller 运行时 + OCR 模型，见目录内 build.bat / _assemble.py"
     },
     {
-      "name": "夸克扫描王批量处理",
-      "dir": "desktop/夸克扫描王批量处理",
-      "kind": "custom",
-      "artifact": "QuarkBatch-windows-x64.exe",
-      "runner": "windows-latest",
-      "ascii_name": "quarkbatch",
-      "auto_build": false,
-      "release_mode": "v2-唯一tag",
-      "build_hint": "qb_stable.c 用 MSVC x86/x64 编译，见历史版本/"
-    },
-    {
       "name": "文档批量替换工具",
       "dir": "desktop/文档批量替换工具",
       "kind": "custom",
