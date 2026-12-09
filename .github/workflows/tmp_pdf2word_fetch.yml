@@ -25,31 +25,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          set -uo pipefail
-          : > /tmp/diag.txt
-          exec > >(tee -a /tmp/diag.txt) 2>&1
+          set -euo pipefail
           EXE=$(find "$GITHUB_WORKSPACE/out" -name '*.exe' | head -1)
-          SIZE=$(stat -c%s "$EXE")
-          MD5=$(md5sum "$EXE" | cut -d' ' -f1)
-          echo "exe=$EXE size=$SIZE md5=$MD5"
+          ZIP=$(find "$GITHUB_WORKSPACE/out" -name '*portable*' | head -1)
           rm -rf /tmp/pub && mkdir /tmp/pub && cd /tmp/pub
           split -b 60m -d -a 2 "$EXE" PDF2Word.exe.part
-          printf '%s %s\n' "$MD5" "$SIZE" > MANIFEST.txt
-          ls -l
+          split -b 60m -d -a 2 "$ZIP" PDF2Word_portable.zip.part
+          : > MANIFEST.txt
+          for src in "$EXE" "$ZIP"; do
+            printf '%s %s %s\n' "$(md5sum "$src" | cut -d' ' -f1)" "$(stat -c%s "$src")" "$(basename "$src")" >> MANIFEST.txt
+          done
+          cat MANIFEST.txt
+          ls -l | tail -12
           git init -q
           git add -A
-          git -c user.name=Yuanbao -c user.email=yuanbao@local commit -q -m "temp: split v1.1.1 exe"
-          echo "=== 本地分片 ===" >> /tmp/diag.txt
-          ls -l >> /tmp/diag.txt
-          echo "=== push 输出 ===" >> /tmp/diag.txt
-          git push -f "https://x-access-token:$GH_TOKEN@github.com/zqmxm/omni-repo.git" \
-            HEAD:refs/heads/tmp-pdf2word-exe >> /tmp/diag.txt 2>&1 || echo "PUSH_FAILED=$?" >> /tmp/diag.txt
-          echo "=== 结束 ===" >> /tmp/diag.txt
-
-      - name: 回传诊断
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          gh release edit "PDF转Word-latest" --notes-file /tmp/diag.txt || true
+          git -c user.name=Yuanbao -c user.email=yuanbao@local commit -q -m "temp: split v1.1.1 exe + portable"
+          git push -q -f "https://x-access-token:$GH_TOKEN@github.com/zqmxm/omni-repo.git" \
+            HEAD:refs/heads/tmp-pdf2word-exe
+          echo "临时分支推送完成"
