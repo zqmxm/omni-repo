@@ -86,3 +86,5 @@ CI 用 `actions/setup-go@v5` + `go test` + 上面的构建命令，参考 `.gith
 这些都是**已经产出成品的归档**：源码在本目录，exe 只在 Release（仓库不收二进制）。成品含内置中文 OCR 模型 / 纯本地文件操作，CI 无法重建，所以没接 `build-manifest.json` 自动构建，也没加 workflow；后续每次更新都会**新增一个独立 Release**，历史保留。
 
 几个目录里都有 `README.md`（怎么用、每个文件是什么）、`VERSION`、`CHECKSUMS.md`（成品校验值）；历史源码只在各自目录内备查，不要拿去编译。
+
+- [PDF转Word](PDF转Word/) — PDF / Word 互转工具 v1.1.1（图片版保真、命令行/图形界面）
