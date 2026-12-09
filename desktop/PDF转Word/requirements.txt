@@ -1,7 +1,7 @@
-# Windows 打包/运行依赖（Python 3.10 ~ 3.12）
+# PDF/Word converter v1.1.1 - runtime + build deps (Python 3.10-3.12)
 PySide6>=6.6
 pymupdf>=1.23
 python-docx>=1.1
-pywin32>=306        # 仅 Windows；用于调用本机 Word 引擎排版
+pywin32>=306
 psutil>=5.9
-pyinstaller>=6.3    # 仅打包时需要
+pyinstaller>=6.3
