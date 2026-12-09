@@ -10,6 +10,9 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
 
@@ -31,14 +34,19 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pdf2word-diag
-          path: pip.log
+          path: |
+            pip.log
+            desktop/PDF转Word/selfcheck.log
           if-no-files-found: warn
           retention-days: 2
 
       - name: CLI 自检
         working-directory: desktop/PDF转Word
         shell: pwsh
-        run: python pdf2word_gui.py --help
+        run: |
+          python -X utf8 pdf2word_gui.py --help *> selfcheck.log
+          Get-Content selfcheck.log
+          if ($LASTEXITCODE -ne 0) { throw "CLI selfcheck failed" }
 
       - name: 编译单文件 exe（无黑框）
         working-directory: desktop/PDF转Word
