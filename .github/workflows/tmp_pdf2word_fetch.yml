@@ -25,7 +25,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          : > /tmp/diag.txt
+          exec > >(tee -a /tmp/diag.txt) 2>&1
           EXE=$(find "$GITHUB_WORKSPACE/out" -name '*.exe' | head -1)
           SIZE=$(stat -c%s "$EXE")
           MD5=$(md5sum "$EXE" | cut -d' ' -f1)
@@ -37,7 +39,17 @@ jobs:
           git init -q
           git add -A
           git -c user.name=Yuanbao -c user.email=yuanbao@local commit -q -m "temp: split v1.1.1 exe"
-          git -c "http.extraheader=AUTHORIZATION: bearer $GH_TOKEN" push -q -f \
-            "https://x-access-token:$GH_TOKEN@github.com/zqmxm/omni-repo.git" \
-            HEAD:refs/heads/tmp-pdf2word-exe
-          echo "临时分支推送完成"
+          echo "=== 本地分片 ===" >> /tmp/diag.txt
+          ls -l >> /tmp/diag.txt
+          echo "=== push 输出 ===" >> /tmp/diag.txt
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/zqmxm/omni-repo.git" \
+            HEAD:refs/heads/tmp-pdf2word-exe >> /tmp/diag.txt 2>&1 || echo "PUSH_FAILED=$?" >> /tmp/diag.txt
+          echo "=== 结束 ===" >> /tmp/diag.txt
+
+      - name: 回传诊断
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release edit "PDF转Word-latest" --notes-file /tmp/diag.txt || true
