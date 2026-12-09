@@ -1,0 +1,74 @@
+name: 临时打包 v1.1.0 onedir zip
+on:
+  push:
+    branches: ['_tmp_p2w_v110_onedir']
+permissions:
+  contents: write
+concurrency:
+  group: p2w-v110-onedir
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install "PySide6>=6.6,<7" "pymupdf>=1.23,<2" "python-docx>=1.1,<2" "pywin32>=306" "psutil>=5.9" "pyinstaller>=6,<7"
+      - name: 语法校验
+        shell: bash
+        run: python -m py_compile pdf2word_gui.py
+      - name: PyInstaller onedir（无内嵌 PKG 归档）
+        shell: bash
+        run: |
+          pyinstaller --onedir -w --clean --noconfirm \
+            --collect-all pymupdf \
+            --hidden-import fitz --hidden-import pythoncom \
+            --hidden-import win32com.client --hidden-import pywintypes \
+            --hidden-import psutil \
+            -n PDF转Word pdf2word_gui.py
+      - name: 打成 zip 并切片
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib, zipfile, hashlib, json, os
+          root = pathlib.Path('dist/PDF转Word')
+          if not root.is_dir():
+              raise SystemExit('onedir 目录不存在')
+          exe = root / 'PDF转Word.exe'
+          if not exe.is_file() or exe.read_bytes()[:2] != b'MZ':
+              raise SystemExit('onedir 主程序异常')
+          zpath = pathlib.Path('PDF转Word-v1.1.0-onedir.zip')
+          with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+              for p in sorted(root.rglob('*')):
+                  if p.is_file():
+                      z.write(p, p.relative_to(root).as_posix())
+          data = zpath.read_bytes()
+          info = {'kind':'onedir-zip','size':len(data),
+                  'sha256':hashlib.sha256(data).hexdigest(),
+                  'chunk':6*1024*1024}
+          CH=info['chunk']; n=(len(data)+CH-1)//CH
+          info['chunks']=n
+          out=pathlib.Path('_shards'); out.mkdir(exist_ok=True)
+          for i in range(n):
+              (out/('%04d.bin'%i)).write_bytes(data[i*CH:(i+1)*CH])
+          (out/'manifest.json').write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding='utf-8')
+          print('ZIP OK | %.1f MiB | sha256=%s | chunks=%d | 内含 %d 个文件'
+                % (len(data)/1048576, info['sha256'], n,
+                   sum(1 for p in root.rglob('*') if p.is_file())))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:
+              f.write('## onedir zip\n\n- 大小：%.1f MiB\n- SHA256：`%s`\n' % (len(data)/1048576, info['sha256']))
+          PY
+      - name: 把分片推回临时分支
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f _shards
+          git commit -m "build: onedir zip shards" || echo "无新增"
+          git push origin HEAD:_tmp_p2w_v110_onedir
