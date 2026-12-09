@@ -1,0 +1,78 @@
+name: 临时发布 PDF转Word v1.1.1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取回已编译产物
+        uses: actions/download-artifact@v4
+        with:
+          name: pdf2word-v111
+          run-id: 48354904745
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: out
+
+      - name: 重命名为纯英文资产名 + 打源码包
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== artifact 原始内容 ==="
+          find out -type f -printf '%p %s bytes\n'
+          python3 - <<'PY'
+          import pathlib, zipfile, shutil
+          out = pathlib.Path('out')
+          exe = [p for p in out.rglob('*.exe')][0]
+          zips = [p for p in out.rglob('*.zip')][0]
+          shutil.move(str(exe), str(out/'PDF2Word.exe'))
+          shutil.move(str(zips), str(out/'PDF2Word_portable.zip'))
+          z = zipfile.ZipFile(out/'PDF2Word_source.zip','w',zipfile.ZIP_DEFLATED)
+          for p in pathlib.Path('desktop/PDF转Word').rglob('*'):
+              if p.is_file(): z.write(p, str(p))
+          z.close()
+          print('源码包条目:', len(zipfile.ZipFile(out/'PDF2Word_source.zip').namelist()))
+          PY
+          echo "=== 最终资产 ==="
+          ls -l out/
+
+      - name: 创建 Release 并上传资产
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="PDF转Word-latest"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "PDF转Word v1.1.1" --notes "PDF / Word 互转工具 v1.1.1 — 单文件 exe（无黑框）、onedir 兜底、完整源码工程。源码同时在 main 的 desktop/PDF转Word/。中文名对照：PDF2Word.exe = PDF转Word.exe；PDF2Word_portable.zip = 文件夹版。"
+          fi
+          gh release upload "$TAG" out/PDF2Word.exe out/PDF2Word_portable.zip out/PDF2Word_source.zip --clobber
+          gh release view "$TAG" --json tagName,assets --jq '.tagName, (.assets[] | "\(.name) \(.size)")'
+
+      - name: 把 exe 放到临时分支供对话回取
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SIZE=$(stat -c%s out/PDF2Word.exe)
+          echo "exe size = $SIZE"
+          if [ "$SIZE" -gt 98000000 ]; then echo "超过 100MB，跳过分支回取"; exit 0; fi
+          rm -rf /tmp/pub && mkdir /tmp/pub && cd /tmp/pub
+          git init -q
+          cp "$GITHUB_WORKSPACE/out/PDF2Word.exe" .
+          git add PDF2Word.exe
+          git -c user.name=Yuanbao -c user.email=yuanbao@local commit -q -m "temp: v1.1.1 exe"
+          git -c "http.extraheader=AUTHORIZATION: bearer $GH_TOKEN" push -q -f origin HEAD:refs/heads/tmp-pdf2word-exe 2>/dev/null || \
+            git -c "http.extraheader=AUTHORIZATION: bearer $GH_TOKEN" push -q -f \
+              "https://x-access-token:$GH_TOKEN@github.com/zqmxm/omni-repo.git" HEAD:refs/heads/tmp-pdf2word-exe
+          echo "临时分支已推送"
