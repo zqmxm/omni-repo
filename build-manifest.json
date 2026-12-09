@@ -38,14 +38,6 @@
       "ascii_name": "zidongcaozuozhushou"
     },
     {
-      "name": "PDF转Word",
-      "dir": "desktop/PDF转Word",
-      "kind": "python-exe",
-      "artifact": "PDF转Word.exe",
-      "runner": "windows-latest",
-      "ascii_name": "pdf2word"
-    },
-    {
       "name": "文件区域批量重命名",
       "dir": "desktop/文件区域批量重命名",
       "kind": "custom",

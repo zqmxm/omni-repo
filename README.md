@@ -77,7 +77,6 @@ python scripts/omni.py download --tag <tag>                 # 下载任意版本
 | `自动抠图.yml` | `android/自动抠图/**` 改动或手动 | 算法自检 + `自动抠图.apk` artifact |
 | `透明橡皮擦.yml` | 透明橡皮擦改动或手动 | 透明橡皮擦.exe artifact |
 | `自动操作助手.yml` | `desktop/自动操作助手/**` 改动或手动 | 自检 + `自动操作助手.exe` artifact |
-| `PDF转Word.yml` | `desktop/PDF转Word/**` 改动或手动 | 8 项回归测试 + `PDF转Word.exe` artifact |
 | `auto-backup.yml` | 清单/源码改动或手动 | **自动构建 + 新增独立 Release（永不覆盖）** |
 
 产物在仓库 → **Actions** → 对应工作流 → Artifacts，或 **Releases** 页签直接下载。
