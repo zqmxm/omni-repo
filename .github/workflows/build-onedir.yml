@@ -23,7 +23,7 @@ jobs:
       - name: 语法校验
         shell: bash
         run: python -m py_compile pdf2word_gui.py
-      - name: PyInstaller onedir（无内嵌 PKG 归档）
+      - name: PyInstaller onedir（ASCII 名，无内嵌 PKG 归档）
         shell: bash
         run: |
           pyinstaller --onedir -w --clean --noconfirm \
@@ -31,36 +31,39 @@ jobs:
             --hidden-import fitz --hidden-import pythoncom \
             --hidden-import win32com.client --hidden-import pywintypes \
             --hidden-import psutil \
-            -n PDF转Word pdf2word_gui.py
+            -n p2w_app pdf2word_gui.py
+          echo "--- dist 树 ---"
+          find dist -maxdepth 2 -type f -name "*.exe" -print
       - name: 打成 zip 并切片
         shell: bash
         run: |
           python - <<'PY'
-          import pathlib, zipfile, hashlib, json, os
-          root = pathlib.Path('dist/PDF转Word')
-          if not root.is_dir():
-              raise SystemExit('onedir 目录不存在')
-          exe = root / 'PDF转Word.exe'
-          if not exe.is_file() or exe.read_bytes()[:2] != b'MZ':
-              raise SystemExit('onedir 主程序异常')
-          zpath = pathlib.Path('PDF转Word-v1.1.0-onedir.zip')
-          with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+          import pathlib, zipfile, hashlib, json, os, sys
+          dist = pathlib.Path('dist')
+          exes = [p for p in dist.rglob('*.exe') if p.is_file() and p.read_bytes()[:2]==b'MZ']
+          print('找到 exe:', [str(p) for p in exes])
+          if len(exes) != 1:
+              print('dist 前 30 项:', [str(p) for p in list(dist.rglob('*'))[:30]])
+              raise SystemExit('期望恰好 1 个主 exe，实际 %d' % len(exes))
+          root = exes[0].parent
+          zpath = pathlib.Path('p2w_onedir.zip')
+          with zipfile.ZipFile(zpath,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
               for p in sorted(root.rglob('*')):
                   if p.is_file():
                       z.write(p, p.relative_to(root).as_posix())
           data = zpath.read_bytes()
           info = {'kind':'onedir-zip','size':len(data),
                   'sha256':hashlib.sha256(data).hexdigest(),
-                  'chunk':6*1024*1024}
+                  'exe':exes[0].name,'chunk':6*1024*1024}
           CH=info['chunk']; n=(len(data)+CH-1)//CH
           info['chunks']=n
           out=pathlib.Path('_shards'); out.mkdir(exist_ok=True)
           for i in range(n):
               (out/('%04d.bin'%i)).write_bytes(data[i*CH:(i+1)*CH])
           (out/'manifest.json').write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding='utf-8')
-          print('ZIP OK | %.1f MiB | sha256=%s | chunks=%d | 内含 %d 个文件'
-                % (len(data)/1048576, info['sha256'], n,
-                   sum(1 for p in root.rglob('*') if p.is_file())))
+          files=sum(1 for p in root.rglob('*') if p.is_file())
+          print('ZIP OK | %.1f MiB | sha256=%s | chunks=%d | 内含 %d 文件 | exe=%s'
+                % (len(data)/1048576, info['sha256'], n, files, exes[0].name))
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:
               f.write('## onedir zip\n\n- 大小：%.1f MiB\n- SHA256：`%s`\n' % (len(data)/1048576, info['sha256']))
           PY
@@ -69,6 +72,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -r --cached _shards --quiet 2>/dev/null || true
+          rm -rf _shards
           git add -f _shards
           git commit -m "build: onedir zip shards" || echo "无新增"
           git push origin HEAD:_tmp_p2w_v110_onedir
