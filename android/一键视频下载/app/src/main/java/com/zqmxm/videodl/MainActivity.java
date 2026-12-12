@@ -6,9 +6,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -23,19 +26,33 @@ import android.widget.Toast;
 /**
  * 一键视频下载的主页面。
  *
- * <p>用法：把网址粘进来 → 点「一键下载」→ 等着即可，视频自动存进手机「下载」目录。
- * 界面全部用代码搭，不写布局 XML、不引第三方库，保证仓库 CI 一定能编过。</p>
+ * <p>用法：把网址粘进来 → 点「一键下载」→ 等着即可，视频自动存进你选的文件夹
+ * （默认手机「下载」目录）。界面全部用代码搭，不写布局 XML、不引第三方库，
+ * 保证仓库 CI 一定能编过。</p>
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 2001;
+    private static final int REQ_PICK_DIR = 2002;
+
+    private static final String PREF_NAME = "videodl_prefs";
+    private static final String KEY_TREE_URI = "save_tree_uri";
+    private static final String KEY_TREE_NAME = "save_tree_name";
 
     private EditText urlInput;
     private Button downloadButton;
     private Button cancelButton;
+    private Button pickDirButton;
+    private Button resetDirButton;
+    private TextView saveLocationText;
     private TextView statusText;
     private ProgressBar progressBar;
     private TextView logText;
     private boolean running = false;
+
+    /** 当前选中的文件夹 Uri 字符串；null 表示用默认「下载」目录。 */
+    private String treeUriStr;
+    /** 当前保存位置的显示名，用于完成提示。 */
+    private String saveLocationName = "手机「下载」目录";
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -60,8 +77,8 @@ public class MainActivity extends Activity {
                     statusText.setText("失败：" + error);
                     Toast.makeText(MainActivity.this, "下载失败：" + error, Toast.LENGTH_LONG).show();
                 } else if (result != null) {
-                    statusText.setText("完成，视频已存到手机「下载」目录");
-                    Toast.makeText(MainActivity.this, "完成，已保存到「下载」目录", Toast.LENGTH_LONG).show();
+                    statusText.setText("完成，视频已存到：" + saveLocationName);
+                    Toast.makeText(MainActivity.this, "完成，已保存到：" + saveLocationName, Toast.LENGTH_LONG).show();
                 }
             }
         }
@@ -88,7 +105,7 @@ public class MainActivity extends Activity {
 
         TextView tip = new TextView(this);
         tip.setText("粘贴网址（视频网页或 .m3u8 地址），点一键下载。\n"
-                + "自动抓取视频 → 下载全部分段 → 合成完整视频 → 存进「下载」目录，全程不用管。");
+                + "自动抓取视频 → 下载全部分段 → 合成完整视频 → 存到你选的文件夹，全程不用管。");
         tip.setTextSize(14);
         tip.setTextColor(0xFF555555);
         tip.setPadding(0, 0, 0, dp(12));
@@ -103,9 +120,34 @@ public class MainActivity extends Activity {
         root.addView(urlInput, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // ---- 保存位置：默认手机「下载」目录，可自己选文件夹 ----
+        saveLocationText = new TextView(this);
+        saveLocationText.setTextSize(14);
+        saveLocationText.setTextColor(0xFF0B6B3A);
+        saveLocationText.setPadding(0, dp(10), 0, 0);
+        root.addView(saveLocationText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout saveButtons = new LinearLayout(this);
+        saveButtons.setOrientation(LinearLayout.HORIZONTAL);
+
+        pickDirButton = new Button(this);
+        pickDirButton.setText("选择保存文件夹");
+        pickDirButton.setOnClickListener(v -> openFolderPicker());
+        saveButtons.addView(pickDirButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        resetDirButton = new Button(this);
+        resetDirButton.setText("恢复默认");
+        resetDirButton.setOnClickListener(v -> resetFolder());
+        saveButtons.addView(resetDirButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(saveButtons, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setPadding(0, dp(12), 0, dp(12));
+        buttons.setPadding(0, dp(6), 0, dp(12));
 
         downloadButton = new Button(this);
         downloadButton.setText("一键下载");
@@ -149,7 +191,82 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
+        refreshSaveLocationLabel();
         requestPermissionsIfNeeded();
+    }
+
+    /** 从 SharedPreferences 读出上次选的文件夹并更新界面。 */
+    private void refreshSaveLocationLabel() {
+        SharedPreferences sp = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
+        treeUriStr = sp.getString(KEY_TREE_URI, null);
+        String name = sp.getString(KEY_TREE_NAME, null);
+        if (TextUtils.isEmpty(treeUriStr)) {
+            saveLocationName = "手机「下载」目录";
+            saveLocationText.setText("保存位置：" + saveLocationName + "（默认）");
+        } else {
+            saveLocationName = TextUtils.isEmpty(name) ? "已选文件夹" : name;
+            saveLocationText.setText("保存位置：" + saveLocationName);
+        }
+    }
+
+    /** 打开系统文件夹选择器（SAF），选中的授权会长期记住，重启 APP 依然有效。 */
+    private void openFolderPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_DIR);
+        } catch (Exception e) {
+            Toast.makeText(this, "打不开文件夹选择器，请确认手机装有文件管理应用", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 恢复成默认的公共「下载」目录。 */
+    private void resetFolder() {
+        getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit()
+                .remove(KEY_TREE_URI).remove(KEY_TREE_NAME).apply();
+        treeUriStr = null;
+        refreshSaveLocationLabel();
+        Toast.makeText(this, "已恢复默认：" + saveLocationName, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_DIR || resultCode != RESULT_OK || data == null) return;
+        Uri treeUri = data.getData();
+        if (treeUri == null) return;
+        try {
+            getContentResolver().takePersistableUriPermission(treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法记住这个文件夹，换个位置试试", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String name = displayNameOf(treeUri);
+        getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit()
+                .putString(KEY_TREE_URI, treeUri.toString())
+                .putString(KEY_TREE_NAME, name).apply();
+        refreshSaveLocationLabel();
+        Toast.makeText(this, "保存位置已设为：" + name, Toast.LENGTH_SHORT).show();
+    }
+
+    /** 从 tree Uri 里取出文件夹名，例如 "primary:Movies/剧集" -> "剧集"。 */
+    private String displayNameOf(Uri treeUri) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            if (!TextUtils.isEmpty(docId)) {
+                int colon = docId.indexOf(':');
+                String tail = colon >= 0 ? docId.substring(colon + 1) : docId;
+                if (!TextUtils.isEmpty(tail)) {
+                    int slash = tail.lastIndexOf('/');
+                    return slash >= 0 ? tail.substring(slash + 1) : tail;
+                }
+            }
+        } catch (Exception ignored) { }
+        String last = treeUri.getLastPathSegment();
+        return TextUtils.isEmpty(last) ? "已选文件夹" : last;
     }
 
     private void startDownload() {
@@ -175,6 +292,7 @@ public class MainActivity extends Activity {
         Intent it = new Intent(this, DownloadService.class);
         it.setAction(DownloadService.ACTION_START);
         it.putExtra(DownloadService.EXTRA_URL, url);
+        it.putExtra(DownloadService.EXTRA_TREE_URI, treeUriStr);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(it);
         } else {
@@ -186,6 +304,8 @@ public class MainActivity extends Activity {
         downloadButton.setEnabled(!isRunning);
         cancelButton.setEnabled(isRunning);
         urlInput.setEnabled(!isRunning);
+        pickDirButton.setEnabled(!isRunning);
+        resetDirButton.setEnabled(!isRunning);
     }
 
     private void appendLog(String line) {

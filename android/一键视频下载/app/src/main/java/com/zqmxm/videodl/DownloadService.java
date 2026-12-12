@@ -4,14 +4,16 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
-import android.content.Context;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.IBinder;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.text.TextUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -25,13 +27,15 @@ import java.util.concurrent.Executors;
 
 /**
  * 前台下载服务：粘贴网址后即使切到后台也继续下载，进度显示在通知栏。
- * 下载完成后把完整视频放进手机的「下载」目录，并发出广播通知界面。
+ * 下载完成后把完整视频存进用户选的文件夹（没选则存手机「下载」目录），并发广播通知界面。
  */
 public class DownloadService extends Service {
     public static final String ACTION_START = "com.zqmxm.videodl.START";
     public static final String ACTION_CANCEL = "com.zqmxm.videodl.CANCEL";
     public static final String ACTION_PROGRESS = "com.zqmxm.videodl.PROGRESS";
     public static final String EXTRA_URL = "url";
+    /** 用户选择的保存文件夹（SAF tree Uri 字符串）；为空则用默认下载目录。 */
+    public static final String EXTRA_TREE_URI = "treeUri";
     public static final String EXTRA_STATUS = "status";
     public static final String EXTRA_DONE = "done";
     public static final String EXTRA_TOTAL = "total";
@@ -56,16 +60,17 @@ public class DownloadService extends Service {
         }
         String url = intent.getStringExtra(EXTRA_URL);
         if (url == null || url.trim().isEmpty()) return START_STICKY;
+        String treeUri = intent.getStringExtra(EXTRA_TREE_URI);
 
         createChannel();
         Notification note = buildNotification("准备下载…", 0, 0);
         startForeground(NOTIFY_ID, note);
 
-        pool.execute(() -> runDownload(url.trim()));
+        pool.execute(() -> runDownload(url.trim(), treeUri));
         return START_STICKY;
     }
 
-    private void runDownload(String url) {
+    private void runDownload(String url, String treeUriStr) {
         try {
             File cache = new File(getCacheDir(), "download.ts");
             if (cache.exists()) cache.delete();
@@ -86,9 +91,10 @@ public class DownloadService extends Service {
                 @Override public void onDone(String path, long bytes) { }
             });
 
-            // 合并完成 → 存入手机「下载」目录
-            String saved = saveToDownloads(cache);
-            String doneText = "完成：已保存到「下载」目录（" + (cache.length() / 1024 / 1024) + " MB）";
+            // 合并完成 → 存到用户选的文件夹（或默认下载目录）
+            String saved = saveVideo(cache, treeUriStr);
+            String where = TextUtils.isEmpty(treeUriStr) ? "「下载」目录" : "你选的文件夹";
+            String doneText = "完成：已保存到" + where + "（" + (cache.length() / 1024 / 1024) + " MB）";
             updateNotification(doneText, 0, 0);
             broadcast(doneText, 1, 1, true, saved, null);
         } catch (Throwable e) {
@@ -101,13 +107,38 @@ public class DownloadService extends Service {
         }
     }
 
-    private long bytesOf(String path) {
-        try { return new File(path).length(); } catch (Exception e) { return 0; }
+    /** 生成带时间戳的文件名，避免覆盖之前的视频。 */
+    private static String newFileName() {
+        return "一键视频下载_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(new Date()) + ".ts";
+    }
+
+    /**
+     * 优先写进用户选的文件夹（通过 SAF 的 tree Uri，无需存储权限）；
+     * 若用户没选、或授权被撤销导致写失败，则回退到公共「下载」目录，不让下载白费。
+     */
+    private String saveVideo(File source, String treeUriStr) throws Exception {
+        String name = newFileName();
+        if (!TextUtils.isEmpty(treeUriStr)) {
+            try {
+                Uri treeUri = Uri.parse(treeUriStr);
+                Uri docUri = DocumentsContract.createDocument(
+                        getContentResolver(), treeUri, "video/mp2t", name);
+                if (docUri == null) throw new IllegalStateException("无法在所选文件夹创建文件");
+                try (InputStream in = new java.io.FileInputStream(source);
+                     OutputStream out = getContentResolver().openOutputStream(docUri)) {
+                    copy(in, out);
+                }
+                return docUri.toString();
+            } catch (Exception e) {
+                broadcast("所选文件夹暂时写不进去，已改存到「下载」目录", 0, 0, false, null, null);
+                return saveToDownloads(source, name);
+            }
+        }
+        return saveToDownloads(source, name);
     }
 
     /** 把下载好的 .ts 存进公共「下载」目录；Android 10+ 走 MediaStore。 */
-    private String saveToDownloads(File source) throws Exception {
-        String name = "一键视频下载_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(new Date()) + ".ts";
+    private String saveToDownloads(File source, String name) throws Exception {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.DISPLAY_NAME, name);
