@@ -1,0 +1,4 @@
+# 一键视频下载电脑版 —— 运行与打包依赖（Python 3.10+）
+PySide6-Essentials>=6.8,<7
+pycryptodomex>=3.20
+pyinstaller>=6,<7

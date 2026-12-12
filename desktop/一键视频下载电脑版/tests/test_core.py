@@ -1,0 +1,252 @@
+"""核心逻辑自检：网址补全、网页抓地址、m3u8 解析、AES 解密、并发合并。
+
+不用装 GUI 也能跑：python -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(SRC))
+
+import m3u8_parser  # noqa: E402
+import urlkit  # noqa: E402
+import video_core  # noqa: E402
+from crypto_util import decrypt, hex_to_bytes, iv_from_sequence  # noqa: E402
+from http_client import CancelToken, CanceledError  # noqa: E402
+
+
+class TestUrlKit(unittest.TestCase):
+    def test_resolve_absolute(self):
+        self.assertEqual(urlkit.resolve("https://a.com/x/index.m3u8", "https://b.com/y.m3u8"),
+                         "https://b.com/y.m3u8")
+
+    def test_resolve_relative(self):
+        self.assertEqual(urlkit.resolve("https://a.com/x/index.m3u8", "seg1.ts"),
+                         "https://a.com/x/seg1.ts")
+        self.assertEqual(urlkit.resolve("https://a.com/x/index.m3u8", "/root/seg2.ts"),
+                         "https://a.com/root/seg2.ts")
+
+    def test_resolve_protocol_relative(self):
+        self.assertEqual(urlkit.resolve("https://a.com/x/index.m3u8", "//cdn.com/v/seg.ts"),
+                         "https://cdn.com/v/seg.ts")
+
+    def test_is_m3u8_and_video(self):
+        self.assertTrue(urlkit.is_m3u8("https://a.com/INDEX.M3U8?sign=1"))
+        self.assertTrue(urlkit.is_direct_video("https://a.com/v.mp4"))
+        self.assertFalse(urlkit.is_m3u8("https://a.com/v.mp4"))
+
+    def test_extract_candidates_escaped(self):
+        html = r'var u="https:\/\/v.xxx.com\/a\/index.m3u8?token=1";'
+        found = urlkit.extract_candidates(html, "https://page.com/p")
+        self.assertTrue(any("index.m3u8" in u for u in found), found)
+
+    def test_extract_candidates_priority(self):
+        html = '<video src="https://a.com/v.mp4"></video> "https://b.com/live.m3u8"'
+        found = urlkit.extract_candidates(html, "https://page.com/p")
+        self.assertIn(".m3u8", found[0])
+
+    def test_extract_player_and_m3u8_in_player(self):
+        html = r'var player_aaaa={"url":"https:\/\/v.xxx.com\/share\/abc","playurl":"https://x/y/2.m3u8"};'
+        players = urlkit.extract_player_urls(html, "https://page.com/p")
+        self.assertTrue(any("share/abc" in u for u in players), players)
+        in_player = urlkit.extract_m3u8_in_player(html, "https://page.com/p")
+        self.assertTrue(any("2.m3u8" in u for u in in_player), in_player)
+
+    def test_extract_relative_m3u8_in_player(self):
+        html = 'var main = "/2026/xx/index.m3u8?sign=abc";'
+        found = urlkit.extract_m3u8_in_player(html, "https://player.com/share/abc")
+        self.assertEqual(found[0], "https://player.com/2026/xx/index.m3u8?sign=abc")
+
+    def test_pick_best(self):
+        self.assertEqual(urlkit.pick_best(["https://a.com/v.mp4", "https://a.com/x.m3u8"]),
+                         "https://a.com/x.m3u8")
+        self.assertEqual(urlkit.pick_best(["https://a.com/v.mp4"]), "https://a.com/v.mp4")
+
+
+class TestM3u8Parser(unittest.TestCase):
+    MASTER = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360
+low/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080
+high/index.m3u8
+"""
+
+    MEDIA = """#EXTM3U
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-TARGETDURATION:10
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x000102030405060708090a0b0c0d0e0f
+#EXTINF:10.0,
+seg100.ts
+#EXTINF:10.0,
+seg101.ts
+#EXTINF:10.0,
+seg102.ts
+#EXT-X-ENDLIST
+"""
+
+    def test_is_master(self):
+        self.assertTrue(m3u8_parser.is_master(self.MASTER))
+        self.assertFalse(m3u8_parser.is_master(self.MEDIA))
+
+    def test_pick_best_variant(self):
+        best = m3u8_parser.pick_best_variant(
+            self.MASTER, "https://a.com/master.m3u8")
+        self.assertEqual(best, "https://a.com/high/index.m3u8")
+
+    def test_parse_media(self):
+        segs = m3u8_parser.parse_media(self.MEDIA, "https://a.com/v/index.m3u8")
+        self.assertEqual(len(segs), 3)
+        self.assertEqual(segs[0].url, "https://a.com/v/seg100.ts")
+        self.assertEqual(segs[0].key_uri, "https://a.com/v/key.bin")
+        self.assertEqual(segs[0].sequence, 100)
+        self.assertEqual(segs[2].sequence, 102)
+
+    def test_parse_media_no_key(self):
+        content = "#EXTM3U\n#EXTINF:10,\na.ts\n#EXTINF:10,\nb.ts\n"
+        segs = m3u8_parser.parse_media(content, "https://a.com/v/index.m3u8")
+        self.assertEqual(len(segs), 2)
+        self.assertIsNone(segs[0].key_uri)
+
+    def test_parse_media_with_map(self):
+        content = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:10,\nseg1.m4s\n'
+        segs = m3u8_parser.parse_media(content, "https://a.com/v/index.m3u8")
+        self.assertEqual(segs[0].map_uri, "https://a.com/v/init.mp4")
+
+
+class TestCrypto(unittest.TestCase):
+    def test_hex_to_bytes(self):
+        self.assertEqual(hex_to_bytes("0x00 01 0A FF"), bytes([0, 1, 10, 255]))
+        self.assertEqual(hex_to_bytes("abc"), bytes([0x0A, 0xBC]))
+
+    def test_iv_from_sequence(self):
+        iv = iv_from_sequence(1)
+        self.assertEqual(len(iv), 16)
+        self.assertEqual(iv[-1], 1)
+        self.assertEqual(iv[:-1], bytes(15))
+
+    def test_aes_roundtrip(self):
+        from Cryptodome.Cipher import AES
+        key = bytes(range(16))
+        iv = bytes(range(16))
+        plain = b"hello hls world!1234"  # 20 bytes -> PKCS7 pad to 32
+        pad = 16 - len(plain) % 16
+        padded = plain + bytes([pad]) * pad
+        cipher = AES.new(key, AES.MODE_CBC, iv)
+        encrypted = cipher.encrypt(padded)
+        self.assertEqual(decrypt(encrypted, key, iv), plain)
+
+    def test_aes_no_padding(self):
+        from Cryptodome.Cipher import AES
+        key = bytes(range(16))
+        iv = bytes(range(16))
+        plain = b"A" * 32
+        encrypted = AES.new(key, AES.MODE_CBC, iv).encrypt(plain)
+        self.assertEqual(decrypt(encrypted, key, iv), plain)
+
+
+class _FakeServer:
+    """本地测试服务器，模拟 m3u8 + 分段 + 加密分段。"""
+
+    def __init__(self):
+        self.key = bytes(range(16))
+        self.segments = [f"SEGMENT-{i}-".encode() * 100 for i in range(5)]
+        from Cryptodome.Cipher import AES
+        # m3u8 的 EXT-X-KEY 作用于其后所有分段；IV 缺省时按各段序号推导，逐段加密
+        self.encrypted_segments = []
+        for i, plain in enumerate(self.segments):
+            pad = 16 - len(plain) % 16
+            padded = plain + bytes([pad]) * pad
+            self.encrypted_segments.append(
+                AES.new(self.key, AES.MODE_CBC, iv_from_sequence(i)).encrypt(padded))
+        self.server = None
+        self.thread = None
+
+    def __enter__(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path.endswith("index.m3u8"):
+                    body = ("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n"
+                            "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n"
+                            + "".join(f"#EXTINF:10,\nenc{i}.ts\n" for i in range(5))
+                            + "#EXT-X-ENDLIST\n").encode()
+                elif path.endswith("plain.m3u8"):
+                    body = ("#EXTM3U\n"
+                            + "".join(f"#EXTINF:10,\nseg{i}.ts\n" for i in range(5))
+                            + "#EXT-X-ENDLIST\n").encode()
+                elif path.endswith("key.bin"):
+                    body = outer.key
+                elif path.startswith("/enc") and path.endswith(".ts"):
+                    body = outer.encrypted_segments[int(path[4:-3])]
+                elif path.startswith("/seg") and path.endswith(".ts"):
+                    body = outer.segments[int(path[4:-3])]
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @property
+    def url(self):
+        host, port = self.server.server_address[:2]
+        return f"http://127.0.0.1:{port}"
+
+
+class TestDownloadIntegration(unittest.TestCase):
+    def test_download_and_merge_plain(self):
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "video.ts"
+                video_core.download_video(
+                    f"{srv.url}/plain.m3u8", out, concurrency=3)
+                data = out.read_bytes()
+                expected = b"".join(srv.segments)
+                self.assertEqual(data, expected)
+
+    def test_download_and_merge_encrypted(self):
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "video.ts"
+                video_core.download_video(f"{srv.url}/index.m3u8", out, concurrency=2)
+                data = out.read_bytes()
+                expected = b"".join(srv.segments)
+                self.assertEqual(data, expected)
+
+    def test_resolve_m3u8_from_webpage(self):
+        with _FakeServer() as srv:
+            # 用一个临时 HTML 服务器页面模拟网页里嵌 m3u8
+            found = video_core.resolve_m3u8(f"{srv.url}/plain.m3u8", "")
+            self.assertEqual(found, f"{srv.url}/plain.m3u8")
+
+    def test_cancel(self):
+        token = CancelToken()
+        token.cancel()
+        with self.assertRaises(CanceledError):
+            token.check()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

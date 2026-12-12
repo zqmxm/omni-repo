@@ -1,0 +1,203 @@
+"""一键视频下载的核心编排逻辑，与界面解耦。
+
+从 Android 版 VideoDownloader.java 移植。流程：
+粘贴的网址 → 自动找 m3u8（含中转页多跳解析）→ 解析分段 → 并发下载（必要时
+AES-128 解密）→ 按原顺序合并成一个完整视频文件。全程无需人工干预。
+
+输出为 MPEG-TS 容器（.ts）。m3u8 的分段本身就是 TS/fMP4，按顺序拼接即得到完整
+视频；若列表带 EXT-X-MAP（fMP4），则先写初始化段再写各分段。
+"""
+from __future__ import annotations
+
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, Future
+from pathlib import Path
+from typing import Callable
+
+import http_client as http
+import m3u8_parser
+import urlkit
+from crypto_util import decrypt, hex_to_bytes, iv_from_sequence
+from http_client import CancelToken
+from m3u8_parser import Segment
+
+CONCURRENCY = 8  # 同时下载的分段数，速度与服务器压力之间较均衡
+
+
+class DownloadListener:
+    """进度回调基类，界面层继承它来更新 UI。"""
+
+    def on_status(self, text: str) -> None:
+        pass
+
+    def on_progress(self, done: int, total: int, bytes_written: int) -> None:
+        pass
+
+    def on_done(self, path: str, bytes_written: int) -> None:
+        pass
+
+
+def resolve_m3u8(
+    start_url: str,
+    referer: str,
+    listener: DownloadListener | None = None,
+    token: CancelToken | None = None,
+) -> str | None:
+    """从粘贴的地址一路解析出真正的 m3u8 / 直链视频地址。
+
+    支持：① 直接就是 m3u8 → 原样返回；② 网页源码里直接有 m3u8/mp4；
+    ③ 网页里只有中转播放地址 → 跟进中转页继续解析。最多跟进 3 层防死循环。
+    """
+    visited: set[str] = set()
+    queue = [start_url]
+    for depth in range(3):
+        if not queue:
+            break
+        current = queue.pop(0)
+        if current in visited:
+            continue
+        visited.add(current)
+        if token:
+            token.check()
+
+        if urlkit.is_m3u8(current) or urlkit.is_direct_video(current):
+            return current
+
+        if listener:
+            listener.on_status(
+                "正在打开网页并查找视频地址…" if depth == 0
+                else f"发现中转播放页，正在继续解析（第 {depth} 跳）…"
+            )
+        page = http.get_text(current, referer, token=token)
+
+        direct = urlkit.extract_candidates(page, current)
+        hit = urlkit.pick_best(direct)
+        if hit:
+            return hit
+
+        in_player = urlkit.extract_m3u8_in_player(page, current)
+        if in_player:
+            return in_player[0]
+
+        for player_url in urlkit.extract_player_urls(page, current):
+            if player_url not in visited:
+                queue.append(player_url)
+    return None
+
+
+def _fetch_chunk(
+    seg: Segment,
+    key_cache: dict[str, bytes],
+    key_lock: threading.Lock,
+    referer: str,
+    token: CancelToken,
+) -> bytes:
+    """单个分段的下载 + 解密任务。"""
+    token.check()
+    chunk = http.get_bytes(seg.url, referer, 64 * 1024 * 1024, token)
+    if not seg.key_uri:
+        return chunk
+
+    key = key_cache.get(seg.key_uri)
+    if key is None:
+        with key_lock:
+            key = key_cache.get(seg.key_uri)
+            if key is None:
+                key = http.get_bytes(seg.key_uri, referer, 4096, token)
+                key_cache[seg.key_uri] = key
+
+    if seg.iv:
+        iv = hex_to_bytes(seg.iv)
+        if iv is None or len(iv) != 16:
+            iv = iv_from_sequence(seg.sequence)
+    else:
+        iv = iv_from_sequence(seg.sequence)
+    return decrypt(chunk, key, iv)
+
+
+def download_video(
+    input_url: str,
+    output_file: str | os.PathLike[str],
+    referer: str | None = None,
+    listener: DownloadListener | None = None,
+    token: CancelToken | None = None,
+    concurrency: int = CONCURRENCY,
+) -> str:
+    """执行下载，返回最终合并输出文件的绝对路径。"""
+    token = token or CancelToken()
+    out = Path(output_file).expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page_url = input_url.strip()
+
+    m3u8_url = resolve_m3u8(page_url, referer or page_url, listener, token)
+    if not m3u8_url:
+        raise RuntimeError(
+            "没能从这个网址里自动找到 m3u8 或视频地址。\n"
+            "请尝试直接复制 m3u8 地址粘贴进来；部分网站需要登录或禁用了自动抓取。"
+        )
+    if listener:
+        listener.on_status("找到视频地址，开始解析分段")
+
+    main_text = http.get_text(m3u8_url, referer, 4 * 1024 * 1024, token)
+    media_url = m3u8_url
+    media_text = main_text
+    if m3u8_parser.is_master(main_text):
+        if listener:
+            listener.on_status("检测到多清晰度，正在选择最高画质")
+        best = m3u8_parser.pick_best_variant(main_text, m3u8_url)
+        if not best:
+            raise RuntimeError("播放列表里找不到可用清晰度")
+        media_url = best
+        media_text = http.get_text(media_url, referer, 4 * 1024 * 1024, token)
+
+    segments = m3u8_parser.parse_media(media_text, media_url)
+    if not segments:
+        raise OSError("播放列表里没有可用的视频分段")
+    total = len(segments)
+    if listener:
+        listener.on_status(f"共 {total} 个分段，开始 {concurrency} 路并发下载并合并")
+
+    # fMP4 初始化段（EXT-X-MAP）：整个视频只写一次，且必须在所有分段之前
+    init_uri = next((seg.map_uri for seg in segments if seg.map_uri), None)
+
+    key_cache: dict[str, bytes] = {}
+    key_lock = threading.Lock()
+    bytes_written = 0
+    done = 0
+
+    with open(out, "wb") as output:
+        if init_uri:
+            init = http.get_bytes(init_uri, referer, 32 * 1024 * 1024, token)
+            output.write(init)
+            bytes_written += len(init)
+
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            # 滑动窗口：同时最多 concurrency 段在下载，写入严格按原顺序
+            window: list[Future[bytes]] = []
+            submitted = 0
+            while submitted < total and len(window) < concurrency:
+                window.append(pool.submit(
+                    _fetch_chunk, segments[submitted], key_cache, key_lock,
+                    referer or page_url, token,
+                ))
+                submitted += 1
+
+            while window:
+                token.check()
+                chunk = window.pop(0).result()  # 按序取结果，异常会在此抛出
+                output.write(chunk)
+                bytes_written += len(chunk)
+                done += 1
+                if listener:
+                    listener.on_progress(done, total, bytes_written)
+                if submitted < total:
+                    window.append(pool.submit(
+                        _fetch_chunk, segments[submitted], key_cache, key_lock,
+                        referer or page_url, token,
+                    ))
+                    submitted += 1
+
+    if listener:
+        listener.on_done(str(out.resolve()), bytes_written)
+    return str(out.resolve())

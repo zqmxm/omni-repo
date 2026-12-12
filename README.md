@@ -36,6 +36,7 @@ cd omni-repo
 | `web/` | 静态网页、单页小工具（零依赖，双击即开） | ✅ 带首页 |
 | `node/` | Node 服务、前端工程、构建脚本 | ✅ `node index.js` 可跑 |
 | `android/` | **Android 原生工程，CI 自动出 APK** | ✅ 最小 Gradle 工程 + 自动抠图（一键抠图 App）+ 一键视频下载（粘贴网址出完整视频 App） |
+| `desktop/` | Windows exe 软件 | ✅ 透明橡皮擦、一键视频下载电脑版等 |
 | `scripts/` | 通用脚手架 + 备份工具 | ✅ `new_project.py` / `omni.py` / `mcp_server.py` |
 | `data/` | 样例数据、配置、素材 | 占位，按需放 |
 | `go/` `rust/` `java/` `flutter/` `miniapp/` | 其他语言 / 端 | 按需新建，规则见 AGENTS.md |
@@ -76,6 +77,7 @@ python scripts/omni.py download --tag <tag>                 # 下载任意版本
 | `android.yml` | `android/**` 改动或手动 | `app-debug.apk` artifact（最小模板） |
 | `自动抠图.yml` | `android/自动抠图/**` 改动或手动 | 算法自检 + `自动抠图.apk` artifact |
 | `一键视频下载.yml` | `android/一键视频下载/**` 改动或手动 | 核心自检 + `一键视频下载.apk` artifact |
+| `一键视频下载电脑版.yml` | `desktop/一键视频下载电脑版/**` 改动或手动 | 自检 + `一键视频下载电脑版.exe` artifact |
 | `透明橡皮擦.yml` | 透明橡皮擦改动或手动 | 透明橡皮擦.exe artifact |
 | `自动操作助手.yml` | `desktop/自动操作助手/**` 改动或手动 | 自检 + `自动操作助手.exe` artifact |
 | `auto-backup.yml` | 清单/源码改动或手动 | **自动构建 + 新增独立 Release（永不覆盖）** |

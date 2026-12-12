@@ -38,6 +38,14 @@
       "ascii_name": "yijianshipinxiarzai"
     },
     {
+      "name": "一键视频下载电脑版",
+      "dir": "desktop/一键视频下载电脑版",
+      "kind": "python-exe",
+      "artifact": "一键视频下载电脑版.exe",
+      "runner": "windows-latest",
+      "ascii_name": "yijianshipinxiazaiDiannaoban"
+    },
+    {
       "name": "自动操作助手",
       "dir": "desktop/自动操作助手",
       "kind": "go-exe",

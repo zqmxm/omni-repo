@@ -1,0 +1,115 @@
+"""极简 HTTP 客户端：基于标准库 urllib，零第三方依赖。
+
+自动跟随重定向，带超时、UA、Referer；支持流式下载与中途取消。
+"""
+from __future__ import annotations
+
+import ssl
+import urllib.request
+from typing import Callable
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+TIMEOUT = 20
+# 关闭证书校验以兼容部分自制证书的站点（只看公开视频流，不涉及账号密码）
+_SSL_CTX = ssl.create_default_context()
+_SSL_CTX.check_hostname = False
+_SSL_CTX.verify_mode = ssl.CERT_NONE
+
+
+class CanceledError(Exception):
+    """用户取消下载。"""
+
+
+class CancelToken:
+    """线程间共享的取消标记。"""
+
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def check(self) -> None:
+        if self.cancelled:
+            raise CanceledError("用户取消了下载")
+
+
+def _open(url: str, referer: str | None, timeout: int = TIMEOUT):
+    headers = {"User-Agent": UA, "Accept": "*/*"}
+    if referer:
+        headers["Referer"] = referer
+        headers["Origin"] = "/".join(referer.split("/")[:3])
+    request = urllib.request.Request(url, headers=headers)
+    return urllib.request.urlopen(request, timeout=timeout, context=_SSL_CTX)
+
+
+def get_bytes(
+    url: str,
+    referer: str | None = None,
+    max_bytes: int = 0,
+    token: CancelToken | None = None,
+    timeout: int = TIMEOUT,
+) -> bytes:
+    """下载字节到内存（max_bytes > 0 时限制上限），支持取消。"""
+    if token:
+        token.check()
+    with _open(url, referer, timeout) as response:
+        if response.status >= 400:
+            raise OSError(f"HTTP {response.status}: {url}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            if token:
+                token.check()
+            chunk = response.read(16384)
+            if not chunk:
+                break
+            total += len(chunk)
+            if max_bytes > 0 and total > max_bytes:
+                raise OSError(f"内容超过上限 {max_bytes} 字节，已中止：{url}")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+def get_text(
+    url: str,
+    referer: str | None = None,
+    max_bytes: int = 8 * 1024 * 1024,
+    token: CancelToken | None = None,
+) -> str:
+    """下载网页/文本，自动尝试 UTF-8，失败时回退 GBK。"""
+    data = get_bytes(url, referer, max_bytes, token)
+    for encoding in ("utf-8", "gbk", "latin-1"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def download_to(
+    url: str,
+    referer: str | None,
+    write: Callable[[bytes], None],
+    token: CancelToken | None = None,
+    timeout: int = TIMEOUT,
+) -> int:
+    """流式下载到回调（write），返回写入字节数；支持取消。"""
+    if token:
+        token.check()
+    written = 0
+    with _open(url, referer, timeout) as response:
+        if response.status >= 400:
+            raise OSError(f"HTTP {response.status}: {url}")
+        while True:
+            if token:
+                token.check()
+            chunk = response.read(16384)
+            if not chunk:
+                break
+            write(chunk)
+            written += len(chunk)
+    return written
