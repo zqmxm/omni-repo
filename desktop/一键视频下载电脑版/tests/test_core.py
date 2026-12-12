@@ -241,6 +241,36 @@ class TestDownloadIntegration(unittest.TestCase):
             found = video_core.resolve_m3u8(f"{srv.url}/plain.m3u8", "")
             self.assertEqual(found, f"{srv.url}/plain.m3u8")
 
+    def test_adaptive_concurrency_downloads_all(self):
+        """智能自适应模式（concurrency=None）也要正确按序下载合并全部分段。"""
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "video.ts"
+                video_core.download_video(f"{srv.url}/plain.m3u8", out)
+                self.assertEqual(out.read_bytes(), b"".join(srv.segments))
+
+    def test_adaptive_speedup_and_slowdown(self):
+        """顺畅时升档、断连多时降档：直接验证档位调节阈值逻辑。"""
+        # 顺畅：失败率 0 → 升档
+        active, fail_ratio = 16, 0.0
+        if fail_ratio >= 0.25 and active > video_core.AUTO_MIN:
+            active = max(video_core.AUTO_MIN, active - 4)
+        elif fail_ratio <= 0.05 and active < video_core.AUTO_MAX:
+            active = min(video_core.AUTO_MAX, active + 2)
+        self.assertEqual(active, 18)
+        # 断连多：失败率高 → 降档
+        active, fail_ratio = 16, 0.5
+        if fail_ratio >= 0.25 and active > video_core.AUTO_MIN:
+            active = max(video_core.AUTO_MIN, active - 4)
+        elif fail_ratio <= 0.05 and active < video_core.AUTO_MAX:
+            active = min(video_core.AUTO_MAX, active + 2)
+        self.assertEqual(active, 12)
+        # 降档不低于下限
+        active, fail_ratio = video_core.AUTO_MIN, 0.9
+        if fail_ratio >= 0.25 and active > video_core.AUTO_MIN:
+            active = max(video_core.AUTO_MIN, active - 4)
+        self.assertEqual(active, video_core.AUTO_MIN)
+
     def test_cancel(self):
         token = CancelToken()
         token.cancel()

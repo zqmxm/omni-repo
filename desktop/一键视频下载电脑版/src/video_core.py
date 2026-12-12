@@ -22,7 +22,31 @@ from crypto_util import decrypt, hex_to_bytes, iv_from_sequence
 from http_client import CancelToken, CanceledError
 from m3u8_parser import Segment
 
-CONCURRENCY = 6  # 同时下载的分段数；调低以减小 CDN 触发限流/断连的概率
+CONCURRENCY = 6          # 显式指定时的固定并发数（测试/高级调用用）
+AUTO_START = 16          # 智能并发起始路数
+AUTO_MAX = 24            # 智能并发上限
+AUTO_MIN = 4             # 智能并发下限（检测到频繁断连时降到此处保稳）
+
+
+class _Health:
+    """线程安全的下载健康度统计，供自适应并发判断快慢/降档。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.retries = 0   # 累计重试次数（分段重试 + get_bytes 网络重试）
+        self.successes = 0  # 累计成功下载的分段数
+
+    def add_retry(self, n: int = 1) -> None:
+        with self._lock:
+            self.retries += n
+
+    def add_success(self) -> None:
+        with self._lock:
+            self.successes += 1
+
+    def snapshot(self) -> tuple[int, int]:
+        with self._lock:
+            return self.retries, self.successes
 
 
 class DownloadListener:
@@ -108,6 +132,7 @@ def _fetch_chunk(
     key_lock: threading.Lock,
     referer: str,
     token: CancelToken,
+    health: _Health | None = None,
 ) -> bytes:
     """单个分段的下载 + 解密任务，整段失败时再重试几轮兜底。"""
     token.check()
@@ -116,11 +141,15 @@ def _fetch_chunk(
     for attempt in range(3):
         if attempt:
             token.check()
+            if health:
+                health.add_retry()
             import time as _time
             _time.sleep(min(0.5 * (2 ** (attempt - 1)), 2.0))
         try:
             chunk = http.get_bytes(seg.url, referer, 64 * 1024 * 1024, token)
             if not seg.key_uri:
+                if health:
+                    health.add_success()
                 return chunk
 
             key = key_cache.get(seg.key_uri)
@@ -137,7 +166,10 @@ def _fetch_chunk(
                     iv = iv_from_sequence(seg.sequence)
             else:
                 iv = iv_from_sequence(seg.sequence)
-            return decrypt(chunk, key, iv)
+            result = decrypt(chunk, key, iv)
+            if health:
+                health.add_success()
+            return result
         except CanceledError:
             raise
         except Exception as exc:  # noqa: BLE001 - 整段兜底，任何失败都重试
@@ -151,9 +183,13 @@ def download_video(
     referer: str | None = None,
     listener: DownloadListener | None = None,
     token: CancelToken | None = None,
-    concurrency: int = CONCURRENCY,
+    concurrency: int | None = None,
 ) -> str:
-    """执行下载，返回最终合并输出文件的绝对路径。"""
+    """执行下载，返回最终合并输出文件的绝对路径。
+
+    concurrency=None 时启用智能自适应并发（GUI 默认走此模式）；
+    显式传整数则使用固定并发（测试/高级调用）。
+    """
     token = token or CancelToken()
     out = Path(output_file).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -184,8 +220,16 @@ def download_video(
     if not segments:
         raise OSError("播放列表里没有可用的视频分段")
     total = len(segments)
+
+    # 智能并发：线程池开到上限，但用「在途窗口」控制实际同时下载数。
+    # 起始 16 路快速跑；每完成一批就看健康度，顺畅则升档、断连多则降档，
+    # 自动在当前网络/服务器上找到又快又稳的并发点。
+    health = _Health()
+    active = min(AUTO_START, AUTO_MAX) if concurrency is None else concurrency
+    adaptive = concurrency is None
     if listener:
-        listener.on_status(f"共 {total} 个分段，开始 {concurrency} 路并发下载并合并")
+        mode = "智能并发（自动调速）" if adaptive else f"{concurrency} 路并发"
+        listener.on_status(f"共 {total} 个分段，开始 {mode}下载并合并")
 
     # fMP4 初始化段（EXT-X-MAP）：整个视频只写一次，且必须在所有分段之前
     init_uri = next((seg.map_uri for seg in segments if seg.map_uri), None)
@@ -194,6 +238,9 @@ def download_video(
     key_lock = threading.Lock()
     bytes_written = 0
     done = 0
+    last_retries = 0
+    last_successes = 0
+    batch = 12  # 每完成 12 段评估一次并发档位
 
     with open(out, "wb") as output:
         if init_uri:
@@ -201,16 +248,21 @@ def download_video(
             output.write(init)
             bytes_written += len(init)
 
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            # 滑动窗口：同时最多 concurrency 段在下载，写入严格按原顺序
+        with ThreadPoolExecutor(max_workers=max(active, AUTO_MAX if adaptive else 1)) as pool:
+            # 滑动窗口：在途任务数 <= active，写入严格按原顺序
             window: list[Future[bytes]] = []
             submitted = 0
-            while submitted < total and len(window) < concurrency:
+
+            def submit_next() -> None:
+                nonlocal submitted
                 window.append(pool.submit(
                     _fetch_chunk, segments[submitted], key_cache, key_lock,
-                    referer or page_url, token,
+                    referer or page_url, token, health,
                 ))
                 submitted += 1
+
+            while submitted < total and len(window) < active:
+                submit_next()
 
             while window:
                 token.check()
@@ -220,12 +272,29 @@ def download_video(
                 done += 1
                 if listener:
                     listener.on_progress(done, total, bytes_written)
-                if submitted < total:
-                    window.append(pool.submit(
-                        _fetch_chunk, segments[submitted], key_cache, key_lock,
-                        referer or page_url, token,
-                    ))
-                    submitted += 1
+
+                # 每完成一批，按健康度调整下一个窗口的实际并发数
+                if adaptive and done - last_successes >= batch and submitted < total:
+                    retries, succs = health.snapshot()
+                    new_retries = retries - last_retries
+                    new_done = succs - last_successes
+                    fail_ratio = (new_retries / new_done) if new_done else 0
+                    old = active
+                    if fail_ratio >= 0.25 and active > AUTO_MIN:
+                        active = max(AUTO_MIN, active - 4)       # 断连多，快速降档保稳
+                    elif fail_ratio <= 0.05 and active < AUTO_MAX:
+                        active = min(AUTO_MAX, active + 2)       # 很顺畅，逐步升档提速
+                    if active != old and listener:
+                        listener.on_status(
+                            f"网络稳定，已自动提速到 {active} 路并发" if active > old
+                            else f"检测到网络波动，已自动调整为 {active} 路并发"
+                        )
+                    last_retries = retries
+                    last_successes = succs
+
+                # 补足在途窗口到当前 active（自适应时可能已变化）
+                while submitted < total and len(window) < active:
+                    submit_next()
 
     if listener:
         listener.on_done(str(out.resolve()), bytes_written)
