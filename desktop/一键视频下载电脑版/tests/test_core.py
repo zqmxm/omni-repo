@@ -248,5 +248,53 @@ class TestDownloadIntegration(unittest.TestCase):
             token.check()
 
 
+class _UaGateServer:
+    """模拟按设备区分的站点：桌面 UA 返回「审核中」屏蔽页，手机 UA 返回真实页。"""
+
+    def __enter__(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                ua = self.headers.get("User-Agent", "")
+                if "Mobile" in ua or "iPhone" in ua:
+                    # 真实页面：m3u8 藏在 player_aaaa 的转义 JSON 里
+                    body = (
+                        '<html><script>var player_aaaa={"flag":"play",'
+                        '"url":"https:\\/\\/cdn.test\\/v\\/index.m3u8"};</script></html>'
+                    ).encode()
+                else:
+                    body = "<html><title>审核中 | Reviewing</title></html>".encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @property
+    def url(self):
+        host, port = self.server.server_address[:2]
+        return f"http://127.0.0.1:{port}/watch/1.html"
+
+
+class TestUaFallback(unittest.TestCase):
+    def test_desktop_blocked_mobile_ua_retry(self):
+        """桌面 UA 被屏蔽时，自动回退手机 UA 拿到真实页并解析出 m3u8。"""
+        with _UaGateServer() as srv:
+            found = video_core.resolve_m3u8(srv.url, srv.url)
+            self.assertEqual(found, "https://cdn.test/v/index.m3u8")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

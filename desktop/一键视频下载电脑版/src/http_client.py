@@ -12,6 +12,13 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
+# 部分站点对桌面 UA 返回「审核中」等屏蔽页，只对手机 UA 返回真实页面；
+# 遇到这种情况会自动用手机 UA 重试（见 video_core.resolve_m3u8）。
+UA_MOBILE = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 "
+    "Mobile/15E148 Safari/604.1"
+)
 TIMEOUT = 20
 # 关闭证书校验以兼容部分自制证书的站点（只看公开视频流，不涉及账号密码）
 _SSL_CTX = ssl.create_default_context()
@@ -37,8 +44,8 @@ class CancelToken:
             raise CanceledError("用户取消了下载")
 
 
-def _open(url: str, referer: str | None, timeout: int = TIMEOUT):
-    headers = {"User-Agent": UA, "Accept": "*/*"}
+def _open(url: str, referer: str | None, timeout: int = TIMEOUT, ua: str | None = None):
+    headers = {"User-Agent": ua or UA, "Accept": "*/*"}
     if referer:
         headers["Referer"] = referer
         headers["Origin"] = "/".join(referer.split("/")[:3])
@@ -52,11 +59,12 @@ def get_bytes(
     max_bytes: int = 0,
     token: CancelToken | None = None,
     timeout: int = TIMEOUT,
+    ua: str | None = None,
 ) -> bytes:
     """下载字节到内存（max_bytes > 0 时限制上限），支持取消。"""
     if token:
         token.check()
-    with _open(url, referer, timeout) as response:
+    with _open(url, referer, timeout, ua) as response:
         if response.status >= 400:
             raise OSError(f"HTTP {response.status}: {url}")
         chunks: list[bytes] = []
@@ -79,9 +87,10 @@ def get_text(
     referer: str | None = None,
     max_bytes: int = 8 * 1024 * 1024,
     token: CancelToken | None = None,
+    ua: str | None = None,
 ) -> str:
     """下载网页/文本，自动尝试 UTF-8，失败时回退 GBK。"""
-    data = get_bytes(url, referer, max_bytes, token)
+    data = get_bytes(url, referer, max_bytes, token, ua=ua)
     for encoding in ("utf-8", "gbk", "latin-1"):
         try:
             return data.decode(encoding)

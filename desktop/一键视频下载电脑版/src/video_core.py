@@ -69,18 +69,33 @@ def resolve_m3u8(
                 "正在打开网页并查找视频地址…" if depth == 0
                 else f"发现中转播放页，正在继续解析（第 {depth} 跳）…"
             )
-        page = http.get_text(current, referer, token=token)
 
-        direct = urlkit.extract_candidates(page, current)
-        hit = urlkit.pick_best(direct)
-        if hit:
-            return hit
+        # 部分站点（如按设备区分的影视站）对桌面 UA 返回「审核中」屏蔽页，
+        # 只对手机 UA 返回真实页面。先按桌面 UA 抓，找不到视频地址时自动用
+        # 手机 UA 重试，取第一次真正拿到候选地址的页面继续解析。
+        player_urls: list[str] = []
+        for ua in (None, http.UA_MOBILE):
+            try:
+                page = http.get_text(current, referer, token=token, ua=ua)
+            except Exception:
+                if token:
+                    token.check()
+                continue  # 换 UA 再试一次
 
-        in_player = urlkit.extract_m3u8_in_player(page, current)
-        if in_player:
-            return in_player[0]
+            direct = urlkit.extract_candidates(page, current)
+            hit = urlkit.pick_best(direct)
+            if hit:
+                return hit
 
-        for player_url in urlkit.extract_player_urls(page, current):
+            in_player = urlkit.extract_m3u8_in_player(page, current)
+            if in_player:
+                return in_player[0]
+
+            player_urls = urlkit.extract_player_urls(page, current)
+            if player_urls:
+                break  # 拿到中转地址就跳出 UA 循环，进入下一跳
+
+        for player_url in player_urls:
             if player_url not in visited:
                 queue.append(player_url)
     return None
