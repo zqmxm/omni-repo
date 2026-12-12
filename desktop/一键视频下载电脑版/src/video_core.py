@@ -19,10 +19,10 @@ import http_client as http
 import m3u8_parser
 import urlkit
 from crypto_util import decrypt, hex_to_bytes, iv_from_sequence
-from http_client import CancelToken
+from http_client import CancelToken, CanceledError
 from m3u8_parser import Segment
 
-CONCURRENCY = 8  # 同时下载的分段数，速度与服务器压力之间较均衡
+CONCURRENCY = 6  # 同时下载的分段数；调低以减小 CDN 触发限流/断连的概率
 
 
 class DownloadListener:
@@ -109,27 +109,40 @@ def _fetch_chunk(
     referer: str,
     token: CancelToken,
 ) -> bytes:
-    """单个分段的下载 + 解密任务。"""
+    """单个分段的下载 + 解密任务，整段失败时再重试几轮兜底。"""
     token.check()
-    chunk = http.get_bytes(seg.url, referer, 64 * 1024 * 1024, token)
-    if not seg.key_uri:
-        return chunk
+    # http.get_bytes 内部已对网络错误重试；这里再包一层，应对解密/key 等整段失败。
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        if attempt:
+            token.check()
+            import time as _time
+            _time.sleep(min(0.5 * (2 ** (attempt - 1)), 2.0))
+        try:
+            chunk = http.get_bytes(seg.url, referer, 64 * 1024 * 1024, token)
+            if not seg.key_uri:
+                return chunk
 
-    key = key_cache.get(seg.key_uri)
-    if key is None:
-        with key_lock:
             key = key_cache.get(seg.key_uri)
             if key is None:
-                key = http.get_bytes(seg.key_uri, referer, 4096, token)
-                key_cache[seg.key_uri] = key
+                with key_lock:
+                    key = key_cache.get(seg.key_uri)
+                    if key is None:
+                        key = http.get_bytes(seg.key_uri, referer, 4096, token)
+                        key_cache[seg.key_uri] = key
 
-    if seg.iv:
-        iv = hex_to_bytes(seg.iv)
-        if iv is None or len(iv) != 16:
-            iv = iv_from_sequence(seg.sequence)
-    else:
-        iv = iv_from_sequence(seg.sequence)
-    return decrypt(chunk, key, iv)
+            if seg.iv:
+                iv = hex_to_bytes(seg.iv)
+                if iv is None or len(iv) != 16:
+                    iv = iv_from_sequence(seg.sequence)
+            else:
+                iv = iv_from_sequence(seg.sequence)
+            return decrypt(chunk, key, iv)
+        except CanceledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 整段兜底，任何失败都重试
+            last_exc = exc
+    raise last_exc if last_exc else OSError(f"分段下载失败：{seg.url}")
 
 
 def download_video(

@@ -34,7 +34,7 @@ import video_core
 from http_client import CancelToken, CanceledError
 
 APP_TITLE = "一键视频下载电脑版"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 SETTINGS_ORG = "zqmxm"
 SETTINGS_APP = APP_TITLE
 

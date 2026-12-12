@@ -248,6 +248,81 @@ class TestDownloadIntegration(unittest.TestCase):
             token.check()
 
 
+class _FlakyServer:
+    """前 N 次请求直接断开连接（模拟 CDN 偶发 RemoteDisconnected），之后正常返回。"""
+
+    def __init__(self, fail_first: int = 2):
+        self.fail_first = fail_first
+        self.hits = 0
+        self._srv = None
+        self._thread = None
+
+    def __enter__(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                outer.hits += 1
+                if outer.hits <= outer.fail_first:
+                    self.connection.close()  # 断连且不给响应
+                    return
+                body = b"RECOVERED"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
+        self._thread.start()
+        self.url = f"http://127.0.0.1:{self._srv.server_port}/flaky"
+        return self
+
+    def __exit__(self, *args):
+        self._srv.shutdown()
+        self._srv.server_close()
+        self._thread.join(timeout=3)
+
+
+class TestNetworkRetry(unittest.TestCase):
+    def test_get_bytes_retries_disconnect(self):
+        import http_client
+        with _FlakyServer(fail_first=2) as srv:
+            data = http_client.get_bytes(srv.url)
+            self.assertEqual(data, b"RECOVERED")
+            self.assertGreaterEqual(srv.hits, 3, "应当确实发生了重试")
+
+    def test_get_bytes_no_retry_on_404(self):
+        import http_client
+        from http.server import BaseHTTPRequestHandler
+
+        hits = {"n": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hits["n"] += 1
+                self.send_response(404)
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(Exception):
+                http_client.get_bytes(f"http://127.0.0.1:{srv.server_port}/x")
+            self.assertEqual(hits["n"], 1, "404 不应重试")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=3)
+
+
 class _UaGateServer:
     """模拟按设备区分的站点：桌面 UA 返回「审核中」屏蔽页，手机 UA 返回真实页。"""
 

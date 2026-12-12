@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import ssl
+import time
+import urllib.error
 import urllib.request
 from typing import Callable
 
@@ -65,15 +67,15 @@ def _open(url: str, referer: str | None, timeout: int = TIMEOUT, ua: str | None 
     return urllib.request.urlopen(request, timeout=timeout, context=_SSL_CTX)
 
 
-def get_bytes(
+def _get_bytes_once(
     url: str,
-    referer: str | None = None,
-    max_bytes: int = 0,
-    token: CancelToken | None = None,
-    timeout: int = TIMEOUT,
-    ua: str | None = None,
+    referer: str | None,
+    max_bytes: int,
+    token: CancelToken | None,
+    timeout: int,
+    ua: str | None,
 ) -> bytes:
-    """下载字节到内存（max_bytes > 0 时限制上限），支持取消。"""
+    """单次下载字节；网络错误由外层 get_bytes 统一重试。"""
     if token:
         token.check()
     with _open(url, referer, timeout, ua) as response:
@@ -92,6 +94,43 @@ def get_bytes(
                 raise OSError(f"内容超过上限 {max_bytes} 字节，已中止：{url}")
             chunks.append(chunk)
         return b"".join(chunks)
+
+
+def get_bytes(
+    url: str,
+    referer: str | None = None,
+    max_bytes: int = 0,
+    token: CancelToken | None = None,
+    timeout: int = TIMEOUT,
+    ua: str | None = None,
+    retries: int = 4,
+) -> bytes:
+    """下载字节到内存（max_bytes > 0 时限制上限），支持取消与自动重试。
+
+    CDN 偶发会「Remote end closed connection without response」直接断连，
+    尤其在多段并发时。这里对网络类错误重试几次并做递增退避，避免整集失败；
+    HTTP 4xx（如 404/403）属于确定性错误，不重试。
+    """
+    if token:
+        token.check()
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        if attempt:
+            if token:
+                token.check()
+            time.sleep(min(0.4 * (2 ** (attempt - 1)), 2.0))
+        try:
+            return _get_bytes_once(url, referer, max_bytes, token, timeout, ua)
+        except CanceledError:
+            raise  # 用户取消，立即停止，不重试
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500:
+                raise  # 客户端错误，重试无意义
+            last_exc = exc
+        except (OSError, TimeoutError) as exc:
+            # RemoteDisconnected / ConnectionReset / timeout 等都继承 OSError
+            last_exc = exc
+    raise last_exc if last_exc else OSError(f"下载失败：{url}")
 
 
 def get_text(
