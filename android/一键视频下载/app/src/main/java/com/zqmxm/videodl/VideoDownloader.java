@@ -97,7 +97,7 @@ public final class VideoDownloader {
 
         try (OutputStream fos = new BufferedOutputStream(new FileOutputStream(outputFile), 64 * 1024)) {
             if (initUri != null) {
-                byte[] init = Http.getBytesWithRetry(initUri, referer, 32 * 1024 * 1024, cancel);
+                byte[] init = Http.getBytes(initUri, referer, 32 * 1024 * 1024, cancel);
                 fos.write(init);
                 bytes += init.length;
             }
@@ -139,11 +139,11 @@ public final class VideoDownloader {
                                        final Http.CancelToken cancel) {
         return () -> {
             if (cancel.cancelled) throw new Http.CanceledException("已取消下载");
-            byte[] chunk = Http.getBytesWithRetry(seg.url, referer, 64 * 1024 * 1024, cancel);
+            byte[] chunk = Http.getBytes(seg.url, referer, 64 * 1024 * 1024, cancel);
             if (seg.keyUri != null) {
                 byte[] key = keyCache.get(seg.keyUri);
                 if (key == null) {
-                    key = Http.getBytesWithRetry(seg.keyUri, referer, 4096, cancel);
+                    key = Http.getBytes(seg.keyUri, referer, 4096, cancel);
                     byte[] old = keyCache.putIfAbsent(seg.keyUri, key);
                     if (old != null) key = old; // 别的线程已下载，用它的
                 }

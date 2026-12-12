@@ -81,12 +81,6 @@ public class CoreSelfTest {
         check(m3u8s.size() == 1, "从中转页提取到 m3u8");
         check(m3u8s.get(0).equals("https://v.lzcdn27.com/20261211/xx/index.m3u8?sign=abc"), "相对 m3u8 补全为绝对地址");
 
-        // 9. 网络重试退避：指数增长且有抖动，上限 8 秒
-        long b0 = Http.backoffMs(0), b3 = Http.backoffMs(3), b9 = Http.backoffMs(9);
-        check(b0 >= 400 && b0 <= 600, "首次退避约 500ms");
-        check(b3 >= 3200 && b3 <= 4800, "第4次退避约 4s");
-        check(b9 >= 6400 && b9 <= 9600, "退避封顶约 8s 不无限增长");
-
         System.out.println("== 全部通过，共 " + passed + " 项 ==");
     }
 }

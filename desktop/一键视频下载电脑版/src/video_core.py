@@ -184,11 +184,14 @@ def download_video(
     listener: DownloadListener | None = None,
     token: CancelToken | None = None,
     concurrency: int | None = None,
+    concurrency_cap: int = AUTO_MAX,
 ) -> str:
     """执行下载，返回最终合并输出文件的绝对路径。
 
     concurrency=None 时启用智能自适应并发（GUI 默认走此模式）；
     显式传整数则使用固定并发（测试/高级调用）。
+    concurrency_cap 限制智能并发的上限，批量同时下载多个链接时传较小值，
+    避免总请求数过多把服务器打爆。
     """
     token = token or CancelToken()
     out = Path(output_file).expanduser()
@@ -225,10 +228,11 @@ def download_video(
     # 起始 16 路快速跑；每完成一批就看健康度，顺畅则升档、断连多则降档，
     # 自动在当前网络/服务器上找到又快又稳的并发点。
     health = _Health()
-    active = min(AUTO_START, AUTO_MAX) if concurrency is None else concurrency
+    cap = max(AUTO_MIN, min(concurrency_cap, AUTO_MAX))
+    active = min(AUTO_START, cap) if concurrency is None else concurrency
     adaptive = concurrency is None
     if listener:
-        mode = "智能并发（自动调速）" if adaptive else f"{concurrency} 路并发"
+        mode = f"智能并发（自动调速，最高 {cap} 路）" if adaptive else f"{concurrency} 路并发"
         listener.on_status(f"共 {total} 个分段，开始 {mode}下载并合并")
 
     # fMP4 初始化段（EXT-X-MAP）：整个视频只写一次，且必须在所有分段之前
@@ -248,7 +252,7 @@ def download_video(
             output.write(init)
             bytes_written += len(init)
 
-        with ThreadPoolExecutor(max_workers=max(active, AUTO_MAX if adaptive else 1)) as pool:
+        with ThreadPoolExecutor(max_workers=min(max(active, cap), AUTO_MAX) if adaptive else active) as pool:
             # 滑动窗口：在途任务数 <= active，写入严格按原顺序
             window: list[Future[bytes]] = []
             submitted = 0
@@ -282,8 +286,8 @@ def download_video(
                     old = active
                     if fail_ratio >= 0.25 and active > AUTO_MIN:
                         active = max(AUTO_MIN, active - 4)       # 断连多，快速降档保稳
-                    elif fail_ratio <= 0.05 and active < AUTO_MAX:
-                        active = min(AUTO_MAX, active + 2)       # 很顺畅，逐步升档提速
+                    elif fail_ratio <= 0.05 and active < cap:
+                        active = min(cap, active + 2)            # 很顺畅，逐步升档提速
                     if active != old and listener:
                         listener.on_status(
                             f"网络稳定，已自动提速到 {active} 路并发" if active > old
