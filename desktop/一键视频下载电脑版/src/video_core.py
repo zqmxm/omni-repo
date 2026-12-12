@@ -74,7 +74,8 @@ def resolve_m3u8(
         # 只对手机 UA 返回真实页面。先按桌面 UA 抓，找不到视频地址时自动用
         # 手机 UA 重试，取第一次真正拿到候选地址的页面继续解析。
         player_urls: list[str] = []
-        for ua in (None, http.UA_MOBILE):
+        # 用多个身份轮换尝试；某个身份若偶发拿到屏蔽页，其它身份仍可能拿到真实页。
+        for ua in http.PAGE_UAS:
             try:
                 page = http.get_text(current, referer, token=token, ua=ua)
             except Exception:

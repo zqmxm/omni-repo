@@ -85,7 +85,7 @@ def main() -> int:
     # ---- 1. 软件识别
     software = []
     for d in dirs:
-        fs = [p for p in files if p.parent == d or str(p).startswith(str(d) + '/')]
+        fs = [p for p in files if p.parent == d or d in p.parents]
         names = [p.name for p in fs]
         ver = read(d / 'VERSION').strip() if (d / 'VERSION').is_file() else ''
         software.append({

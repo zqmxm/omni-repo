@@ -42,15 +42,6 @@ public class DownloadService extends Service {
     public static final String EXTRA_RESULT = "result";
     public static final String EXTRA_ERROR = "error";
     public static final String EXTRA_FINISHED = "finished";
-    public static final String EXTRA_FINISH_TIME = "finishTime";
-
-    // 完成状态持久化：服务在后台完成时写这里，界面回前台主动读取，避免错过广播卡在"下载中"
-    public static final String STATE_PREFS = "videodl_state";
-    public static final String KEY_FINISH_TIME = "finish_time";
-    public static final String KEY_FINISH_OK = "finish_ok";
-    public static final String KEY_FINISH_RESULT = "finish_result";
-    public static final String KEY_FINISH_ERROR = "finish_error";
-    public static final String KEY_FINISH_RESULT_LOCATION = "finish_location";
 
     private static final String CHANNEL_ID = "videodl_progress";
     private static final int NOTIFY_ID = 1001;
@@ -105,7 +96,6 @@ public class DownloadService extends Service {
             String where = TextUtils.isEmpty(treeUriStr) ? "「下载」目录" : "你选的文件夹";
             String doneText = "完成：已保存到" + where + "（" + (cache.length() / 1024 / 1024) + " MB）";
             updateNotification(doneText, 0, 0);
-            persistFinish(treeUriStr, saved, null);
             broadcast(doneText, 1, 1, true, saved, null);
         } catch (Throwable e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -113,7 +103,6 @@ public class DownloadService extends Service {
                 msg = "已取消下载";
             }
             updateNotification(msg, 0, 0);
-            persistFinish(null, null, msg);
             broadcast(msg, 0, 0, true, null, msg);
         }
     }
@@ -181,21 +170,6 @@ public class DownloadService extends Service {
         byte[] buf = new byte[16384];
         int n;
         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-    }
-
-    /**
-     * 把完成结果持久化。界面在后台时收不到广播，回到前台靠这份记录恢复，
-     * 避免"通知栏说完成、界面还在下载中"。同时记录保存位置名，供界面显示。
-     */
-    private void persistFinish(String treeUriStr, String result, String error) {
-        String where = TextUtils.isEmpty(treeUriStr) ? "手机「下载」目录" : "你选的文件夹";
-        getSharedPreferences(STATE_PREFS, MODE_PRIVATE).edit()
-                .putLong(KEY_FINISH_TIME, System.currentTimeMillis())
-                .putBoolean(KEY_FINISH_OK, error == null)
-                .putString(KEY_FINISH_RESULT, result)
-                .putString(KEY_FINISH_ERROR, error)
-                .putString(KEY_FINISH_RESULT_LOCATION, where)
-                .apply();
     }
 
     private void broadcast(String status, int done, int total, boolean finished, String result, String error) {

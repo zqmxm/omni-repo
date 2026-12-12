@@ -18,11 +18,12 @@ class TestGuiSmoke(unittest.TestCase):
             from PySide6.QtWidgets import QApplication
         except ImportError:
             self.skipTest("未安装 PySide6，跳过界面测试")
-        from main import APP_TITLE, MainWindow, default_download_dir, make_output_path
+        from main import APP_TITLE, APP_VERSION, MainWindow, default_download_dir, make_output_path
 
         app = QApplication.instance() or QApplication([])
         window = MainWindow()
-        self.assertEqual(window.windowTitle(), APP_TITLE)
+        self.assertIn(APP_TITLE, window.windowTitle())
+        self.assertIn(APP_VERSION, window.windowTitle())
         self.assertIsNotNone(window.url_edit)
         self.assertIsNotNone(window.btn_start)
         self.assertIsNotNone(window.btn_cancel)

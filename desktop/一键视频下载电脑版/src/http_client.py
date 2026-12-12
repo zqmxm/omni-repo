@@ -19,6 +19,18 @@ UA_MOBILE = (
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 "
     "Mobile/15E148 Safari/604.1"
 )
+UA_ANDROID = (
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+)
+UA_WECHAT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
+    "MicroMessenger/8.0.40"
+)
+# 抓网页时依次尝试的身份：桌面 → 各种手机。部分站点会随机/按 IP 屏蔽某一身份，
+# 多备几个身份可显著提高命中真实页面的概率（见 video_core.resolve_m3u8）。
+PAGE_UAS = (None, UA_MOBILE, UA_ANDROID, UA_WECHAT)
 TIMEOUT = 20
 # 关闭证书校验以兼容部分自制证书的站点（只看公开视频流，不涉及账号密码）
 _SSL_CTX = ssl.create_default_context()

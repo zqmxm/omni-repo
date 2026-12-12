@@ -34,6 +34,7 @@ import video_core
 from http_client import CancelToken, CanceledError
 
 APP_TITLE = "一键视频下载电脑版"
+APP_VERSION = "1.0.3"
 SETTINGS_ORG = "zqmxm"
 SETTINGS_APP = APP_TITLE
 
@@ -99,7 +100,7 @@ class MainWindow(QMainWindow):
         self.worker: DownloadWorker | None = None
         self.last_output: str | None = None
 
-        self.setWindowTitle(APP_TITLE)
+        self.setWindowTitle(f"{APP_TITLE}  v{APP_VERSION}")
         self.resize(780, 560)
         self._build_ui()
         self._load_settings()
@@ -266,7 +267,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(message)
         self._append_log(f"❌ {message}")
         if message != "已取消下载":
-            QMessageBox.warning(self, APP_TITLE, message)
+            QMessageBox.warning(self, APP_TITLE, f"{message}\n\n（软件版本 v{APP_VERSION}）")
 
     def _open_folder(self, file_path: str) -> None:
         folder = str(Path(file_path).parent)
