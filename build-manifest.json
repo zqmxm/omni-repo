@@ -30,6 +30,14 @@
       "ascii_name": "zidongkoutu"
     },
     {
+      "name": "一键视频下载",
+      "dir": "android/一键视频下载",
+      "kind": "android",
+      "artifact": "一键视频下载.apk",
+      "runner": "ubuntu-latest",
+      "ascii_name": "yijianshipinxiarzai"
+    },
+    {
       "name": "自动操作助手",
       "dir": "desktop/自动操作助手",
       "kind": "go-exe",

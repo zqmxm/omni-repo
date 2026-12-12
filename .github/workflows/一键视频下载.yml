@@ -1,0 +1,87 @@
+name: 一键视频下载
+
+on:
+  push:
+    paths:
+      - "android/一键视频下载/**"
+      - ".github/workflows/一键视频下载.yml"
+  pull_request:
+    paths:
+      - "android/一键视频下载/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 构建一键视频下载 APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 核心自检不依赖 Android SDK，装好 JDK 就能跑；失败直接让流水线变红
+      - name: 核心逻辑自检（零依赖）
+        working-directory: android/一键视频下载
+        run: |
+          rm -rf build/自检 && mkdir -p build/自检
+          javac -encoding UTF-8 -d build/自检 \
+            app/src/main/java/com/zqmxm/videodl/Segment.java \
+            app/src/main/java/com/zqmxm/videodl/UrlKit.java \
+            app/src/main/java/com/zqmxm/videodl/M3u8Parser.java \
+            app/src/main/java/com/zqmxm/videodl/Crypto.java \
+            app/src/main/java/com/zqmxm/videodl/Http.java \
+            app/src/main/java/com/zqmxm/videodl/VideoDownloader.java \
+            自检/CoreSelfTest.java
+          java -cp build/自检 CoreSelfTest
+
+      - name: 确认 Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" 2>/dev/null | head -10 || true
+
+      - name: Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      - name: 编译 APK
+        working-directory: android/一键视频下载
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      # 双保险：万一 AGP 改了输出命名规则，这里也统一成软件本名
+      - name: 统一产物名为软件本名
+        working-directory: android/一键视频下载/app/build/outputs/apk/debug
+        run: |
+          for f in *.apk; do
+            if [ "$f" != "一键视频下载.apk" ]; then mv -- "$f" "一键视频下载.apk"; fi
+          done
+          ls -l
+
+      - name: 校验 APK 有效性
+        run: |
+          python3 - <<'PY'
+          import glob, os, zipfile
+          files = glob.glob('android/一键视频下载/app/build/outputs/apk/debug/*.apk')
+          assert len(files) == 1, f'期望 1 个 APK，实际 {files}'
+          p = files[0]
+          assert os.path.basename(p) == '一键视频下载.apk', f'产物名必须用软件本名，实际 {p}'
+          with zipfile.ZipFile(p) as z:
+              names = z.namelist()
+          assert 'AndroidManifest.xml' in names, names[:20]
+          assert 'classes.dex' in names, names[:20]
+          print(f'APK OK: {p} ({os.path.getsize(p)} bytes), {len(names)} entries')
+          PY
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: 一键视频下载
+          path: android/一键视频下载/app/build/outputs/apk/debug/一键视频下载.apk
+          if-no-files-found: error

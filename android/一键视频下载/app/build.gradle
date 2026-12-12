@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.zqmxm.videodl'
+    compileSdk 34
+
+    defaultConfig {
+        // applicationId 是系统强制的英文身份证，属工具链标识；软件本名体现在目录/README/APK 名/workflow 名
+        applicationId 'com.zqmxm.videodl'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // 命名铁律：安装包必须叫「一键视频下载.apk」
+    try {
+        applicationVariants.all { variant ->
+            variant.outputs.all { output ->
+                output.outputFileName = '一键视频下载.apk'
+            }
+        }
+    } catch (Throwable ignored) {
+        logger.warn('当前 AGP 不支持旧版 applicationVariants，产物名由流水线统一处理')
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // 签名配置故意不写死：需要你自己的 keystore，绝不提交进仓库
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+// 零第三方依赖：只用 Android SDK / JDK 自带类，保证任何 CI 环境都能编过。
