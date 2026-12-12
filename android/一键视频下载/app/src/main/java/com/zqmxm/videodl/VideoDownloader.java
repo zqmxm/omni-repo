@@ -6,6 +6,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * 一键视频下载的核心编排逻辑，与 Android 解耦（纯 Java）。
@@ -18,6 +23,9 @@ import java.util.List;
  * VLC、MX Player）都能直接播放。合并后的文件可再用任意转封装工具转成 mp4。</p>
  */
 public final class VideoDownloader {
+    /** 同时下载的分段数。8 路在手机流量和服务器压力之间比较均衡。 */
+    private static final int CONCURRENCY = 8;
+
     private final CancelTokenHolder holder;
 
     /** 进度回调。 */
@@ -69,43 +77,82 @@ public final class VideoDownloader {
         List<Segment> segments = M3u8Parser.parseMedia(mediaText, mediaUrl);
         if (segments.isEmpty()) throw new IOException("播放列表里没有可用的视频分段");
         final int total = segments.size();
-        notifyStatus(listener, "共 " + total + " 个分段，开始下载并合并");
+        notifyStatus(listener, "共 " + total + " 个分段，开始 " + CONCURRENCY + " 路并发下载并合并");
 
-        // 第三步：逐段下载 + 解密 + 合并
+        // 第三步：并发下载 + 解密 + 按原顺序合并
         File parent = outputFile.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
-        String mapWritten = null;
+
+        // fMP4 初始化段（EXT-X-MAP）：整个视频只写一次，且必须写在所有分段之前
+        String initUri = null;
+        for (Segment seg : segments) {
+            if (seg.mapUri != null) { initUri = seg.mapUri; break; }
+        }
+
+        // AES key 按 URI 缓存：同一视频的 key 通常只有 1 把，避免每段都重新下载
+        final ConcurrentHashMap<String, byte[]> keyCache = new ConcurrentHashMap<>();
+        ExecutorService pool = Executors.newFixedThreadPool(CONCURRENCY);
         long bytes = 0;
+        int done = 0;
 
         try (OutputStream fos = new BufferedOutputStream(new FileOutputStream(outputFile), 64 * 1024)) {
-            int done = 0;
-            for (Segment seg : segments) {
+            if (initUri != null) {
+                byte[] init = Http.getBytes(initUri, referer, 32 * 1024 * 1024, cancel);
+                fos.write(init);
+                bytes += init.length;
+            }
+
+            // 滑动窗口：同时最多有 CONCURRENCY 段在下载，但写入严格按分段原顺序
+            java.util.ArrayDeque<Future<byte[]>> window = new java.util.ArrayDeque<>();
+            int submitted = 0;
+            while (submitted < total && window.size() < CONCURRENCY) {
+                window.addLast(pool.submit(chunkTask(segments.get(submitted), keyCache, referer, cancel)));
+                submitted++;
+            }
+
+            while (!window.isEmpty()) {
                 if (cancel.cancelled) throw new Http.CanceledException("已取消下载");
-
-                // fMP4 初始化段：整个视频只写一次
-                if (seg.mapUri != null && !seg.mapUri.equals(mapWritten)) {
-                    byte[] init = Http.getBytes(seg.mapUri, referer, 32 * 1024 * 1024);
-                    fos.write(init);
-                    bytes += init.length;
-                    mapWritten = seg.mapUri;
-                }
-
-                byte[] chunk = Http.getBytes(seg.url, referer, 64 * 1024 * 1024);
-                if (seg.keyUri != null) {
-                    byte[] key = Http.getBytes(seg.keyUri, referer, 4096);
-                    byte[] iv = seg.iv != null ? Crypto.hexToBytes(seg.iv) : Crypto.ivFromSequence(seg.sequence);
-                    if (iv == null || iv.length != 16) iv = Crypto.ivFromSequence(seg.sequence);
-                    chunk = Crypto.decrypt(chunk, key, iv);
-                }
+                byte[] chunk = window.removeFirst().get(); // 按序取结果，get 会等待并把下载异常抛出来
                 fos.write(chunk);
                 bytes += chunk.length;
                 done++;
                 if (listener != null) listener.onProgress(done, total, bytes);
+
+                // 写出一段就补进一段，保持窗口始终是满的
+                if (submitted < total) {
+                    window.addLast(pool.submit(chunkTask(segments.get(submitted), keyCache, referer, cancel)));
+                    submitted++;
+                }
             }
+        } finally {
+            pool.shutdownNow();
         }
 
         if (listener != null) listener.onDone(outputFile.getAbsolutePath(), bytes);
         return outputFile.getAbsolutePath();
+    }
+
+    /** 单个分段的下载+解密任务，交给线程池并发执行。 */
+    private Callable<byte[]> chunkTask(final Segment seg,
+                                       final ConcurrentHashMap<String, byte[]> keyCache,
+                                       final String referer,
+                                       final Http.CancelToken cancel) {
+        return () -> {
+            if (cancel.cancelled) throw new Http.CanceledException("已取消下载");
+            byte[] chunk = Http.getBytes(seg.url, referer, 64 * 1024 * 1024, cancel);
+            if (seg.keyUri != null) {
+                byte[] key = keyCache.get(seg.keyUri);
+                if (key == null) {
+                    key = Http.getBytes(seg.keyUri, referer, 4096, cancel);
+                    byte[] old = keyCache.putIfAbsent(seg.keyUri, key);
+                    if (old != null) key = old; // 别的线程已下载，用它的
+                }
+                byte[] iv = seg.iv != null ? Crypto.hexToBytes(seg.iv) : Crypto.ivFromSequence(seg.sequence);
+                if (iv == null || iv.length != 16) iv = Crypto.ivFromSequence(seg.sequence);
+                chunk = Crypto.decrypt(chunk, key, iv);
+            }
+            return chunk;
+        };
     }
 
     /**

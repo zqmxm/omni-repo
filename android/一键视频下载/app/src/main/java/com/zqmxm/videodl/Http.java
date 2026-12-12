@@ -29,6 +29,12 @@ public final class Http {
 
     /** 下载字节到内存（最多 maxBytes 字节）。 */
     public static byte[] getBytes(String url, String referer, int maxBytes) throws IOException {
+        return getBytes(url, referer, maxBytes, null);
+    }
+
+    /** 下载字节到内存，支持中途取消（并发分段下载用）。 */
+    public static byte[] getBytes(String url, String referer, int maxBytes, CancelToken token)
+            throws IOException {
         HttpURLConnection conn = null;
         try {
             conn = open(url, referer);
@@ -36,12 +42,17 @@ public final class Http {
             if (code >= 400) throw new IOException("HTTP " + code + " : " + url);
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             InputStream in = conn.getInputStream();
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[16384];
             int n;
             int total = 0;
             while ((n = in.read(buf)) != -1) {
+                if (token != null && token.cancelled) {
+                    in.close();
+                    throw new CanceledException("用户取消");
+                }
                 total += n;
                 if (maxBytes > 0 && total > maxBytes) {
+                    in.close();
                     throw new IOException("内容超过上限 " + maxBytes + " 字节，已中止");
                 }
                 bos.write(buf, 0, n);
