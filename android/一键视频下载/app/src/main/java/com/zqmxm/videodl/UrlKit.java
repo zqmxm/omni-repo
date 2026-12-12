@@ -112,6 +112,50 @@ public final class UrlKit {
         return u;
     }
 
+    /**
+     * 从网页 JS 里提取「中转播放地址」——很多影视站不直接写 m3u8，
+     * 而是把地址放在 player_aaaa 之类的变量里，形如：
+     *   var player_aaaa={"url":"https:\/\/v.xxx.com\/share\/abc123", ...}
+     *   "playurl":"https://..."
+     * 返回一个 http(s) 地址列表（含 share/play 等中转链接），已补全相对路径、去重。
+     */
+    public static List<String> extractPlayerUrls(String html, String pageUrl) {
+        LinkedHashSet<String> found = new LinkedHashSet<>();
+        if (html == null) return new ArrayList<>(found);
+        String text = html.replace("\\/", "/").replace("&amp;", "&").replace("\\u002F", "/");
+
+        // 匹配 "url" / "playurl" / "play_url" / "video" 等字段后面的 http(s) 地址
+        Pattern p = Pattern.compile(
+                "(?i)[\"']?(?:play_?url|video_?url|m3u8_?url|url|link)[\"']?\\s*[:=]\\s*[\"'](https?://[^\"']+)[\"']");
+        Matcher m = p.matcher(text);
+        while (m.find()) {
+            String u = cleanTail(m.group(1));
+            if (!u.isEmpty()) found.add(u);
+        }
+        return new ArrayList<>(found);
+    }
+
+    /**
+     * 从「中转播放页」源码里提取 m3u8 地址，支持相对路径。
+     * 常见写法： var main = "/2026/xx/index.m3u8?sign=..."；
+     * 也能匹配带引号的绝对 m3u8。
+     */
+    public static List<String> extractM3u8InPlayer(String html, String pageUrl) {
+        LinkedHashSet<String> found = new LinkedHashSet<>();
+        if (html == null) return new ArrayList<>(found);
+        String text = html.replace("\\/", "/").replace("&amp;", "&").replace("\\u002F", "/");
+
+        // 带引号的 m3u8 地址（相对或绝对）
+        Pattern p = Pattern.compile("(?i)[\"']([^\"']*\\.m3u8[^\\\"']*)[\"']");
+        Matcher m = p.matcher(text);
+        while (m.find()) {
+            String u = cleanTail(m.group(1));
+            if (u.isEmpty()) continue;
+            found.add(resolve(pageUrl, u));
+        }
+        return new ArrayList<>(found);
+    }
+
     /** 从一串候选地址里挑出第一个 m3u8，没有就返回第一个直链，再没有返回 null。 */
     public static String pickBest(List<String> candidates) {
         if (candidates == null) return null;

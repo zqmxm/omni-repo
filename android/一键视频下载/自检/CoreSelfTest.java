@@ -67,6 +67,20 @@ public class CoreSelfTest {
         byte[] plain = Crypto.decrypt(cipher, key, ivb);
         check("hello视频分段".equals(new String(plain, "UTF-8")), "AES 加解密往返一致");
 
+        // 7. 两跳解析：从影视网页 JS 里提取 player_aaaa 的中转地址
+        String jsHtml = "<script>var player_aaaa={\"flag\":\"play\","
+                + "\"url\":\"https:\\/\\/v.lzcdn27.com\\/share\\/abc123\","
+                + "\"from\":\"liangzi\"}</script>";
+        List<String> playerUrls = UrlKit.extractPlayerUrls(jsHtml, "https://m.site.com/watch/1.html");
+        check(playerUrls.size() == 1, "提取到 player_aaaa 中转地址");
+        check(playerUrls.get(0).equals("https://v.lzcdn27.com/share/abc123"), "中转地址反转义正确");
+
+        // 8. 中转播放页里提取相对路径 m3u8（var main = "...m3u8?sign=..."）
+        String shareHtml = "<script>var main = \"/20261211/xx/index.m3u8?sign=abc\";</script>";
+        List<String> m3u8s = UrlKit.extractM3u8InPlayer(shareHtml, "https://v.lzcdn27.com/share/abc123");
+        check(m3u8s.size() == 1, "从中转页提取到 m3u8");
+        check(m3u8s.get(0).equals("https://v.lzcdn27.com/20261211/xx/index.m3u8?sign=abc"), "相对 m3u8 补全为绝对地址");
+
         System.out.println("== 全部通过，共 " + passed + " 项 ==");
     }
 }

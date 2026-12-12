@@ -44,24 +44,15 @@ public final class VideoDownloader {
         holder.token = cancel;
 
         String pageUrl = inputUrl.trim();
-        String m3u8Url;
 
-        // 第一步：拿到 m3u8 地址
-        if (UrlKit.isM3u8(pageUrl)) {
-            m3u8Url = pageUrl;
-            notifyStatus(listener, "已识别为 m3u8 地址，开始解析");
-        } else {
-            notifyStatus(listener, "正在打开网页并查找视频地址…");
-            String html = Http.getText(pageUrl, referer, 8 * 1024 * 1024);
-            List<String> candidates = UrlKit.extractCandidates(html, pageUrl);
-            m3u8Url = UrlKit.pickBest(candidates);
-            if (m3u8Url == null) {
-                throw new IllegalStateException(
-                        "没能从这个网页里自动找到 m3u8 或视频地址。\n" +
-                        "请尝试直接复制 m3u8 地址粘贴进来；部分网站需要登录或禁用了自动抓取。");
-            }
-            notifyStatus(listener, "找到视频地址，开始解析分段");
+        // 第一步：拿到 m3u8 地址（支持网页 → 中转播放页 → m3u8 的多跳解析）
+        String m3u8Url = resolveM3u8(pageUrl, referer, listener);
+        if (m3u8Url == null) {
+            throw new IllegalStateException(
+                    "没能从这个网址里自动找到 m3u8 或视频地址。\n" +
+                    "请尝试直接复制 m3u8 地址粘贴进来；部分网站需要登录或禁用了自动抓取。");
         }
+        notifyStatus(listener, "找到视频地址，开始解析分段");
 
         // 第二步：解析 m3u8，若是 master 再选最高清的一条
         String mainText = Http.getText(m3u8Url, referer, 4 * 1024 * 1024);
@@ -115,6 +106,53 @@ public final class VideoDownloader {
 
         if (listener != null) listener.onDone(outputFile.getAbsolutePath(), bytes);
         return outputFile.getAbsolutePath();
+    }
+
+    /**
+     * 从用户粘贴的地址一路解析出真正的 m3u8。
+     *
+     * <p>支持三种情况：
+     * ① 直接就是 m3u8 地址 → 原样返回；
+     * ② 网页源码里直接有 m3u8 / mp4 → 取一个；
+     * ③ 网页里只有「中转播放地址」（如 player_aaaa.url = .../share/xxx）
+     *    → 跟进这个中转页，从中提取 m3u8（含相对路径）。</p>
+     *
+     * <p>为防止死循环，最多跟进 3 层，且已访问过的地址不再重复抓取。</p>
+     */
+    private String resolveM3u8(String startUrl, String referer, Listener listener) throws Exception {
+        java.util.Set<String> visited = new java.util.LinkedHashSet<>();
+        java.util.List<String> queue = new java.util.ArrayList<>();
+        queue.add(startUrl);
+
+        for (int depth = 0; depth < 3 && !queue.isEmpty(); depth++) {
+            String current = queue.remove(0);
+            if (visited.contains(current)) continue;
+            visited.add(current);
+
+            if (UrlKit.isM3u8(current) || UrlKit.isDirectVideo(current)) {
+                return current;
+            }
+
+            notifyStatus(listener, depth == 0 ? "正在打开网页并查找视频地址…"
+                    : "发现中转播放页，正在继续解析（第 " + depth + " 跳）…");
+            String html = Http.getText(current, referer, 8 * 1024 * 1024);
+
+            // 优先找直接写出来的 m3u8 / mp4
+            List<String> direct = UrlKit.extractCandidates(html, current);
+            String hit = UrlKit.pickBest(direct);
+            if (hit != null) return hit;
+
+            // 找带引号的 m3u8（中转页里的 var main = "...m3u8" 这种相对路径写法）
+            List<String> inPlayer = UrlKit.extractM3u8InPlayer(html, current);
+            if (!inPlayer.isEmpty()) return inPlayer.get(0);
+
+            // 还没找到 → 把网页里的「中转播放地址」加入队列，下一跳继续
+            List<String> playerUrls = UrlKit.extractPlayerUrls(html, current);
+            for (String u : playerUrls) {
+                if (!visited.contains(u)) queue.add(u);
+            }
+        }
+        return null;
     }
 
     private static void notifyStatus(Listener l, String text) {
