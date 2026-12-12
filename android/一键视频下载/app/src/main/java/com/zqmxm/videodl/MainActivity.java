@@ -48,6 +48,8 @@ public class MainActivity extends Activity {
     private ProgressBar progressBar;
     private TextView logText;
     private boolean running = false;
+    /** 已经处理过的完成事件时间，用于去重（避免前台广播和后台恢复各弹一次提示）。 */
+    private long handledFinishTime = 0;
 
     /** 当前选中的文件夹 Uri 字符串；null 表示用默认「下载」目录。 */
     private String treeUriStr;
@@ -71,18 +73,50 @@ public class MainActivity extends Activity {
                 progressBar.setProgress(done);
             }
             if (finished) {
-                running = false;
-                setRunningUI(false);
-                if (error != null) {
-                    statusText.setText("失败：" + error);
-                    Toast.makeText(MainActivity.this, "下载失败：" + error, Toast.LENGTH_LONG).show();
-                } else if (result != null) {
-                    statusText.setText("完成，视频已存到：" + saveLocationName);
-                    Toast.makeText(MainActivity.this, "完成，已保存到：" + saveLocationName, Toast.LENGTH_LONG).show();
-                }
+                // 广播到达：同步去重时间戳，避免随后 onStart 恢复时重复弹提示
+                android.content.SharedPreferences sp =
+                        getSharedPreferences(DownloadService.STATE_PREFS, MODE_PRIVATE);
+                handledFinishTime = sp.getLong(DownloadService.KEY_FINISH_TIME, handledFinishTime);
+                applyFinish(error, result, saveLocationName);
             }
         }
     };
+
+    /** 把界面切换到"下载结束"状态；广播和后台恢复都走这里。 */
+    private void applyFinish(String error, String result, String location) {
+        running = false;
+        setRunningUI(false);
+        if (error != null) {
+            statusText.setText("失败：" + error);
+            appendLog("失败：" + error);
+            Toast.makeText(this, "下载失败：" + error, Toast.LENGTH_LONG).show();
+        } else if (result != null) {
+            statusText.setText("完成，视频已存到：" + location);
+            appendLog("完成：已保存到" + location);
+            Toast.makeText(this, "完成，已保存到：" + location, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * 从持久化记录恢复完成状态。
+     * 场景：下载完成时 APP 在后台，接收器已注销、广播丢失；回到前台时靠这里把界面纠正过来。
+     */
+    private void restoreFinishIfNeeded() {
+        android.content.SharedPreferences sp =
+                getSharedPreferences(DownloadService.STATE_PREFS, MODE_PRIVATE);
+        long finishTime = sp.getLong(DownloadService.KEY_FINISH_TIME, 0);
+        if (finishTime == 0 || finishTime <= handledFinishTime) return;
+        handledFinishTime = finishTime;
+        boolean ok = sp.getBoolean(DownloadService.KEY_FINISH_OK, false);
+        String result = sp.getString(DownloadService.KEY_FINISH_RESULT, null);
+        String error = sp.getString(DownloadService.KEY_FINISH_ERROR, null);
+        String location = sp.getString(DownloadService.KEY_FINISH_RESULT_LOCATION, saveLocationName);
+        if (ok) {
+            applyFinish(null, result != null ? result : "ok", location);
+        } else {
+            applyFinish(error != null ? error : "下载失败", null, location);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -288,6 +322,10 @@ public class MainActivity extends Activity {
         setRunningUI(true);
         statusText.setText("开始下载…");
         logText.setText("");
+        // 开始新任务：把去重时间推到当前，避免旧的完成记录在新任务途中被误恢复
+        handledFinishTime = Math.max(handledFinishTime,
+                getSharedPreferences(DownloadService.STATE_PREFS, MODE_PRIVATE)
+                        .getLong(DownloadService.KEY_FINISH_TIME, 0));
 
         Intent it = new Intent(this, DownloadService.class);
         it.setAction(DownloadService.ACTION_START);
@@ -341,6 +379,8 @@ public class MainActivity extends Activity {
         } else {
             registerReceiver(receiver, filter);
         }
+        // 回到前台：先看有没有错过（后台完成时广播丢失）的结束事件
+        restoreFinishIfNeeded();
     }
 
     @Override
