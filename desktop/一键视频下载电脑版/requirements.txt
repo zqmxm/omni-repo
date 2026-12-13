@@ -2,3 +2,5 @@
 PySide6-Essentials>=6.8,<7
 pycryptodomex>=3.20
 pyinstaller>=6,<7
+# 仅打包时用于获取内置 ffmpeg（把 TS 无损封装成 mp4 等）；运行 exe 不需额外安装
+imageio-ffmpeg>=0.5,<1

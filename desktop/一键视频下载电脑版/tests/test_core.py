@@ -11,10 +11,12 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
+import http_client  # noqa: E402
 import m3u8_parser  # noqa: E402
 import urlkit  # noqa: E402
 import video_core  # noqa: E402
@@ -68,6 +70,31 @@ class TestUrlKit(unittest.TestCase):
         self.assertEqual(urlkit.pick_best(["https://a.com/v.mp4", "https://a.com/x.m3u8"]),
                          "https://a.com/x.m3u8")
         self.assertEqual(urlkit.pick_best(["https://a.com/v.mp4"]), "https://a.com/v.mp4")
+
+    def test_extract_iframe_player(self):
+        """播放器放在 iframe 里（相对路径）也能提取并补全。"""
+        html = '<div><iframe src="/player/play.html?v=123" frameborder="0"></iframe></div>'
+        urls = urlkit.extract_player_urls(html, "https://www.dftaa.com/v_play/167906-1-12.html")
+        self.assertIn("https://www.dftaa.com/player/play.html?v=123", urls)
+
+    def test_extract_video_src(self):
+        html = '<video data-src="https://cdn.test/v/movie.m3u8" controls></video>'
+        found = urlkit.extract_candidates(html, "https://page.test/")
+        self.assertIn("https://cdn.test/v/movie.m3u8", found)
+
+    def test_extract_base64_m3u8(self):
+        """atob /base64 藏起来的 m3u8 地址也能解出来。"""
+        import base64
+        secret = "https://cdn.secret.com/v/idx.m3u8?token=abc"
+        encoded = base64.b64encode(secret.encode()).decode()
+        html = f'<script>var u = atob("{encoded}");</script>'
+        found = urlkit.extract_candidates(html, "https://page.test/")
+        self.assertIn(secret, found)
+
+    def test_extract_escaped_iframe_src(self):
+        html = r'<iframe src="https:\/\/cdn.test\/player\/p.html?id=9"></iframe>'
+        urls = urlkit.extract_player_urls(html, "https://page.test/")
+        self.assertTrue(any("p.html" in u for u in urls), urls)
 
 
 class TestM3u8Parser(unittest.TestCase):
@@ -156,6 +183,8 @@ class _FakeServer:
 
     def __init__(self):
         self.key = bytes(range(16))
+        self.movie = b"FAKE-MP4-DATA-" * 200
+        self.requests: dict[str, int] = {}
         self.segments = [f"SEGMENT-{i}-".encode() * 100 for i in range(5)]
         from Cryptodome.Cipher import AES
         # m3u8 的 EXT-X-KEY 作用于其后所有分段；IV 缺省时按各段序号推导，逐段加密
@@ -177,6 +206,8 @@ class _FakeServer:
 
             def do_GET(self):
                 path = self.path.split("?")[0]
+                outer.requests[path] = outer.requests.get(path, 0) + 1
+                status = 200
                 if path.endswith("index.m3u8"):
                     body = ("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n"
                             "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n"
@@ -192,10 +223,17 @@ class _FakeServer:
                     body = outer.encrypted_segments[int(path[4:-3])]
                 elif path.startswith("/seg") and path.endswith(".ts"):
                     body = outer.segments[int(path[4:-3])]
+                elif path.endswith("movie.mp4"):
+                    body = outer.movie
+                    range_header = self.headers.get("Range")
+                    if range_header and range_header.startswith("bytes="):
+                        start = int(range_header.split("=", 1)[1].split("-", 1)[0])
+                        body = outer.movie[start:]
+                        status = 206
                 else:
                     self.send_error(404)
                     return
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -235,6 +273,51 @@ class TestDownloadIntegration(unittest.TestCase):
                 expected = b"".join(srv.segments)
                 self.assertEqual(data, expected)
 
+    def test_direct_mp4_download(self):
+        """抓到 mp4 直链时应直接流式下载，而不是错误地按 m3u8 解析。"""
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "movie.mp4"
+                video_core.download_video(
+                    f"{srv.url}/movie.mp4", out, output_format="mp4")
+                self.assertEqual(out.read_bytes(), srv.movie)
+                self.assertEqual(srv.requests.get("/movie.mp4"), 1)
+
+    def test_direct_mp4_resume(self):
+        """直链断点续传：已有部分文件只请求剩余字节，成品仍完整。"""
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                url = f"{srv.url}/movie.mp4"
+                cache = video_core._cache_dir_for(url, Path(tmp))
+                video_core._prepare_cache(cache, f"direct|{url}")
+                (cache / "direct.video").write_bytes(srv.movie[:100])
+
+                out = Path(tmp) / "resumed.mp4"
+                video_core.download_video(url, out, output_format="mp4")
+                self.assertEqual(out.read_bytes(), srv.movie)
+                self.assertEqual(srv.requests.get("/movie.mp4"), 1)
+
+    def test_segment_cache_resume(self):
+        """已有缓存分段不再重复请求，只补缺失分段且合并顺序正确。"""
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                url = f"{srv.url}/plain.m3u8"
+                text = video_core.http.get_text(url, url)
+                segments = video_core.m3u8_parser.parse_media(text, url)
+                signature = video_core._segment_signature(url, segments, None)
+                cache = video_core._cache_dir_for(url, Path(tmp))
+                video_core._prepare_cache(cache, signature)
+                for i in range(3):
+                    (cache / f"seg_{i:06d}.bin").write_bytes(srv.segments[i])
+
+                out = Path(tmp) / "resume.ts"
+                video_core.download_video(url, out, concurrency=2)
+                self.assertEqual(out.read_bytes(), b"".join(srv.segments))
+                for i in range(3):
+                    self.assertEqual(srv.requests.get(f"/seg{i}.ts", 0), 0)
+                for i in (3, 4):
+                    self.assertEqual(srv.requests.get(f"/seg{i}.ts"), 1)
+
     def test_resolve_m3u8_from_webpage(self):
         with _FakeServer() as srv:
             # 用一个临时 HTML 服务器页面模拟网页里嵌 m3u8
@@ -249,33 +332,129 @@ class TestDownloadIntegration(unittest.TestCase):
                 video_core.download_video(f"{srv.url}/plain.m3u8", out)
                 self.assertEqual(out.read_bytes(), b"".join(srv.segments))
 
+    @staticmethod
+    def _adjust(active, fail_ratio, cap):
+        """复刻 video_core 的档位调节逻辑，便于断言。"""
+        if fail_ratio >= 0.20 and active > video_core.AUTO_MIN:
+            return max(video_core.AUTO_MIN, active - 12)
+        if fail_ratio <= 0.06 and active < cap:
+            return min(cap, active + 8)
+        return active
+
     def test_adaptive_speedup_and_slowdown(self):
-        """顺畅时升档、断连多时降档：直接验证档位调节阈值逻辑。"""
-        # 顺畅：失败率 0 → 升档
-        active, fail_ratio = 16, 0.0
-        if fail_ratio >= 0.25 and active > video_core.AUTO_MIN:
-            active = max(video_core.AUTO_MIN, active - 4)
-        elif fail_ratio <= 0.05 and active < video_core.AUTO_MAX:
-            active = min(video_core.AUTO_MAX, active + 2)
-        self.assertEqual(active, 18)
-        # 断连多：失败率高 → 降档
-        active, fail_ratio = 16, 0.5
-        if fail_ratio >= 0.25 and active > video_core.AUTO_MIN:
-            active = max(video_core.AUTO_MIN, active - 4)
-        elif fail_ratio <= 0.05 and active < video_core.AUTO_MAX:
-            active = min(video_core.AUTO_MAX, active + 2)
-        self.assertEqual(active, 12)
+        """极速模式：顺畅大幅升档、断连大幅降档、降不低于下限、升不超过上限。"""
+        cap = video_core.AUTO_MAX  # 单链接满速
+        # 顺畅：失败率 0 → 快速升档（32 → 40）
+        self.assertEqual(self._adjust(video_core.AUTO_START, 0.0, cap),
+                         min(cap, video_core.AUTO_START + 8))
+        # 断连多：失败率高 → 大幅降档（32 → 20）
+        self.assertEqual(self._adjust(video_core.AUTO_START, 0.5, cap),
+                         max(video_core.AUTO_MIN, video_core.AUTO_START - 12))
         # 降档不低于下限
-        active, fail_ratio = video_core.AUTO_MIN, 0.9
-        if fail_ratio >= 0.25 and active > video_core.AUTO_MIN:
-            active = max(video_core.AUTO_MIN, active - 4)
-        self.assertEqual(active, video_core.AUTO_MIN)
+        self.assertEqual(self._adjust(video_core.AUTO_MIN, 0.9, cap), video_core.AUTO_MIN)
+        # 升档不超过 cap
+        self.assertEqual(self._adjust(cap - 2, 0.0, cap), cap)
+        # 极速模式：天花板足够高（>=64，实测部分 CDN 需 128 路才跑满）、起始合理
+        self.assertGreaterEqual(video_core.AUTO_MAX, 64)
+        self.assertGreaterEqual(video_core.AUTO_START, 16)
+        self.assertLessEqual(video_core.AUTO_MIN, video_core.AUTO_START)
+        self.assertLessEqual(video_core.AUTO_START, video_core.AUTO_MAX)
+
+    def test_high_concurrency_merge_in_order(self):
+        """极速模式高并发窗口下，分段仍严格按原顺序合并，不丢不重。"""
+        with _FakeServer() as srv:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "video.ts"
+                # 不指定 concurrency → 走智能自适应（起始 32 路）
+                video_core.download_video(f"{srv.url}/plain.m3u8", out)
+                self.assertEqual(out.read_bytes(), b"".join(srv.segments))
+
+    def test_out_of_order_completion_still_merges_in_order(self):
+        """流水线调度：后面的段先下完、前面的段故意慢，仍必须按原序号写入。
+
+        这是「下载与写入解耦」的核心不变量——乱序完成不能导致成品错序。
+        """
+        import time as _time
+
+        n = 8
+        payloads = [f"SEG{i}|".encode() * 50 for i in range(n)]
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.path.endswith(".m3u8"):
+                    body = ("#EXTM3U\n" +
+                            "".join(f"#EXTINF:5,\nseg{i}.ts\n" for i in range(n)) +
+                            "#EXT-X-ENDLIST\n").encode()
+                else:
+                    idx = int(self.path.split("seg")[1].split(".")[0])
+                    # 序号越小越慢：强制后段先完成，制造乱序
+                    _time.sleep(0.12 * (n - idx))
+                    body = payloads[idx]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "v.ts"
+                video_core.download_video(
+                    f"http://127.0.0.1:{srv.server_port}/index.m3u8",
+                    out, concurrency=n)
+                self.assertEqual(out.read_bytes(), b"".join(payloads),
+                                 "乱序完成时也必须严格按分段序号写入")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=3)
 
     def test_cancel(self):
         token = CancelToken()
         token.cancel()
         with self.assertRaises(CanceledError):
             token.check()
+
+
+class TestReadBuffer(unittest.TestCase):
+    def test_read_chunk_is_large(self):
+        """读取缓冲已加大到 512KB，减少系统调用次数（提速关键）。"""
+        import http_client
+        self.assertGreaterEqual(http_client.READ_CHUNK, 256 * 1024)
+
+    def test_large_body_downloaded_intact(self):
+        """大于单次缓冲的内容能被完整读取（验证缓冲改动没截断数据）。"""
+        import http_client
+        payload = bytes(range(256)) * 5000  # 1.28 MB，远大于旧 16KB 缓冲
+        hits = {"n": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                hits["n"] += 1
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            got = http_client.get_bytes(f"http://127.0.0.1:{srv.server_port}/big")
+            self.assertEqual(len(got), len(payload))
+            self.assertEqual(got, payload)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=3)
 
 
 class _FlakyServer:
@@ -399,6 +578,182 @@ class TestUaFallback(unittest.TestCase):
         with _UaGateServer() as srv:
             found = video_core.resolve_m3u8(srv.url, srv.url)
             self.assertEqual(found, "https://cdn.test/v/index.m3u8")
+
+
+class _CookieGateServer:
+    """模拟『首次 503 下发校验 cookie，带 cookie 后返回真实页面』的站点。"""
+
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def __enter__(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                cookie = self.headers.get("Cookie", "")
+                if "hmv=verify123" not in cookie:
+                    # 首次：503 + JS 写 cookie 刷新（模拟 dfitaa.com 的验证页）
+                    self.send_response(503)
+                    self.send_header("Set-Cookie", "hmv=verify123; Path=/; Max-Age=86400")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    # 带 cookie：真实页面，内含 m3u8
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(outer.body)))
+                    self.end_headers()
+                    self.wfile.write(outer.body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @property
+    def url(self):
+        host, port = self.server.server_address[:2]
+        return f"http://127.0.0.1:{port}/v_play/1.html"
+
+
+class TestCookieChallenge(unittest.TestCase):
+    def test_cookie_503_then_real_page(self):
+        """503 验证页下发的 cookie 自动保存，重试带上后拿到真实 m3u8。"""
+        import http_client
+        body = (b'<html><title>real</title><script>var u='
+                b'"https:\\/\\/cdn.test\\/v\\/index.m3u8"</script></html>')
+        with _CookieGateServer(body) as srv:
+            text = http_client.get_text(srv.url, srv.url)
+            self.assertIn("cdn.test", text)
+            found = video_core.resolve_m3u8(srv.url, srv.url)
+            self.assertEqual(found, "https://cdn.test/v/index.m3u8")
+
+
+class TestDynamicConcurrency(unittest.TestCase):
+    def test_cap_provider_speeds_up_and_keeps_order(self):
+        """批量下载中上限从 24 放开到 64：在途并发提高，且视频按序完整合并。"""
+        import time as _time
+
+        total_segments = 200
+        payload = b"SEG" + b"x" * 2000
+        lock = threading.Lock()
+        inflight = {"now": 0, "peak": 0}
+        cap = {"value": 24}
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.path.endswith(".m3u8"):
+                    body = ("#EXTM3U\n#EXT-X-TARGETDURATION:5\n" +
+                            "".join(f"#EXTINF:5,\nseg{i}.ts\n" for i in range(total_segments)) +
+                            "#EXT-X-ENDLIST\n").encode()
+                else:
+                    with lock:
+                        inflight["now"] += 1
+                        inflight["peak"] = max(inflight["peak"], inflight["now"])
+                    _time.sleep(0.02)
+                    body = payload
+                    with lock:
+                        inflight["now"] -= 1
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_port}/index.m3u8"
+            # 一开局就放开上限，模拟「同批另一个链接已下完」
+            cap["value"] = 64
+
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "v.ts"
+
+                class Listener(video_core.DownloadListener):
+                    def __init__(self):
+                        self.messages = []
+
+                    def on_status(self, text):
+                        self.messages.append(text)
+
+                listener = Listener()
+                # 自适应模式（concurrency=None）才读取 cap_provider
+                video_core.download_video(
+                    url, out, cap_provider=lambda: cap["value"], listener=listener)
+                # 线程创建快慢会影响瞬时在途数，状态提示才是提速逻辑的可靠证据
+                self.assertTrue(
+                    any("已自动提速到" in text for text in listener.messages),
+                    "上限放开后应出现自动提速提示")
+                self.assertGreater(inflight["peak"], 16, "至少应维持较高在途并发")
+                self.assertEqual(out.stat().st_size, total_segments * len(payload),
+                                 "所有分段应按序完整写入")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=3)
+
+
+class TestDnsFallback(unittest.TestCase):
+    def test_resolve_host_falls_back_to_public_dns(self):
+        """系统 DNS 失败时回退公共 DNS，并缓存结果。"""
+        host = "dns-fallback.test"
+        http_client._DNS_CACHE.pop(host, None)
+        with mock.patch.object(http_client.socket, "gethostbyname", side_effect=OSError("no dns")), \
+             mock.patch.object(http_client, "_query_public_dns_a", return_value="1.2.3.4") as query:
+            self.assertEqual(http_client._resolve_host(host), "1.2.3.4")
+            query.assert_called_once_with(host)
+        self.assertEqual(http_client._DNS_CACHE.get(host), "1.2.3.4")
+        http_client._DNS_CACHE.pop(host, None)
+
+    def test_public_dns_parser_reads_a_record(self):
+        """能解析公共 DNS 返回的 A 记录（含压缩指针）。"""
+        import socket as _socket
+        import struct as _struct
+
+        transaction_id = 0x1234
+        qname = b"\x01x\x04test\x00"
+        response = _struct.pack(">HHHHHH", transaction_id, 0x8180, 1, 1, 0, 0)
+        response += qname + _struct.pack(">HH", 1, 1)
+        response += b"\xc0\x0c" + _struct.pack(">HHIH", 1, 1, 60, 4) + _socket.inet_aton("5.6.7.8")
+
+        class FakeSocket:
+            def settimeout(self, _value):
+                pass
+
+            def sendto(self, _data, _addr):
+                pass
+
+            def recvfrom(self, _size):
+                return response, ("223.5.5.5", 53)
+
+            def close(self):
+                pass
+
+        with mock.patch.object(http_client.random, "randint", return_value=transaction_id), \
+             mock.patch.object(http_client.socket, "socket", return_value=FakeSocket()):
+            self.assertEqual(http_client._query_public_dns_a("x.test"), "5.6.7.8")
+
+    def test_https_proxy_connection_keeps_tunnel(self):
+        """有代理时仍按标准 CONNECT 隧道连接，SNI 用原域名而不是代理地址。"""
+        with mock.patch.object(http_client.http.client, "HTTPSConnection") as conn_cls:
+            http_client._FallbackHTTPSHandler._proxy_connect(
+                "127.0.0.1:4030", timeout=10, context=None,
+                tunnel_host="0797dq.com", tunnel_port=443,
+            )
+            conn_cls.assert_called_once_with("127.0.0.1", 4030, context=None, timeout=10)
+            conn_cls.return_value.set_tunnel.assert_called_once_with("0797dq.com", 443)
 
 
 if __name__ == "__main__":

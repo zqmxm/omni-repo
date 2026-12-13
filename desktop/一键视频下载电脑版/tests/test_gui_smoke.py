@@ -28,11 +28,28 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIsNotNone(window.url_edit)
         self.assertIsNotNone(window.btn_start)
         self.assertIsNotNone(window.btn_cancel)
+        self.assertIsNotNone(window.job_table)
+        self.assertEqual(window.job_table.columnCount(), 7)
+        self.assertIsNotNone(window.btn_open_folder)
+        self.assertIsNotNone(window.fmt_combo)
         self.assertIn("全部", window.btn_start.text())
         self.assertTrue(window.btn_start.isEnabled())
         self.assertFalse(window.btn_cancel.isEnabled())
+        # v1.0.16：失败行重试按钮 + 速度格式化
+        window._table_setup_row(0, "https://example.com/a.m3u8")
+        window._add_retry_button(0)
+        self.assertIn(0, window._retry_buttons)
+        from main import _fmt_speed, _fmt_eta
+        self.assertIn("MB/s", _fmt_speed(3 * 1024 * 1024))
+        self.assertIn("KB/s", _fmt_speed(512 * 1024))
+        self.assertEqual(_fmt_eta(0), "—")
+        self.assertEqual(_fmt_eta(90), "1:30")
         self.assertTrue(Path(default_download_dir()).is_dir())
         self.assertTrue(make_output_path(default_download_dir()).endswith(".ts"))
+        # 格式下拉框：默认 MP4，包含全部支持格式
+        self.assertIsNotNone(window.fmt_combo)
+        self.assertGreaterEqual(window.fmt_combo.count(), 5)
+        self.assertEqual(window._fmt_key(), "mp4")
         window.close()
         app.processEvents()
 
@@ -45,6 +62,15 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertTrue(p2.endswith("_02.ts"))
         single = make_output_path("/tmp", 0, 1)
         self.assertNotIn("_01", Path(single).name)
+
+    def test_output_filename_format(self):
+        """v1.0.17：文件名为「日期_时分秒_序号」格式，无前缀无毫秒。"""
+        import re
+        from batch_util import make_output_path
+        name = Path(make_output_path("/tmp/v", 2, 3, fmt="mp4")).name
+        self.assertRegex(name, r"^\d{8}_\d{6}_\d{2}\.mp4$")
+        self.assertTrue(name.endswith("_03.mp4"))
+        self.assertNotIn("一键视频下载", name)
 
 
 class TestParseUrls(unittest.TestCase):
@@ -64,6 +90,16 @@ class TestParseUrls(unittest.TestCase):
             "http://c.com/3.mp4",
         ])
         self.assertEqual(invalid, ["not-a-url"])
+
+    def test_dedupe_urls(self):
+        from batch_util import dedupe_urls
+        urls, removed = dedupe_urls([
+            "https://a.com/1.m3u8",
+            "https://a.com/1.m3u8",
+            "https://b.com/2.m3u8",
+        ])
+        self.assertEqual(urls, ["https://a.com/1.m3u8", "https://b.com/2.m3u8"])
+        self.assertEqual(removed, 1)
 
     def test_parse_empty(self):
         from batch_util import parse_urls

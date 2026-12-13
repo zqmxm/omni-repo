@@ -36,7 +36,8 @@ class TestBatchWorker(unittest.TestCase):
         started, finished = [], []
         lock = threading.Lock()
 
-        def fake_download(url, output, referer, listener=None, token=None, concurrency_cap=None):
+        def fake_download(url, output, referer, listener=None, token=None,
+                          concurrency_cap=None, output_format="ts", cap_provider=None):
             with lock:
                 started.append(url)
             if "b.com" in url:
@@ -66,18 +67,84 @@ class TestBatchWorker(unittest.TestCase):
         token.cancel()
         self.assertTrue(worker.token.cancelled)
 
-    def test_batch_worker_passes_concurrency_cap(self):
-        """批量 worker 给每个链接传较小的并发上限，避免多链接总请求数过高。"""
+    def test_batch_worker_single_link_uses_full_speed(self):
+        """只有 1 个链接时不设并发上限，跑满极速（修复单链接被误限速）。"""
         caps = []
         jobs = [("https://a.com/1.m3u8", "https://a.com/1.m3u8", "out1.ts")]
 
-        def fake_download(url, output, referer, listener=None, token=None, concurrency_cap=None):
+        def fake_download(url, output, referer, listener=None, token=None,
+                          concurrency_cap=None, output_format="ts", cap_provider=None):
             caps.append(concurrency_cap)
 
         worker = gui.BatchDownloadWorker(jobs, CancelToken())
         with mock.patch.object(gui.video_core, "download_video", side_effect=fake_download):
             worker.run()
-        self.assertEqual(caps, [gui.PER_LINK_CAP])
+        self.assertEqual(caps, [gui.SINGLE_LINK_CAP])
+        self.assertGreaterEqual(gui.SINGLE_LINK_CAP, 64)
+
+    def test_batch_worker_multi_link_caps_concurrency(self):
+        """多链接并行时每条链接按并发上限分摊，避免总请求数过高。"""
+        caps = []
+        jobs = [
+            ("https://a.com/1.m3u8", "https://a.com/1.m3u8", "out1.ts"),
+            ("https://b.com/2.m3u8", "https://b.com/2.m3u8", "out2.ts"),
+        ]
+
+        def fake_download(url, output, referer, listener=None, token=None,
+                          concurrency_cap=None, output_format="ts", cap_provider=None):
+            caps.append(concurrency_cap)
+
+        worker = gui.BatchDownloadWorker(jobs, CancelToken())
+        with mock.patch.object(gui.video_core, "download_video", side_effect=fake_download):
+            worker.run()
+        self.assertEqual(caps, [gui.PER_LINK_CAP, gui.PER_LINK_CAP])
+
+    def test_cap_provider_dynamic_speedup(self):
+        """多链接时上限为 PER_LINK_CAP；某链接结束后其余链接立刻放开到 SINGLE_LINK_CAP。
+
+        这正是用户反馈的场景：两个链接同下，第一个下完后第二个不该再卡在 24 路。
+        """
+        jobs = [
+            ("https://a.com/1.m3u8", "https://a.com/1.m3u8", "out1.ts"),
+            ("https://b.com/2.m3u8", "https://b.com/2.m3u8", "out2.ts"),
+        ]
+        worker = gui.BatchDownloadWorker(jobs, CancelToken())
+        # 初始两条都在跑 → 24
+        self.assertEqual(worker._cap(), gui.PER_LINK_CAP)
+        # 第一条结束 → 剩下一条，立即放开满速
+        worker._link_finished()
+        self.assertEqual(worker._cap(), gui.SINGLE_LINK_CAP)
+        # 再结束一条 → 仍是满速（下限保护，不会变小）
+        worker._link_finished()
+        self.assertEqual(worker._cap(), gui.SINGLE_LINK_CAP)
+
+    def test_batch_worker_passes_cap_provider(self):
+        """worker 必须把动态 cap_provider 传给每个下载任务。"""
+        got = []
+        jobs = [("https://a.com/1.m3u8", "https://a.com/1.m3u8", "out1.ts")]
+
+        def fake_download(url, output, referer, listener=None, token=None,
+                          concurrency_cap=None, output_format="ts", cap_provider=None):
+            got.append(callable(cap_provider))
+
+        worker = gui.BatchDownloadWorker(jobs, CancelToken())
+        with mock.patch.object(gui.video_core, "download_video", side_effect=fake_download):
+            worker.run()
+        self.assertEqual(got, [True])
+
+    def test_batch_worker_passes_output_format(self):
+        """批量 worker 把所选格式（如 mp4）传给每条链接的下载器。"""
+        formats = []
+        jobs = [("https://a.com/1.m3u8", "https://a.com/1.m3u8", "out1.mp4")]
+
+        def fake_download(url, output, referer, listener=None, token=None,
+                          concurrency_cap=None, output_format="ts", cap_provider=None):
+            formats.append(output_format)
+
+        worker = gui.BatchDownloadWorker(jobs, CancelToken(), output_format="mp4")
+        with mock.patch.object(gui.video_core, "download_video", side_effect=fake_download):
+            worker.run()
+        self.assertEqual(formats, ["mp4"])
 
 
 if __name__ == "__main__":
