@@ -1,0 +1,13 @@
+2026/11/25-11:07:14.236 7840 Reusing MANIFEST C:\Users\Administrator\Desktop\办公工具\夸克PDF批量助手数据\Partitions\quark-session\IndexedDB\https_scan.quark.cn_0.indexeddb.leveldb/MANIFEST-000001
+2026/11/25-11:07:14.236 7840 Recovering log #7
+2026/11/25-11:07:14.237 7840 Reusing old log C:\Users\Administrator\Desktop\办公工具\夸克PDF批量助手数据\Partitions\quark-session\IndexedDB\https_scan.quark.cn_0.indexeddb.leveldb/000007.log 
+2026/11/25-11:07:14.302 78b8 Level-0 table #11: started
+2026/11/25-11:07:14.311 78b8 Level-0 table #11: 1324 bytes OK
+2026/11/25-11:07:14.315 78b8 Delete type=0 #7
+2026/11/25-11:07:14.316 784c Manual compaction at level-0 from '\x00\x06\x00\x00\x00' @ 72057594037927935 : 1 .. '\x00\x07\x00\x00\x00' @ 0 : 0; will stop at '\x00\x06\x00\x00\xc8\x04\x00d\x00a\x00t\x00a' @ 340 : 1
+2026/11/25-11:07:14.316 784c Compacting 1@0 + 1@1 files
+2026/11/25-11:07:14.323 784c Generated table #12@0: 40 keys, 807 bytes
+2026/11/25-11:07:14.324 784c Compacted 1@0 + 1@1 files => 807 bytes
+2026/11/25-11:07:14.327 784c compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/11/25-11:07:14.327 784c Delete type=2 #11
+2026/11/25-11:07:14.327 784c Manual compaction at level-0 from '\x00\x06\x00\x00\xc8\x04\x00d\x00a\x00t\x00a' @ 340 : 1 .. '\x00\x07\x00\x00\x00' @ 0 : 0; will stop at (end)
