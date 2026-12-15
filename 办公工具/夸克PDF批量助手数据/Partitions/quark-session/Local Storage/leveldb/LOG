@@ -1,5 +1,0 @@
-2026/11/25-11:05:27.585 7840 Creating DB C:\Users\Administrator\Desktop\办公工具\夸克PDF批量助手数据\Partitions\quark-session\Local Storage\leveldb since it was missing.
-2026/11/25-11:05:27.603 7840 Reusing MANIFEST C:\Users\Administrator\Desktop\办公工具\夸克PDF批量助手数据\Partitions\quark-session\Local Storage\leveldb/MANIFEST-000001
-2026/11/25-11:07:28.545 784c Level-0 table #5: started
-2026/11/25-11:07:28.549 784c Level-0 table #5: 18441 bytes OK
-2026/11/25-11:07:28.553 784c Delete type=0 #3

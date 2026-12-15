@@ -1,8 +1,0 @@
-2026/11/25-11:06:54.233 7840 Reusing MANIFEST C:\Users\Administrator\Desktop\办公工具\夸克PDF批量助手数据\Partitions\quark-session\IndexedDB\https_scan.quark.cn_0.indexeddb.leveldb/MANIFEST-000001
-2026/11/25-11:06:54.234 7840 Recovering log #4
-2026/11/25-11:06:54.234 7840 Reusing old log C:\Users\Administrator\Desktop\办公工具\夸克PDF批量助手数据\Partitions\quark-session\IndexedDB\https_scan.quark.cn_0.indexeddb.leveldb/000004.log 
-2026/11/25-11:06:54.277 7840 Level-0 table #8: started
-2026/11/25-11:06:54.285 7840 Level-0 table #8: 2869 bytes OK
-2026/11/25-11:06:54.288 7840 Delete type=0 #4
-2026/11/25-11:06:54.289 7840 Manual compaction at level-0 from '\x00\x04\x00\x00\x00' @ 72057594037927935 : 1 .. '\x00\x05\x00\x00\x00' @ 0 : 0; will stop at (end)
-2026/11/25-11:06:54.303 7840 Manual compaction at level-0 from '\x00\x05\x00\x00\x00' @ 72057594037927935 : 1 .. '\x00\x06\x00\x00\x00' @ 0 : 0; will stop at (end)
