@@ -3,6 +3,8 @@
 
     <!-- 联网下载视频 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 后台持续下载需要前台服务；Android 14 起还要声明具体类型 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -29,6 +31,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- v6.6：可见浏览器抓址页，用户手动过验证/点播放后由 APP 监听媒体请求 -->
+        <activity
+            android:name=".CaptureActivity"
+            android:exported="false"
+            android:label="网页抓址" />
 
         <!-- 粘贴网址后即使切到后台也继续下载，进度显示在通知栏 -->
         <service

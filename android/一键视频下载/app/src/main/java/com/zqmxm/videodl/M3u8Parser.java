@@ -122,6 +122,38 @@ public final class M3u8Parser {
         return segments;
     }
 
+    /**
+     * v3.0：累加 media 列表里所有 {@code #EXTINF} 的时长（微秒），作为「网站声明的视频总时长」。
+     *
+     * <p>这是独立于本地 PTS/封装器的权威基准——下载时 m3u8 已在手、零额外网络开销。
+     * 用于下载完成后校验成品是否"一小时变几分钟"。{@code #EXTINF:4.000,标题} 与
+     * {@code #EXTINF:4} 两种写法都支持。没有任何有效 EXTINF 时返回 -1（调用方据此跳过校验，
+     * 避免误伤直播流/直链视频）。纯 Java，便于自检。</p>
+     */
+    public static long sumExtInf(String content) {
+        if (content == null) return -1;
+        long totalUs = 0;
+        int valid = 0;
+        String[] lines = content.split("\\r?\\n");
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (!line.startsWith("#EXTINF:")) continue;
+            try {
+                String v = line.substring("#EXTINF:".length()).trim();
+                int comma = v.indexOf(',');
+                if (comma >= 0) v = v.substring(0, comma); // 去掉 ",标题"
+                v = v.trim();
+                if (v.isEmpty()) continue;
+                double sec = Double.parseDouble(v);
+                if (sec > 0 && sec < 36000) { // 单段 0~10 小时，过滤异常值
+                    totalUs += Math.round(sec * 1_000_000.0);
+                    valid++;
+                }
+            } catch (Exception ignored) { }
+        }
+        return valid > 0 ? totalUs : -1;
+    }
+
     private static String unquote(String v) {
         v = v == null ? "" : v.trim();
         if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
