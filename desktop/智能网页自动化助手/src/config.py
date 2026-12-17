@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "智能网页自动化助手"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 
 def project_root() -> Path:

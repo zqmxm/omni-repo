@@ -4,7 +4,8 @@ import json
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Qt, QTimer, Signal
+from PySide6.QtCore import QThread, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -17,6 +18,7 @@ from automation.recorder import events_to_steps
 from automation.runner import FlowRunner
 from automation.steps import ACTIONS, Flow, Step
 from config import APP_NAME, APP_VERSION, flows_dir, load_config, rules_path, save_config, writable_root
+from diagnostics import export_diagnostics
 from healing.engine import HealingEngine
 from healing.rules import load_rules
 from logger import EventLogger
@@ -183,9 +185,18 @@ class MainWindow(QMainWindow):
         self.progress_label = QLabel("尚未运行")
         self.run_log = QTextEdit()
         self.run_log.setReadOnly(True)
+        actions = QHBoxLayout()
+        self.btn_export_logs = QPushButton("导出详细日志给我修改")
+        self.btn_open_logs = QPushButton("打开日志文件夹")
+        self.btn_export_logs.clicked.connect(self.export_logs)
+        self.btn_open_logs.clicked.connect(self.open_logs_folder)
+        actions.addWidget(self.btn_export_logs)
+        actions.addWidget(self.btn_open_logs)
+        actions.addStretch(1)
         root.addWidget(self.progress_label)
         root.addWidget(self.progress)
         root.addWidget(self.run_log, 1)
+        root.addLayout(actions)
         return page
 
     def _rule_tab(self) -> QWidget:
@@ -499,6 +510,30 @@ class MainWindow(QMainWindow):
         self.progress.setValue(1)
         self.append_run_log(json.dumps(stats, ensure_ascii=False))
         QMessageBox.information(self, "运行完成", str(stats))
+
+    def export_logs(self) -> None:
+        """导出完整诊断包，用户可直接把这个 zip 发给我定位问题。"""
+        try:
+            flow = self.table_to_flow()
+            default = str(writable_root() / f"{APP_NAME}_诊断日志.zip")
+            target, _ = QFileDialog.getSaveFileName(
+                self, "导出详细日志", default, "ZIP 压缩包 (*.zip)")
+            if not target:
+                return
+            path = export_diagnostics(self.config, flow, dest=target)
+            self.logger.log("INFO", "diagnostics_exported", path=str(path))
+            QMessageBox.information(
+                self, "导出成功",
+                f"诊断包已导出：\n{path}\n\n把这个 zip 原样发给我即可；"
+                "里面的 Webhook / 密钥已自动脱敏。",
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "导出失败", str(exc))
+
+    def open_logs_folder(self) -> None:
+        folder = writable_root() / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def save_rules(self) -> None:
         try:
