@@ -1,0 +1,11 @@
+build/
+dist/
+__pycache__/
+*.pyc
+*.spec
+logs/
+browser_profile/
+backups/
+pending/
+config/user.json
+智能网页自动化助手.exe

@@ -1,0 +1,16 @@
+{
+  "browser_path": "",
+  "debug_port": 9222,
+  "download_dir": "",
+  "headless": false,
+  "loop_count": 1,
+  "loop_start": 0,
+  "webhook_url": "",
+  "github_repo": "zqmxm/omni-repo",
+  "github_app_name": "智能网页自动化助手",
+  "custom_patch_url": "",
+  "auto_heal": true,
+  "unattended": true,
+  "auto_update": true,
+  "log_level": "INFO"
+}
