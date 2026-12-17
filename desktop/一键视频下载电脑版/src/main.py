@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -40,12 +41,23 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QUrl
 
 import video_core
-from batch_util import dedupe_urls, make_output_path, parse_urls
+from batch_util import (
+    dedupe_urls,
+    extract_url_from_line,
+    group_ts_urls,
+    is_ts_segment,
+    make_output_path,
+    parse_urls,
+    pick_best_ts_group,
+    sort_ts_group,
+    ts_quality,
+)
 from format_util import FORMATS, FORMAT_ORDER, normalize_format
 from http_client import CancelToken, CanceledError
+from urlkit import is_m3u8
 
 APP_TITLE = "一键视频下载电脑版"
-APP_VERSION = "1.0.17"
+APP_VERSION = "1.0.21"
 SETTINGS_ORG = "zqmxm"
 SETTINGS_APP = APP_TITLE
 MAX_PARALLEL = 3          # 同时下载的最大链接数
@@ -92,6 +104,23 @@ QScrollBar:vertical { background: #f0f2f5; width: 10px; margin: 0; border-radius
 QScrollBar::handle:vertical { background: #c8d0dc; border-radius: 5px; min-height: 24px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
+
+
+class UrlPlainTextEdit(QPlainTextEdit):
+    """网址输入框：粘贴一条后自动换到下一行，连续粘贴多条不用按回车。"""
+
+    def insertFromMimeData(self, source) -> None:
+        pasted = source.text() if source.hasText() else ""
+        super().insertFromMimeData(source)
+        if not pasted.strip():
+            return
+        cursor = self.textCursor()
+        # 只在末尾粘贴时自动补一行；中间选择性粘贴不改动用户已有排版。
+        if cursor.position() != len(self.toPlainText()):
+            return
+        if not self.toPlainText().endswith("\n"):
+            cursor.insertText("\n")
+            self.setTextCursor(cursor)
 
 
 def _fmt_speed(bytes_per_sec: float) -> str:
@@ -196,18 +225,36 @@ class BatchDownloadWorker(QThread):
         def on_done(self, path: str, bytes_written: int) -> None:
             self.worker.done.emit(self.index, path, bytes_written)
 
-    def _run_one(self, index: int, job: tuple[str, str, str]) -> bool:
-        url, referer, output = job
-        self.status.emit(index, f"开始下载第 {index + 1} 个视频…")
+    def _run_one(self, index: int, job: tuple) -> bool:
+        url, referer, output = job[0], job[1], job[2]
+        ts_list = job[3] if len(job) > 3 else None
+        if ts_list:
+            self.status.emit(index, f"识别为 {len(ts_list)} 个 TS 分段，正在按序下载合并…")
+        elif is_m3u8(url):
+            self.status.emit(index, "识别为 M3U8 直链，正在解析播放列表…")
+        elif url.lower().split("?", 1)[0].endswith("_play"):
+            self.status.emit(index, "识别为播放接口，正在解析视频地址…")
+        else:
+            self.status.emit(index, f"开始下载第 {index + 1} 个视频…")
         try:
-            video_core.download_video(
-                url, output, referer,
-                listener=self._Listener(self, index),
-                token=self.token,
-                concurrency_cap=self.concurrency_cap,
-                output_format=self.output_format,
-                cap_provider=self._cap,
-            )
+            if ts_list:
+                video_core.download_ts_list(
+                    ts_list, output, referer,
+                    listener=self._Listener(self, index),
+                    token=self.token,
+                    concurrency_cap=self.concurrency_cap,
+                    output_format=self.output_format,
+                    cap_provider=self._cap,
+                )
+            else:
+                video_core.download_video(
+                    url, output, referer,
+                    listener=self._Listener(self, index),
+                    token=self.token,
+                    concurrency_cap=self.concurrency_cap,
+                    output_format=self.output_format,
+                    cap_provider=self._cap,
+                )
             return True
         except CanceledError:
             self.status.emit(index, "已取消")
@@ -252,7 +299,7 @@ class MainWindow(QMainWindow):
         self.job_bars: dict[int, QProgressBar] = {}
         self.job_seg: dict[int, tuple[int, int]] = {}   # index -> (done, total) 分段进度
         self._retry_buttons: dict[int, QPushButton] = {}  # index -> 失败行的重试按钮
-        self._jobs: list[tuple[str, str, str]] = []       # 当前任务清单，供单独重试
+        self._jobs: list[tuple] = []       # 当前任务清单，供单独重试
 
         self.setWindowTitle(f"{APP_TITLE}  v{APP_VERSION}")
         self.setStyleSheet(APP_STYLE)
@@ -273,25 +320,40 @@ class MainWindow(QMainWindow):
         layout.addWidget(title)
         tip = QLabel(
             f"每行粘贴一个网址，可一次添加多个，最多 {MAX_PARALLEL} 个同时下载；"
-            "支持断点续传，失败后重跑同一链接只补未完成部分。"
+            "支持网页、M3U8 直链、MP4 直链，断点续传。"
         )
         tip.setStyleSheet("color: #7a8496;")
         tip.setWordWrap(True)
         layout.addWidget(tip)
 
         # 网址输入（多行，每行一个）
-        url_box = QGroupBox("① 粘贴网址（每行一个）")
+        url_box = QGroupBox("① 粘贴网址 / M3U8 地址（每行一个）")
         url_layout = QVBoxLayout(url_box)
-        self.url_edit = QPlainTextEdit()
+        self.url_edit = UrlPlainTextEdit()
         self.url_edit.setPlaceholderText(
-            "每行一个网址，例如：\n"
+            "粘贴一条后会自动换到下一行，直接继续粘贴即可：\n"
             "https://www.example.com/watch/1.html\n"
-            "https://www.example.com/watch/2.html\n"
-            "或 https://.../index.m3u8"
+            "或 https://.../index.m3u8\n"
+            "也可粘贴一堆 .ts 分段，自动按序号合并"
         )
         self.url_edit.setMaximumHeight(150)
         url_layout.addWidget(self.url_edit)
-        url_hint = QLabel("小提示：直接从网页复制多行链接粘贴进来即可，空行会自动忽略。")
+        m3u8_row = QHBoxLayout()
+        self.btn_add_m3u8 = QPushButton("＋ 添加 M3U8 链接")
+        self.btn_add_m3u8.clicked.connect(self.add_m3u8_link)
+        self.btn_add_share = QPushButton("＋ 添加分享链接")
+        self.btn_add_share.clicked.connect(self.add_share_link)
+        self.btn_add_ts = QPushButton("＋ 添加 TS 分段")
+        self.btn_add_ts.clicked.connect(self.add_ts_list)
+        m3u8_row.addWidget(self.btn_add_m3u8)
+        m3u8_row.addWidget(self.btn_add_share)
+        m3u8_row.addWidget(self.btn_add_ts)
+        m3u8_row.addStretch(1)
+        url_layout.addLayout(m3u8_row)
+        url_hint = QLabel(
+            "小提示：粘贴第一条后会自动跳到下一行，直接粘贴第二条即可；分享口令整段粘进来会自动提取；"
+            "抓包复制的一堆 .ts 分段会自动按序号合并成一个视频。"
+        )
         url_hint.setStyleSheet("color: #888; font-size: 12px;")
         url_layout.addWidget(url_hint)
         layout.addWidget(url_box)
@@ -402,6 +464,92 @@ class MainWindow(QMainWindow):
 
         self._append_log(f"默认保存位置：{default_download_dir()}")
 
+    # ---------- M3U8 直链 ----------
+    def append_m3u8_url(self, url: str) -> bool:
+        """把一条 M3U8 地址加入网址框；返回是否添加成功。"""
+        cleaned = " ".join(str(url).split()).strip().strip('"\'“”‘’')
+        if not cleaned.lower().startswith(("http://", "https://")):
+            QMessageBox.warning(self, APP_TITLE, "请输入以 http:// 或 https:// 开头的 M3U8 地址。")
+            return False
+        if not is_m3u8(cleaned):
+            QMessageBox.warning(self, APP_TITLE, "这个地址不像 M3U8：应该包含 .m3u8。")
+            return False
+
+        current = self.url_edit.toPlainText().strip()
+        existing = [line.strip() for line in current.splitlines() if line.strip()]
+        if cleaned in existing:
+            self._append_log(f"M3U8 地址已在列表中：{cleaned}")
+            return True
+        self.url_edit.setPlainText(current + ("\n" if current else "") + cleaned)
+        self._append_log(f"已添加 M3U8 直链：{cleaned}")
+        self.status_label.setText("已添加 M3U8 直链，点「一键下载全部」开始下载")
+        return True
+
+    def add_m3u8_link(self) -> None:
+        """按钮入口：弹窗粘贴 M3U8 地址，加入批量列表。"""
+        text, ok = QInputDialog.getText(
+            self,
+            "添加 M3U8 链接",
+            "粘贴以 http:// 或 https:// 开头的 .m3u8 地址：",
+        )
+        if ok and text:
+            self.append_m3u8_url(text)
+
+    def append_any_url(self, text: str) -> bool:
+        """从一整段分享口令里提取链接并加入列表（抖音/快手/微博等通用）。"""
+        url = extract_url_from_line(text)
+        if not url:
+            QMessageBox.warning(self, APP_TITLE, "没有在分享文本里找到 http:// 或 https:// 链接。")
+            return False
+        current = self.url_edit.toPlainText().strip()
+        existing = [line.strip() for line in current.splitlines() if line.strip()]
+        if url in existing:
+            self._append_log(f"分享链接已在列表中：{url}")
+            return True
+        self.url_edit.setPlainText(current + ("\n" if current else "") + url)
+        self._append_log(f"已添加分享链接：{url}")
+        self.status_label.setText("已添加分享链接，点「一键下载全部」开始抓取视频")
+        return True
+
+    def add_share_link(self) -> None:
+        """按钮入口：粘贴带口令的分享文本，自动提取其中链接。"""
+        text, ok = QInputDialog.getText(
+            self,
+            "添加分享链接",
+            "粘贴分享文本或链接（会自动提取 http(s) 地址）：",
+        )
+        if ok and text:
+            self.append_any_url(text)
+
+    def append_ts_list(self, text: str) -> bool:
+        """把一批 TS 分段链接加入网址框（每行一条，自动去重）。"""
+        ts_urls, _ = parse_urls(text)
+        ts_urls = [u for u in ts_urls if is_ts_segment(u)]
+        if not ts_urls:
+            QMessageBox.warning(self, APP_TITLE, "没有找到 .ts 分段链接（每行一条 http(s) 地址）。")
+            return False
+        current = self.url_edit.toPlainText().strip()
+        existing = {line.strip() for line in current.splitlines() if line.strip()}
+        added = [u for u in ts_urls if u not in existing]
+        if not added:
+            self._append_log("这些 TS 分段都已在列表中。")
+            return True
+        merged = current + ("\n" if current else "") + "\n".join(added)
+        self.url_edit.setPlainText(merged)
+        self._append_log(f"已添加 {len(added)} 个 TS 分段，下载时会自动按序号合并成一个视频。")
+        self.status_label.setText("已添加 TS 分段，点「一键下载全部」开始下载")
+        return True
+
+    def add_ts_list(self) -> None:
+        """按钮入口：从抓包工具复制一整批 .ts 分段链接（多行）。"""
+        text, ok = QInputDialog.getMultiLineText(
+            self,
+            "添加 TS 分段",
+            "粘贴从抓包工具复制的分段链接（每行一条 .ts 地址）：",
+        )
+        if ok and text:
+            self.append_ts_list(text)
+
     # ---------- 设置 ----------
     def _load_settings(self) -> None:
         folder = self.settings.value("save_folder", "", type=str)
@@ -459,6 +607,11 @@ class MainWindow(QMainWindow):
         urls, duplicates = dedupe_urls(urls)
         if duplicates:
             self._append_log(f"⚠ 已自动去掉 {duplicates} 个重复网址，避免重复下载。")
+        m3u8_count = sum(1 for u in urls if is_m3u8(u))
+        if m3u8_count:
+            self._append_log(
+                f"已识别 {m3u8_count} 条 M3U8 直链：跳过网页抓取，直接解析播放列表。"
+            )
         if not urls:
             QMessageBox.warning(self, APP_TITLE, "请先粘贴至少一个有效的网址。")
             return
@@ -468,19 +621,48 @@ class MainWindow(QMainWindow):
                 f"（每批最多 {MAX_PARALLEL} 个）。"
             )
 
+        # 把成组的 TS 分段合并成一个「任务」：抓包工具里全选复制会得到
+        # 一堆 xxx_720p_001.ts ...，它们属于同一个视频，应合并成一个文件而非
+        # 各自下载。非 TS 的普通链接仍按原样一条一个任务。
+        ts_urls = [u for u in urls if is_ts_segment(u)]
+        normal_urls = [u for u in urls if not is_ts_segment(u)]
+        ts_groups = group_ts_urls(ts_urls)
+        if ts_groups:
+            best = sort_ts_group(pick_best_ts_group(ts_groups))
+            quality = ts_quality(best[0]) if best else 0
+            self._append_log(
+                f"已识别 {len(ts_groups)} 组 TS 分段，自动选用 "
+                f"{len(best)} 段、{quality}p 画质的一组，合并为一个视频。"
+                if quality else
+                f"已识别 {len(ts_groups)} 组 TS 分段，自动选用段数最多的一组（{len(best)} 段）合并为一个视频。"
+            )
+            # 同一组里被舍弃的其它清晰度给出提示
+            dropped = sum(len(g) for g in ts_groups) - len(best)
+            if dropped > 0:
+                self._append_log(f"  （已忽略其它清晰度的 {dropped} 个分段，避免混拼损坏视频）")
+
+        # 任务清单：普通链接 + 一个 TS 分段组任务。每项为 (display_url, referer, output, ts_list)
+        tasks: list[tuple[str, str, str, list[str] | None]] = [
+            (u, u, "", None) for u in normal_urls
+        ]
+        if ts_groups:
+            best = sort_ts_group(pick_best_ts_group(ts_groups))
+            tasks.append((best[0], best[0], "", best))
+
         self._save_settings()
         folder = self._folder_text() or default_download_dir()
         fmt = self._fmt_key()
-        jobs: list[tuple[str, str, str]] = []
+        jobs: list[tuple] = []
         self.job_table.setRowCount(0)
         self.job_bars.clear()
         self.job_seg.clear()
         self._retry_buttons.clear()
-        for i, url in enumerate(urls):
-            output = make_output_path(folder, i, len(urls), fmt=fmt)
-            jobs.append((url, url, output))
+        for i, (url, referer, _, ts_list) in enumerate(tasks):
+            output = make_output_path(folder, i, len(tasks), fmt=fmt)
+            jobs.append((url, referer, output, ts_list))
             self._table_setup_row(i, url)
-            self._append_log(f"  [{i + 1}] {url}  →  {Path(output).name}")
+            label = f"  [{i + 1}] {len(ts_list)} 个 TS 分段" if ts_list else f"  [{i + 1}] {url}"
+            self._append_log(f"{label}  →  {Path(output).name}")
 
         self._append_log(f"输出格式：{fmt.upper()}" + ("（下载后无损封装）" if fmt != "ts" else "（原始分段）"))
         self.token = CancelToken()
@@ -651,7 +833,8 @@ class MainWindow(QMainWindow):
             return
         if index < 0 or index >= len(getattr(self, "_jobs", [])):
             return
-        url, referer, output = self._jobs[index]
+        url, referer, output = self._jobs[index][0], self._jobs[index][1], self._jobs[index][2]
+        ts_list = self._jobs[index][3] if len(self._jobs[index]) > 3 else None
         fmt = self._fmt_key()
         self.job_failed = max(0, self.job_failed - 1)
         self.job_seg[index] = (0, 1)
@@ -670,7 +853,7 @@ class MainWindow(QMainWindow):
 
         self.token = CancelToken()
         self.worker = BatchDownloadWorker(
-            [(url, referer, output)], self.token, output_format=fmt, parent=self
+            [(url, referer, output, ts_list)], self.token, output_format=fmt, parent=self
         )
         self.worker.status.connect(self.on_status)
         self.worker.progress.connect(self.on_progress)

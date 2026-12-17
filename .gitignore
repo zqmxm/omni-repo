@@ -72,5 +72,3 @@ secrets.*
 
 # ---- CI 临时中转产物（绝不入库，exe 只走 Release / Artifact）----
 .ci-dist/
-# ---- 办公工具成品备份：exe 一律不入库（只走 Release / Artifact），禁止 git add -f 强加 ----
-办公工具/*.exe

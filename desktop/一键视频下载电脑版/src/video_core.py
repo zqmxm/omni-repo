@@ -179,6 +179,18 @@ def resolve_m3u8(
                 else f"发现中转播放页，正在继续解析（第 {depth} 跳）…"
             )
 
+        # 有些接口地址不带 .m3u8 后缀（如 .../_play?variant=master），
+        # 但请求后返回的就是 m3u8 文本。先探一下内容，是播放列表就直接用它，
+        # 不必再套网页抓址规则。这类接口常带时效签名，需在使用有效期内访问。
+        try:
+            probe = http.get_text(current, referer, 4 * 1024 * 1024, token=token)
+            if probe and probe.lstrip().startswith("#EXTM3U"):
+                return current
+        except Exception:
+            if token:
+                token.check()
+            pass  # 探测失败（403/过期/非文本）继续走下面的网页抓址流程
+
         # 部分站点（如按设备区分的影视站）对桌面 UA 返回「审核中」屏蔽页，
         # 只对手机 UA 返回真实页面。先按桌面 UA 抓，找不到视频地址时自动用
         # 手机 UA 重试，取第一次真正拿到候选地址的页面继续解析。
@@ -284,6 +296,7 @@ def download_video(
     output_format: str = "ts",
     cap_provider: Callable[[], int] | None = None,
     resume: bool = True,
+    _segments_override: list[Segment] | None = None,
 ) -> str:
     """执行下载，返回最终输出文件的绝对路径。
 
@@ -291,6 +304,7 @@ def download_video(
     显式传整数则使用固定并发（测试/高级调用）。
     output_format 为最终容器（ts/mp4/mkv/mov/flv），只换容器、不重新编码。
     resume=True 时启用分段缓存：失败/取消后重跑同一链接只补缺段。
+    _segments_override 供「TS 分段列表」入口注入已解析好的分段，复用本流水线。
     """
     token = token or CancelToken()
     out = Path(output_file).expanduser()
@@ -306,24 +320,29 @@ def download_video(
     if need_remux and merge_path.exists():
         merge_path.unlink()
 
-    m3u8_url = resolve_m3u8(page_url, ref, listener, token)
-    if not m3u8_url:
-        # 把页面诊断写到保存目录，便于用户把该文件发回来做精确适配
-        diag_file = out.parent / "视频地址诊断.txt"
-        try:
-            diag_file.write_text(LAST_DIAGNOSIS, encoding="utf-8")
-        except Exception:
-            pass
-        raise RuntimeError(
-            "没能从这个网址里自动找到 m3u8 或视频地址。\n"
-            f"已把页面诊断写到：{diag_file}\n"
-            "如方便，请把该文件发回以获得精确适配；也可直接复制 m3u8 地址粘贴进来。"
-        )
+    injected = _segments_override is not None
+    if injected:
+        # TS 分段列表入口：分段已从抓包链接整理好，跳过网页抓址/直链判断。
+        m3u8_url = page_url
+    else:
+        m3u8_url = resolve_m3u8(page_url, ref, listener, token)
+        if not m3u8_url:
+            # 把页面诊断写到保存目录，便于用户把该文件发回来做精确适配
+            diag_file = out.parent / "视频地址诊断.txt"
+            try:
+                diag_file.write_text(LAST_DIAGNOSIS, encoding="utf-8")
+            except Exception:
+                pass
+            raise RuntimeError(
+                "没能从这个网址里自动找到 m3u8 或视频地址。\n"
+                f"已把页面诊断写到：{diag_file}\n"
+                "如方便，请把该文件发回以获得精确适配；也可直接复制 m3u8 地址粘贴进来。"
+            )
 
     cache_dir = _cache_dir_for(page_url, out.parent) if resume else None
 
     # ---------- 直链视频（mp4/webm/...）：以前会错误地按 m3u8 解析 ----------
-    if urlkit.is_direct_video(m3u8_url):
+    if not injected and urlkit.is_direct_video(m3u8_url):
         if listener:
             listener.on_status("检测到视频直链，开始流式下载（支持断点续传）")
         if cache_dir:
@@ -367,19 +386,25 @@ def download_video(
     if listener:
         listener.on_status("找到视频地址，开始解析分段")
 
-    main_text = http.get_text(m3u8_url, ref, 4 * 1024 * 1024, token)
     media_url = m3u8_url
-    media_text = main_text
-    if m3u8_parser.is_master(main_text):
+    if injected:
+        # TS 列表入口：分段是用户从抓包工具复制的完整直链，已按序整理。
+        segments = _segments_override
         if listener:
-            listener.on_status("检测到多清晰度，正在选择最高画质")
-        best = m3u8_parser.pick_best_variant(main_text, m3u8_url)
-        if not best:
-            raise RuntimeError("播放列表里找不到可用清晰度")
-        media_url = best
-        media_text = http.get_text(media_url, ref, 4 * 1024 * 1024, token)
+            listener.on_status(f"已整理 {len(segments)} 个 TS 分段，开始并发下载并合并")
+    else:
+        main_text = http.get_text(m3u8_url, ref, 4 * 1024 * 1024, token)
+        media_text = main_text
+        if m3u8_parser.is_master(main_text):
+            if listener:
+                listener.on_status("检测到多清晰度，正在选择最高画质")
+            best = m3u8_parser.pick_best_variant(main_text, m3u8_url)
+            if not best:
+                raise RuntimeError("播放列表里找不到可用清晰度")
+            media_url = best
+            media_text = http.get_text(media_url, ref, 4 * 1024 * 1024, token)
 
-    segments = m3u8_parser.parse_media(media_text, media_url)
+        segments = m3u8_parser.parse_media(media_text, media_url)
     if not segments:
         raise OSError("播放列表里没有可用的视频分段")
     total = len(segments)
@@ -559,3 +584,64 @@ def download_video(
     if listener:
         listener.on_done(str(out.resolve()), final_size if need_remux else bytes_written)
     return str(out.resolve())
+
+
+def build_ts_segments(urls: list[str]) -> list[Segment]:
+    """把一组 TS 分段直链构造成 Segment 列表（无加密，序号即播放顺序）。
+
+    每组 URL 应已由 batch_util.group_ts_urls 归为同一视频，并按 ts_sequence 排好序。
+    """
+    return [Segment(url=u, sequence=i) for i, u in enumerate(urls)]
+
+
+def download_ts_list(
+    urls: list[str],
+    output_file: str | os.PathLike[str],
+    referer: str | None = None,
+    listener: DownloadListener | None = None,
+    token: CancelToken | None = None,
+    concurrency: int | None = None,
+    concurrency_cap: int = AUTO_MAX,
+    output_format: str = "ts",
+    cap_provider: Callable[[], int] | None = None,
+    resume: bool = True,
+) -> str:
+    """下载一组 TS 分段直链，按序合并并封装成一个完整视频。
+
+    用于抓包工具里复制出来的分段列表（如 36611_720p_001.ts ...）。
+    复用 download_video 的完整并发/缓存/封装流水线；每个分段是带独立签名的
+    完整直链，按调用方给出的顺序下载，因此不枚举、不推导相邻序号。
+    """
+    if not urls:
+        raise OSError("TS 分段列表为空")
+
+    # 加密预检：标准 MPEG-TS 每 188 字节一个 0x47 同步字节。
+    # 若首段开头不是同步字节，多半是 AES-128 加密分段（密钥在 m3u8 的
+    # EXT-X-KEY 里）。此时仅靠 ts 直链拼不出可播放视频，提前给出明确指引，
+    # 避免产出用户打不开的损坏文件。本地 http（测试服务器）跳过此预检。
+    if urls[0].lower().startswith("https://"):
+        try:
+            with http._open(urls[0], referer or urls[0], 25, None) as _resp:
+                head = _resp.read(564)
+            looks_plain_ts = len(head) >= 564 and head[0] == 0x47 and head[188] == 0x47 and head[376] == 0x47
+            if not looks_plain_ts and head[:1] != b"\x47":
+                raise OSError(
+                    "这些 .ts 分段是加密的（AES-128），密钥在 m3u8 播放列表里，\n"
+                    "仅复制分段链接无法解密。请改为粘贴能返回 m3u8 的地址（含鉴权的播放接口链接），\n"
+                    "软件会自动读取密钥并解密合并。"
+                )
+        except OSError:
+            raise
+        except Exception:
+            pass  # 预检失败（如首段临时不可达）不阻断，交给正式下载流程处理
+
+    segments = build_ts_segments(urls)
+    # 用一个稳定的任务标识作为缓存键（同一组链接重跑可续传）。
+    task_key = "tslist|" + hashlib.sha256("\n".join(urls).encode("utf-8")).hexdigest()[:24]
+    return download_video(
+        task_key, output_file, referer=referer or urls[0],
+        listener=listener, token=token, concurrency=concurrency,
+        concurrency_cap=concurrency_cap, output_format=output_format,
+        cap_provider=cap_provider, resume=resume,
+        _segments_override=segments,
+    )

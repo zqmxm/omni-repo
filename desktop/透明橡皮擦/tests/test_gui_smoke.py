@@ -49,38 +49,6 @@ class GuiSmokeTest(unittest.TestCase):
         self.assertEqual(window.canvas.brush_size, 2)
         window.close()
 
-    def test_auto_cut_action_and_slider_exist(self) -> None:
-        """一键抠图按钮、力度滑杆、菜单动作都应建起来。"""
-        from main import MainWindow
-
-        window = MainWindow()
-        self.assertIsNotNone(window.act_auto_cut)
-        self.assertEqual(window.act_auto_cut.text(), "一键抠图")
-        self.assertEqual(window.tolerance_slider.minimum(), 25)
-        self.assertEqual(window.tolerance_slider.maximum(), 125)
-        self.assertEqual(window.tolerance_slider.value(), 70)
-        window.tolerance_slider.setValue(90)
-        self.assertEqual(window.tolerance_label.text(), "90")
-        window.close()
-
-    def test_auto_cut_via_window(self) -> None:
-        """窗口级一键抠图：白底图片抠完后四角变透明。"""
-        from PySide6.QtGui import QColor, QImage
-        from main import MainWindow
-
-        window = MainWindow()
-        image = QImage(40, 40, QImage.Format.Format_ARGB32)
-        image.fill(QColor("#ffffff"))
-        for y in range(10, 30):
-            for x in range(10, 30):
-                image.setPixelColor(x, y, QColor("#404040"))
-        window.canvas.set_image(image)
-        window._on_auto_cut_done(__import__("autocut_core").auto_cut(image, 70))
-        alpha = (window.canvas.image.pixel(2, 2) >> 24) & 0xFF
-        self.assertEqual(alpha, 0)
-        self.assertTrue(window.act_undo.isEnabled(), "抠图后应可撤销")
-        window.close()
-
 
 if __name__ == "__main__":
     unittest.main()

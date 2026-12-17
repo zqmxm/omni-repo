@@ -44,6 +44,20 @@ class TestUrlKit(unittest.TestCase):
         self.assertTrue(urlkit.is_direct_video("https://a.com/v.mp4"))
         self.assertFalse(urlkit.is_m3u8("https://a.com/v.mp4"))
 
+    def test_douyin_play_url_is_direct_video(self):
+        play = "https://aweme.snssdk.com/aweme/v1/playwm/?video_id=abc&ratio=720p"
+        self.assertTrue(urlkit.is_douyin_play_url(play))
+        self.assertTrue(urlkit.is_direct_video(play))
+
+    def test_extract_douyin_play_addr_from_json(self):
+        html = r'''
+          "video":{"play_addr":{"uri":"abc","url_list":[
+            "https:\/\/aweme.snssdk.com\/aweme\/v1\/playwm\/?video_id=abc&ratio=720p"
+          ]}}
+        '''
+        found = urlkit.extract_candidates(html, "https://v.douyin.com/abc/")
+        self.assertTrue(any("aweme/v1/play" in u for u in found), found)
+
     def test_extract_candidates_escaped(self):
         html = r'var u="https:\/\/v.xxx.com\/a\/index.m3u8?token=1";'
         found = urlkit.extract_candidates(html, "https://page.com/p")
@@ -754,6 +768,70 @@ class TestDnsFallback(unittest.TestCase):
             )
             conn_cls.assert_called_once_with("127.0.0.1", 4030, context=None, timeout=10)
             conn_cls.return_value.set_tunnel.assert_called_once_with("0797dq.com", 443)
+
+
+class TestPlayApiAndTsList(unittest.TestCase):
+    """_play 接口返回 m3u8 文本、以及一组 TS 分段直链合并。"""
+
+    def test_resolve_play_api_returning_m3u8_text(self):
+        """地址不带 .m3u8 后缀但响应体是 #EXTM3U 时，直接识别为播放列表。"""
+        from http.server import BaseHTTPRequestHandler
+
+        body = ("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n"
+                + "".join(f"#EXTINF:10,\nseg{i}.ts\n" for i in range(2))
+                + "#EXT-X-ENDLIST\n").encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            host, port = srv.server_address[:2]
+            url = f"http://127.0.0.1:{port}/api/v2/.../XYZ_play?cdnId=6&variant=master"
+            found = video_core.resolve_m3u8(url, url)
+            self.assertEqual(found, url)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_download_ts_list_merges_in_order(self):
+        """一组 TS 直链按给定顺序下载合并，输出字节与拼接顺序一致。"""
+        from http.server import BaseHTTPRequestHandler
+
+        chunks = [b"AAA-first", b"BBB-second", b"CCC-third"]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                idx = int(self.path.rsplit("_", 1)[-1].split(".")[0])
+                data = chunks[idx]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            host, port = srv.server_address[:2]
+            urls = [f"http://127.0.0.1:{port}/36611_720p_{i:03d}.ts" for i in range(3)]
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "merged.ts"
+                video_core.download_ts_list(urls, str(out), concurrency=3, output_format="ts")
+                self.assertEqual(out.read_bytes(), b"".join(chunks))
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

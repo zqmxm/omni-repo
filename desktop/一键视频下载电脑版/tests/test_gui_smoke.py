@@ -28,6 +28,32 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIsNotNone(window.url_edit)
         self.assertIsNotNone(window.btn_start)
         self.assertIsNotNone(window.btn_cancel)
+        # v1.0.18：M3U8 直链入口
+        self.assertIsNotNone(window.btn_add_m3u8)
+        self.assertIsNotNone(window.btn_add_share)
+        m3u8 = "https://example.com/video/index.m3u8"
+        self.assertTrue(window.append_m3u8_url(m3u8))
+        self.assertIn(m3u8, window.url_edit.toPlainText())
+        self.assertTrue(window.append_m3u8_url(m3u8))
+        self.assertEqual(window.url_edit.toPlainText().count(m3u8), 1)
+        share = "https://v.douyin.com/GwgwuxPzkhI/ GiP:/ :2pm 07/31 s@E.us"
+        self.assertTrue(window.append_any_url(share))
+        self.assertIn("https://v.douyin.com/GwgwuxPzkhI/", window.url_edit.toPlainText())
+        # v1.0.19：粘贴一条后自动换行，可直接粘贴第二条
+        from PySide6.QtCore import QMimeData
+        from main import UrlPlainTextEdit
+        box = UrlPlainTextEdit()
+        mime1 = QMimeData()
+        mime1.setText("https://a.example/1.m3u8")
+        box.insertFromMimeData(mime1)
+        self.assertEqual(box.toPlainText(), "https://a.example/1.m3u8\n")
+        mime2 = QMimeData()
+        mime2.setText("https://b.example/2.m3u8")
+        box.insertFromMimeData(mime2)
+        self.assertEqual(
+            box.toPlainText(),
+            "https://a.example/1.m3u8\nhttps://b.example/2.m3u8\n",
+        )
         self.assertIsNotNone(window.job_table)
         self.assertEqual(window.job_table.columnCount(), 7)
         self.assertIsNotNone(window.btn_open_folder)
@@ -90,6 +116,14 @@ class TestParseUrls(unittest.TestCase):
             "http://c.com/3.mp4",
         ])
         self.assertEqual(invalid, ["not-a-url"])
+
+    def test_parse_share_text_extracts_url(self):
+        """v1.0.20：抖音分享口令整段粘贴时只取 http(s) 链接。"""
+        from batch_util import parse_urls
+        text = "https://v.douyin.com/GwgwuxPzkhI/ GiP:/ :2pm 07/31 s@E.us"
+        valid, invalid = parse_urls(text)
+        self.assertEqual(valid, ["https://v.douyin.com/GwgwuxPzkhI/"])
+        self.assertEqual(invalid, [])
 
     def test_dedupe_urls(self):
         from batch_util import dedupe_urls

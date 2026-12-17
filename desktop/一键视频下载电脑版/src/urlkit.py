@@ -35,6 +35,29 @@ _VIDEO_SRC_RE = re.compile(
 # JS 里 atob("...") / base64 字符串（常见 m3u8 地址被 base64 藏起来）
 _ATOB_RE = re.compile(r"""atob\s*\(\s*["']([A-Za-z0-9+/=]{16,})["']\s*\)""", re.IGNORECASE)
 _B64_STR_RE = re.compile(r"""["']([A-Za-z0-9+/]{40,}={0,2})["']""")
+# 抖音分享页 SSR JSON：video.play_addr.url_list[0]，地址本身没有 .mp4 后缀。
+_DOUYIN_PLAY_RE = re.compile(
+    r'''"play_addr"\s*:\s*\{.*?"url_list"\s*:\s*\[\s*"(https?://[^"]+)"''',
+    re.IGNORECASE | re.DOTALL,
+)
+# 通用分享页 SSR JSON：play_addr/download_addr/url_list 等字段里的视频地址。
+_JSON_VIDEO_LIST_RE = re.compile(
+    r'''"(?:play_addr|download_addr|play_url|video_url|video|src)"\s*:\s*\{[^{}]{0,600}?"url_list"\s*:\s*\[\s*"(https?://[^"]+)"''',
+    re.IGNORECASE | re.DOTALL,
+)
+_JSON_VIDEO_VALUE_RE = re.compile(
+    r'''"(?:play_url|download_url|video_url|video_src|src_url|original_source_url|original_url|url)"\s*:\s*"(https?://[^"]+)"''',
+    re.IGNORECASE,
+)
+_GENERIC_URL_RE = re.compile(r"""https?://[^\s"'<>\\]+""", re.IGNORECASE)
+# 只把这些域名/路径当视频候选，避免把分享页里的头像、封面、JS 误当视频。
+_VIDEO_HOST_HINTS = (
+    "douyinvod.com", "snssdk.com", "aweme.douyin.com", "ixigua.com", "toutiao.com",
+    "kuaishou.com", "ksvideo.com", "chenzhongtech.com", "bilivideo.com", "bilibili.com",
+    "weibo.com", "weibo.cn", "sina.com.cn", "xiaohongshu.com", "xhscdn.com",
+    "twitter.com", "twimg.com", "facebook.com", "fbcdn.net", "youtube.com", "ytimg.com",
+)
+_IMAGE_HINTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", "douyinpic.com", "byteimg.com", "xhscdn.com/obj")
 
 
 def resolve(base: str, ref: str | None) -> str:
@@ -61,6 +84,32 @@ def is_m3u8(url: str | None) -> bool:
     return bool(url) and ".m3u8" in url.lower()
 
 
+def is_douyin_play_url(url: str | None) -> bool:
+    """抖音 SSR 里的播放地址没有 mp4 后缀，但会 302 到视频文件。"""
+    if not url:
+        return False
+    u = url.lower()
+    return "aweme.snssdk.com/aweme/v1/play" in u or "aweme.douyin.com/aweme/v1/play" in u
+
+
+def is_probable_video_url(url: str | None) -> bool:
+    """通用视频候选过滤：宁可漏一点，也不要把封面/脚本误当视频。"""
+    if not url:
+        return False
+    u = url.lower()
+    if is_m3u8(u) or is_direct_video(u) or is_douyin_play_url(u):
+        return True
+    if any(hint in u for hint in _IMAGE_HINTS):
+        return False
+    if any(key in u for key in ("video_id=", "mime_type=video", "playwm", "/aweme/v1/play")):
+        return True
+    if any(host in u for host in _VIDEO_HOST_HINTS) and any(
+        key in u for key in ("/video/", "video", "vod", "play", "stream")
+    ):
+        return True
+    return False
+
+
 def is_direct_video(url: str | None) -> bool:
     """判断一个地址是不是常见直链视频。"""
     if not url:
@@ -68,6 +117,8 @@ def is_direct_video(url: str | None) -> bool:
     u = url.lower()
     if ".m3u8" in u:  # 避免 m3u8 查询参数里带 .mp4 时被误判为直链
         return False
+    if is_douyin_play_url(u):
+        return True
     return any(ext in u for ext in (".mp4", ".webm", ".mkv", ".flv"))
 
 
@@ -123,6 +174,39 @@ def _clean_tail(url: str) -> str:
     return url
 
 
+def extract_douyin_video_url(html: str | None, page_url: str | None = None) -> str | None:
+    """从抖音分享页 SSR JSON 的 play_addr.url_list 里取视频播放地址。"""
+    if not html:
+        return None
+    text = _unescape(html)
+    for match in _DOUYIN_PLAY_RE.finditer(text):
+        url = _clean_tail(match.group(1))
+        if is_douyin_play_url(url):
+            return url
+    return None
+
+
+def extract_video_urls_from_json(html: str | None, page_url: str | None = None) -> list[str]:
+    """通用提取：SSR/JS JSON 里藏在 play_addr/url_list/video_url 等字段的视频地址。"""
+    if not html:
+        return []
+    text = _unescape(html)
+    found: list[str] = []
+
+    def add(url: str) -> None:
+        url = _clean_tail(url)
+        if url and url not in found and is_probable_video_url(url):
+            found.append(url)
+
+    for pattern in (_DOUYIN_PLAY_RE, _JSON_VIDEO_LIST_RE, _JSON_VIDEO_VALUE_RE):
+        for match in pattern.finditer(text):
+            add(match.group(1))
+    # 最后兜底：把页面里所有 URL 扫一遍，只保留像视频的那些。
+    for match in _GENERIC_URL_RE.finditer(text):
+        add(match.group(0))
+    return found
+
+
 def extract_candidates(html: str | None, page_url: str) -> list[str]:
     """从网页 HTML / JS 源码里找出候选视频地址（m3u8 优先，去重）。"""
     found: list[str] = []
@@ -130,6 +214,17 @@ def extract_candidates(html: str | None, page_url: str) -> list[str]:
         return found
     text = _unescape(html)
     seen: set[str] = set()
+
+    # 抖音分享链接：播放地址藏在 SSR JSON 里，且没有 .mp4 后缀，优先于页面里的其它链接。
+    douyin = extract_douyin_video_url(text, page_url)
+    if douyin and douyin not in seen:
+        seen.add(douyin)
+        found.append(douyin)
+
+    for url in extract_video_urls_from_json(text, page_url):
+        if url not in seen:
+            seen.add(url)
+            found.append(url)
 
     for match in _DIRECT_RE.findall(text):
         url = _clean_tail(match)

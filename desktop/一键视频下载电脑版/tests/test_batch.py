@@ -147,5 +147,65 @@ class TestBatchWorker(unittest.TestCase):
         self.assertEqual(formats, ["mp4"])
 
 
+class TestTsSegmentUtils(unittest.TestCase):
+    """TS 分段识别/分组/排序工具（纯函数，不依赖 Qt）。"""
+
+    def setUp(self):
+        import batch_util
+        self.bu = batch_util
+
+    def test_is_ts_segment(self):
+        self.assertTrue(self.bu.is_ts_segment("https://x.com/a/36611_720p_001.ts"))
+        self.assertTrue(self.bu.is_ts_segment("https://x.com/a/v.ts?sign=abc"))
+        self.assertFalse(self.bu.is_ts_segment("https://x.com/a/index.m3u8"))
+        self.assertFalse(self.bu.is_ts_segment(None))
+
+    def test_group_and_sort_ts_by_sequence(self):
+        urls = [
+            "https://x.com/v/36611_720p_010.ts",
+            "https://x.com/v/36611_720p_002.ts",
+            "https://x.com/v/36611_720p_001.ts",
+        ]
+        groups = self.bu.group_ts_urls(urls)
+        self.assertEqual(len(groups), 1)
+        ordered = self.bu.sort_ts_group(groups[0])
+        self.assertEqual(
+            [u.rsplit("/", 1)[-1] for u in ordered],
+            ["36611_720p_001.ts", "36611_720p_002.ts", "36611_720p_010.ts"],
+        )
+
+    def test_pick_best_group_by_quality(self):
+        low = [f"https://x.com/v/36611_480p_{i:03d}.ts" for i in range(3)]
+        high = [f"https://x.com/v/36611_720p_{i:03d}.ts" for i in range(3)]
+        groups = self.bu.group_ts_urls(low + high)
+        best = self.bu.pick_best_ts_group(groups)
+        self.assertTrue(all("720p" in u for u in best))
+        self.assertEqual(len(best), 3)
+
+
+if HAS_QT:
+    class TestTsListRouting(unittest.TestCase):
+        """worker 遇到 TS 分段任务时应调用 download_ts_list，而非 download_video。"""
+
+        def test_worker_routes_ts_list(self):
+            called = {"ts": 0, "video": 0}
+
+            def fake_ts(urls, output, referer, listener=None, token=None,
+                        concurrency_cap=None, output_format="ts", cap_provider=None):
+                called["ts"] += 1
+
+            def fake_video(url, output, referer, listener=None, token=None,
+                           concurrency_cap=None, output_format="ts", cap_provider=None):
+                called["video"] += 1
+
+            ts_group = ["https://x.com/v/a_001.ts", "https://x.com/v/a_002.ts"]
+            jobs = [(ts_group[0], ts_group[0], "out.mp4", ts_group)]
+            worker = gui.BatchDownloadWorker(jobs, CancelToken())
+            with mock.patch.object(gui.video_core, "download_ts_list", side_effect=fake_ts), \
+                 mock.patch.object(gui.video_core, "download_video", side_effect=fake_video):
+                worker.run()
+            self.assertEqual(called, {"ts": 1, "video": 0})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
