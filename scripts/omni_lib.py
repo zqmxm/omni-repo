@@ -423,12 +423,16 @@ def make_source_zip(project: Path, out_dir: Path, app_name: str) -> Path:
     import zipfile
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{app_name}源码.zip"
-    skip_dirs = {"build", "dist", "__pycache__", ".git", "node_modules"}
+    skip_dirs = {
+        "build", "dist", "__pycache__", ".git", "node_modules",
+        "logs", "browser_profile", "backups", "pending", ".venv", "venv",
+    }
+    skip_names = {"user.json"}
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, dirs, files in os.walk(project):
             dirs[:] = [d for d in dirs if d not in skip_dirs]
             for fn in files:
-                if fn.endswith((".pyc", ".exe", ".spec")):
+                if fn.endswith((".pyc", ".exe", ".spec", ".jsonl")) or fn in skip_names:
                     continue
                 full = Path(root) / fn
                 zf.write(full, full.relative_to(project))
