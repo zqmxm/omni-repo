@@ -31,7 +31,7 @@ jobs:
         working-directory: android/一键视频下载
         run: |
           rm -rf build/自检 && mkdir -p build/自检
-          javac -encoding UTF-8 -d build/自检 \
+          javac -encoding UTF-8 -sourcepath app/src/main/java -d build/自检 \
             app/src/main/java/com/zqmxm/videodl/Segment.java \
             app/src/main/java/com/zqmxm/videodl/UrlKit.java \
             app/src/main/java/com/zqmxm/videodl/M3u8Parser.java \
