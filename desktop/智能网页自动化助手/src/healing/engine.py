@@ -51,11 +51,16 @@ class HealingEngine:
         if fallback:
             new_step = Step.from_dict(step.to_dict())
             new_step.locators = [fallback] + [x for x in new_step.locators if x != fallback]
-            message = f"自愈成功：备用定位器 {fallback} 已找到元素"
             if self.unattended:
                 step.locators = new_step.locators
-            self._log("INFO", "heal_success", step=step.name, locator=fallback, rule=rule.id if rule else "")
-            return HealingResult(True, new_step if self.unattended else step, applied, message)
+                message = f"自愈成功：备用定位器 {fallback} 已找到元素"
+                self._log("INFO", "heal_success", step=step.name,
+                          locator=fallback, rule=rule.id if rule else "")
+                return HealingResult(True, new_step, applied, message)
+            message = f"发现可用备用定位器 {fallback}，但未开启无人值守，未自动应用"
+            self._log("WARN", "heal_suggestion", step=step.name,
+                      locator=fallback, rule=rule.id if rule else "")
+            return HealingResult(False, step, applied, message)
 
         message = f"未能自动修复：{error}"
         self._log("WARN", "heal_failed", step=step.name, error=error, rule=rule.id if rule else "")

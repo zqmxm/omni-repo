@@ -5,8 +5,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 ACTIONS = (
-    "navigate", "click", "input", "wait", "scroll", "key",
-    "download_click", "refresh", "screenshot",
+    "navigate", "click", "input", "select", "upload", "wait",
+    "wait_download", "scroll", "key", "download_click",
+    "refresh", "screenshot",
 )
 
 

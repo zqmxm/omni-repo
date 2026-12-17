@@ -38,10 +38,24 @@ class RecorderTests(unittest.TestCase):
             {"type": "key", "time": 1700, "detail": {}, "locators": [], "extra": {"key": "Enter"}},
         ]
         steps = events_to_steps(events)
-        self.assertEqual([s.action for s in steps], ["click", "input", "key"])
+        self.assertEqual([s.action for s in steps], ["download_click", "input", "key"])
         self.assertEqual(steps[0].name, "下载")
         self.assertEqual(steps[1].value, "abc")
         self.assertEqual(steps[2].value, "Enter")
+
+    def test_events_to_steps_upload_select(self):
+        events = [
+            {"type": "input", "time": 1000,
+             "detail": {"type": "file", "tag": "input", "placeholder": "附件"},
+             "locators": ["#file"], "extra": {"files": ["a.pdf"]}},
+            {"type": "input", "time": 1500,
+             "detail": {"type": "select-one", "tag": "select", "text": "省份"},
+             "locators": ["#province"], "extra": {"value": "广东"}},
+        ]
+        steps = events_to_steps(events)
+        self.assertEqual([s.action for s in steps], ["upload", "select"])
+        self.assertEqual(steps[0].value, "a.pdf")
+        self.assertEqual(steps[1].value, "广东")
 
 
 if __name__ == "__main__":

@@ -57,6 +57,10 @@ AUTO_SCRIPT = r"""
       aria: el.getAttribute('aria-label') || '',
       text: (el.innerText || el.value || '').trim().slice(0,80),
       value: el.value == null ? '' : String(el.value),
+      type: el.type || '',
+      files: el.files ? Array.prototype.map.call(el.files,function(f){return f.name;}) : [],
+      download: el.getAttribute('download') || '',
+      href: el.getAttribute('href') || '',
       css: cssPath(el),
       xpath: xpath(el)
     };
@@ -85,7 +89,10 @@ AUTO_SCRIPT = r"""
     if(!loc) return null;
     loc=String(loc);
     if(loc.indexOf('xpath:')===0){
-      try{ return document.evaluate(loc.slice(6),document,null,9,null).singleNodeValue; }catch(e){ return null; }
+      try{
+        var node=document.evaluate(loc.slice(6),document,null,9,null).singleNodeValue;
+        return (node && node.nodeType===1) ? node : null;
+      }catch(e){ return null; }
     }
     if(loc.indexOf('text:')===0) return findByText(loc.slice(5));
     try{ return document.querySelector(loc); }catch(e){ return null; }
@@ -102,7 +109,19 @@ AUTO_SCRIPT = r"""
     var el=e.target.closest && e.target.closest('a,button,input,textarea,select,[role=button],div,span,li');
     record('click', el || e.target, {button:e.button});
   }, true);
-  document.addEventListener('change', function(e){ record('input', e.target, {value:e.target.value}); }, true);
+  document.addEventListener('change', function(e){
+    var el=e.target;
+    var files=el && el.files ? Array.prototype.map.call(el.files,function(f){return f.name;}) : [];
+    record('input', el, {value:(el && el.value != null) ? el.value : '', files:files});
+  }, true);
+  document.addEventListener('input', function(e){
+    var el=e.target;
+    if(!window.__autoRecording || !el || el.type==='file') return;
+    clearTimeout(window.__autoInputTimer);
+    window.__autoInputTimer=setTimeout(function(){
+      record('input', el, {value:(el && el.value != null) ? el.value : '', files:[]});
+    }, 350);
+  }, true);
   document.addEventListener('keydown', function(e){
     if(e.key==='Enter') record('key', e.target, {key:'Enter'});
   }, true);
@@ -121,11 +140,43 @@ AUTO_SCRIPT = r"""
     if(!el) return '未找到元素: '+loc;
     el.scrollIntoView({block:'center'});
     el.focus();
+    if(el.tagName==='SELECT'){
+      el.value=String(value);
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+      return 'ok';
+    }
+    if(el.isContentEditable){
+      el.innerText=String(value);
+      el.dispatchEvent(new InputEvent('input',{bubbles:true}));
+      return 'ok';
+    }
+    if(el.type==='checkbox' || el.type==='radio'){
+      el.checked=(value===true || value==='true' || value==='1' || value==='是');
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+      return 'ok';
+    }
     var proto=el.tagName==='TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     var setter=Object.getOwnPropertyDescriptor(proto,'value');
     if(setter) setter.set.call(el,String(value)); else el.value=String(value);
     el.dispatchEvent(new Event('input',{bubbles:true}));
     el.dispatchEvent(new Event('change',{bubbles:true}));
+    return 'ok';
+  };
+  window.__autoSelect=function(loc,value){
+    var el=window.__autoFind(loc);
+    if(!el) return '未找到元素: '+loc;
+    if(el.tagName!=='SELECT') return window.__autoInput(loc,value);
+    el.scrollIntoView({block:'center'});
+    el.focus();
+    el.value=String(value);
+    el.dispatchEvent(new Event('change',{bubbles:true}));
+    return 'ok';
+  };
+  window.__autoFocus=function(loc){
+    var el=window.__autoFind(loc);
+    if(!el) return '未找到元素: '+loc;
+    el.scrollIntoView({block:'center'});
+    el.focus();
     return 'ok';
   };
   window.__autoScroll=function(loc){
@@ -223,6 +274,8 @@ class CDPClient:
             self.target["webSocketDebuggerUrl"], timeout=self.timeout, suppress_origin=True)
         self.call("Runtime.enable")
         self.call("Page.enable")
+        # 每次导航/刷新后自动重新注入，否则跳转后 __autoClick 等函数会消失
+        self.call("Page.addScriptToEvaluateOnNewDocument", {"source": AUTO_SCRIPT})
         self.evaluate(AUTO_SCRIPT)
         return self
 
@@ -262,9 +315,26 @@ class CDPClient:
             raise RuntimeError(detail)
         return result.get("result", {}).get("value")
 
+    def wait_ready(self, timeout: float = 15.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if self.evaluate("document.readyState") in ("interactive", "complete"):
+                    return
+            except Exception:
+                pass
+            time.sleep(0.2)
+
     def navigate(self, url: str) -> None:
         self.call("Page.navigate", {"url": url})
-        time.sleep(0.3)
+        self.wait_ready()
+        # 双保险：即使浏览器版本不支持 addScriptToEvaluateOnNewDocument 也能继续
+        self.evaluate(AUTO_SCRIPT)
+
+    def reload(self) -> None:
+        self.call("Page.reload")
+        self.wait_ready()
+        self.evaluate(AUTO_SCRIPT)
 
     def set_download_behavior(self, download_dir: str | Path) -> None:
         path = str(Path(download_dir).resolve())
@@ -297,15 +367,48 @@ class CDPClient:
         if result != "ok":
             raise RuntimeError(str(result))
 
+    def select_option(self, locator: str, value: str) -> None:
+        result = self.evaluate(f"window.__autoSelect({js(locator)},{js(value)})")
+        if result != "ok":
+            raise RuntimeError(str(result))
+
+    def focus(self, locator: str) -> None:
+        if not locator:
+            return
+        result = self.evaluate(f"window.__autoFocus({js(locator)})")
+        if result != "ok":
+            raise RuntimeError(str(result))
+
+    def set_file_input_files(self, locator: str, files: list[str] | tuple[str, ...] | str) -> None:
+        if isinstance(files, str):
+            files = [files]
+        paths = [str(Path(f).resolve()) for f in files if str(f).strip()]
+        if not paths:
+            raise RuntimeError("未指定要上传的文件")
+        result = self.call("Runtime.evaluate", {
+            "expression": f"window.__autoFind({js(locator)})",
+        })
+        object_id = (result.get("result") or {}).get("objectId")
+        if not object_id:
+            raise RuntimeError("未找到上传输入框: " + locator)
+        self.call("DOM.enable")
+        self.call("DOM.setFileInputFiles", {"files": paths, "objectId": object_id})
+
     def scroll(self, locator: str) -> None:
         result = self.evaluate(f"window.__autoScroll({js(locator)})")
         if result != "ok":
             raise RuntimeError(str(result))
 
-    def press_key(self, key: str) -> None:
+    def press_key(self, key: str, locator: str = "") -> None:
+        if locator:
+            self.focus(locator)
         codes = {"Enter": 13, "Tab": 9, "Escape": 27, "Backspace": 8}
         vk = codes.get(key, 13)
-        base = {"key": key, "code": key, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+        text = "\r" if key == "Enter" else ("\t" if key == "Tab" else key)
+        base = {
+            "key": key, "code": key, "text": text,
+            "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
+        }
         self.call("Input.dispatchKeyEvent", dict(base, type="keyDown"))
         self.call("Input.dispatchKeyEvent", dict(base, type="keyUp"))
 

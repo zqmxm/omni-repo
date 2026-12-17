@@ -108,16 +108,24 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("录制时先打开的网址，可留空")
-        self.btn_open_browser = QPushButton("打开录制浏览器")
+        self.url_edit.setPlaceholderText("先填要教的网址，例如 https://example.com")
+        self.btn_teach = QPushButton("① 一键开始教它")
+        self.btn_open_browser = QPushButton("只打开浏览器")
         self.btn_record = QPushButton("开始录制")
-        self.btn_stop_record = QPushButton("结束并导入")
+        self.btn_stop_record = QPushButton("③ 学会了，生成流程")
         top.addWidget(QLabel("网址"))
         top.addWidget(self.url_edit, 1)
+        top.addWidget(self.btn_teach)
         top.addWidget(self.btn_open_browser)
         top.addWidget(self.btn_record)
         top.addWidget(self.btn_stop_record)
         root.addLayout(top)
+        hint = QLabel(
+            "教学：填网址 → 点「① 一键开始教它」→ 在浏览器里正常点击/输入/上传/下载 → "
+            "点「③ 学会了，生成流程」→ 设置循环次数后运行。动作列可选择“上传/下载/等待下载”。"
+        )
+        hint.setWordWrap(True)
+        root.addWidget(hint)
 
         mid = QHBoxLayout()
         self.table = QTableWidget(0, 8)
@@ -129,6 +137,7 @@ class MainWindow(QMainWindow):
         for text, fn in (
             ("新增步骤", self.add_step), ("删除步骤", self.remove_step),
             ("上移", self.move_up), ("下移", self.move_down),
+            ("为上传选文件", self.choose_upload_file),
             ("新建流程", self.new_flow), ("保存流程", self.save_flow),
             ("加载流程", self.load_flow),
         ):
@@ -140,6 +149,8 @@ class MainWindow(QMainWindow):
         root.addLayout(mid, 1)
 
         loop = QHBoxLayout()
+        self.btn_stop_run = QPushButton("停止运行")
+        self.btn_stop_run.clicked.connect(self.stop_run)
         self.loop_count = QSpinBox()
         self.loop_count.setRange(1, 10000)
         self.loop_start = QSpinBox()
@@ -150,11 +161,13 @@ class MainWindow(QMainWindow):
         loop.addWidget(self.loop_count)
         loop.addWidget(QLabel("循环起点序号"))
         loop.addWidget(self.loop_start)
+        loop.addWidget(self.btn_stop_run)
         loop.addWidget(self.btn_run)
         loop.addWidget(self.btn_run_all)
         loop.addStretch(1)
         root.addLayout(loop)
 
+        self.btn_teach.clicked.connect(self.teach_once)
         self.btn_open_browser.clicked.connect(self.open_browser)
         self.btn_record.clicked.connect(self.start_record)
         self.btn_stop_record.clicked.connect(self.stop_record)
@@ -273,14 +286,27 @@ class MainWindow(QMainWindow):
                 item = self.table.item(row, col)
                 return item.text().strip() if item else ""
 
+            def number(col: int, default: int = 0) -> int:
+                try:
+                    return int(float(cell(col) or default))
+                except ValueError:
+                    return default
+
+            widget = self.table.cellWidget(row, 1)
+            action = widget.currentText() if isinstance(widget, QComboBox) else (cell(1) or "click")
+            timeout = (self.flow.steps[row].timeout_ms
+                       if row < len(self.flow.steps) else 10000)
+            if action in ("download_click", "wait_download"):
+                timeout = max(60000, timeout)
             locators = [x.strip() for x in cell(3).split("|") if x.strip()]
             steps.append(Step(
-                action=cell(1) or "click",
+                action=action,
                 name=cell(2),
                 locators=locators,
                 value=cell(4),
-                delay_ms=int(cell(5) or 0),
-                retries=int(cell(6) or 0),
+                delay_ms=number(5),
+                retries=number(6),
+                timeout_ms=timeout,
                 enabled=cell(7) != "否",
             ))
         self.flow.steps = steps
@@ -296,8 +322,15 @@ class MainWindow(QMainWindow):
                 "是" if step.enabled else "否",
             ]
             for col, value in enumerate(values):
-                self.table.setItem(row, col, QTableWidgetItem(value))
-            self.table.item(row, 1).setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
+                if col == 1:
+                    combo = QComboBox()
+                    combo.addItems(ACTIONS)
+                    index = combo.findText(step.action)
+                    if index >= 0:
+                        combo.setCurrentIndex(index)
+                    self.table.setCellWidget(row, col, combo)
+                else:
+                    self.table.setItem(row, col, QTableWidgetItem(value))
 
     def add_step(self) -> None:
         flow = self.table_to_flow()
@@ -324,6 +357,21 @@ class MainWindow(QMainWindow):
         if 0 <= row < len(flow.steps) and 0 <= target < len(flow.steps):
             flow.steps[row], flow.steps[target] = flow.steps[target], flow.steps[row]
         self.flow_to_table(flow)
+
+    def choose_upload_file(self) -> None:
+        flow = self.table_to_flow()
+        row = self.table.currentRow()
+        if row < 0 or row >= len(flow.steps):
+            QMessageBox.information(self, "提示", "请先选中一个上传步骤。")
+            return
+        step = flow.steps[row]
+        if step.action != "upload":
+            QMessageBox.information(self, "提示", "请先把选中步骤的动作改成“上传”。")
+            return
+        target, _ = QFileDialog.getOpenFileName(self, "选择要上传的文件")
+        if target:
+            step.value = target
+            self.flow_to_table(flow)
 
     def new_flow(self) -> None:
         self.flow_to_table(Flow(name="未命名流程"))
@@ -370,13 +418,42 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "失败", str(exc))
 
+    def teach_once(self) -> None:
+        """一键教学：必要时打开浏览器并立刻开始录制。"""
+        try:
+            if self.cdp is None:
+                self.open_browser()
+            self.start_record()
+        except Exception as exc:
+            QMessageBox.critical(self, "失败", str(exc))
+
     def stop_record(self) -> None:
         try:
             events = self._ensure_cdp().stop_recording()
             flow = self.table_to_flow()
-            flow.steps.extend(events_to_steps(events))
+            new_steps = events_to_steps(events)
+
+            for step in new_steps:
+                if step.action == "upload" and not Path(step.value).is_file():
+                    target, _ = QFileDialog.getOpenFileName(self, f"为“{step.name}”选择要上传的文件")
+                    if target:
+                        step.value = target
+
+            url = self.url_edit.text().strip()
+            if url and not any(s.action == "navigate" and (s.value or s.primary) == url
+                               for s in flow.steps + new_steps):
+                new_steps.insert(0, Step(
+                    action="navigate", name="打开教学网址", locators=[url],
+                    value=url, delay_ms=800, retries=1,
+                ))
+
+            flow.steps.extend(new_steps)
             self.flow_to_table(flow)
-            self.statusBar().showMessage(f"已导入 {len(events)} 个录制事件。")
+            target = flows_dir() / "最近教学.json"
+            flow.save(target)
+            self.statusBar().showMessage(
+                f"已学会 {len(new_steps)} 步，自动生成流程并保存到 {target}。"
+            )
         except Exception as exc:
             QMessageBox.critical(self, "失败", str(exc))
 
@@ -392,7 +469,9 @@ class MainWindow(QMainWindow):
         try:
             cdp = self._ensure_cdp()
             rules = load_rules(rules_path())
-            healing = HealingEngine(rules, self.logger, bool(self.config.get("unattended", True)))
+            healing = None
+            if self.config.get("auto_heal", True):
+                healing = HealingEngine(rules, self.logger, bool(self.config.get("unattended", True)))
             self.worker = RunWorker(cdp, flow, self.logger, healing, self.config, self)
             self.worker.progress.connect(self.on_progress)
             self.worker.message.connect(self.append_run_log)
@@ -464,5 +543,10 @@ class MainWindow(QMainWindow):
             self.worker.wait(3000)
         if self.cdp:
             self.cdp.close()
+        if self.browser_proc and self.browser_proc.poll() is None:
+            try:
+                self.browser_proc.terminate()
+            except Exception:
+                pass
         self.logger.flush()
         event.accept()

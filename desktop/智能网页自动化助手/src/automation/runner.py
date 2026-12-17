@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from .steps import Flow, Step
+
+_TEMP_SUFFIX = (".crdownload", ".download", ".tmp", ".part")
 
 
 class FlowRunner:
@@ -11,6 +14,7 @@ class FlowRunner:
         self.logger = logger
         self.healing = healing
         self.download_dir = download_dir
+        self.last_download = ""
         self._download_ready = False
 
     def run(self, flow: Flow, loop_count: int = 1, loop_start: int = 0,
@@ -76,26 +80,76 @@ class FlowRunner:
             self.cdp.click(step.primary)
         elif action == "input":
             self.cdp.input_text(step.primary, step.value)
+        elif action == "select":
+            self.cdp.select_option(step.primary, step.value)
+        elif action == "upload":
+            self.cdp.set_file_input_files(step.primary, step.value)
+            self._log("INFO", "file_uploaded", step=step.name, file=step.value)
         elif action == "wait":
             ms = int(step.value or step.primary or 500)
             time.sleep(min(60000, max(0, ms)) / 1000.0)
+        elif action == "wait_download":
+            self._wait_for_download(int(step.timeout_ms or 15000))
         elif action == "scroll":
             self.cdp.scroll(step.primary)
         elif action == "key":
-            self.cdp.press_key(step.value or "Enter")
+            self.cdp.press_key(step.value or "Enter", step.primary)
         elif action == "download_click":
+            before = self._snapshot_downloads()
             if not self._download_ready and self.download_dir:
                 self.cdp.set_download_behavior(self.download_dir)
                 self._download_ready = True
             self.cdp.click(step.primary)
-            time.sleep(0.8)
+            self._wait_for_download(int(step.timeout_ms or 15000), before)
         elif action == "refresh":
-            self.cdp.call("Page.reload")
-            time.sleep(0.5)
+            if hasattr(self.cdp, "reload"):
+                self.cdp.reload()
+            else:
+                self.cdp.call("Page.reload")
+                time.sleep(0.5)
         elif action == "screenshot":
             self.cdp.screenshot(step.value or step.primary)
         else:
             raise RuntimeError(f"未知动作：{action}")
+
+    def _snapshot_downloads(self) -> set[str]:
+        if not self.download_dir:
+            return set()
+        folder = Path(self.download_dir)
+        if not folder.is_dir():
+            return set()
+        return {p.name for p in folder.iterdir() if p.is_file()}
+
+    def _wait_for_download(self, timeout_ms: int = 15000, before: set[str] | None = None) -> str:
+        if not self.download_dir:
+            raise RuntimeError("未设置下载目录，无法确认下载完成")
+        folder = Path(self.download_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        if before is None:
+            before = self._snapshot_downloads()
+        deadline = time.time() + max(500, int(timeout_ms)) / 1000.0
+        last_sizes: dict[str, int] = {}
+        while time.time() < deadline:
+            candidates: list[tuple[Path, int]] = []
+            for path in folder.iterdir():
+                if not path.is_file() or path.name in before:
+                    continue
+                if path.name.lower().endswith(_TEMP_SUFFIX):
+                    continue
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    continue
+                if size > 0:
+                    candidates.append((path, size))
+            for path, size in candidates:
+                if last_sizes.get(path.name) == size:
+                    self.last_download = str(path)
+                    self._log("INFO", "download_complete", file=str(path), size=size)
+                    return str(path)
+            last_sizes = {path.name: size for path, size in candidates}
+            time.sleep(0.3)
+        raise RuntimeError("下载未开始或超时，请检查下载按钮与下载目录")
 
     def _log(self, level: str, event: str, **data) -> None:
         if self.logger:

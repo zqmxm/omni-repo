@@ -38,8 +38,10 @@ class HealingTests(unittest.TestCase):
         step = Step(action="click", locators=["#old", "#new"], retries=0)
         engine = HealingEngine([], unattended=False)
         result = engine.heal(step, "未找到元素", FakeCDP({"#new"}))
+        self.assertFalse(result.healed)
         self.assertEqual(step.primary, "#old")
         self.assertEqual(result.step.primary, "#old")
+        self.assertIn("未自动应用", result.message)
 
 
 if __name__ == "__main__":
