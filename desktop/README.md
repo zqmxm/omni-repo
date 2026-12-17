@@ -82,6 +82,7 @@ CI 用 `actions/setup-go@v5` + `go test` + 上面的构建命令，参考 `.gith
 | 文档批量替换工具 | `desktop/文档批量替换工具/` | 批量替换 Word / Excel 里的原文，带撤销键，单文件 exe | Releases → `文档批量替换工具-latest` |
 | 文件夹批量插字助手 | `desktop/文件夹批量插字助手/` | 批量在子文件夹名称指定位置插字 / 删字，带预览与撤销，单文件 exe | Releases → `文件夹批量插字助手-latest` |
 | 扫描全能王去水印批量工具 | `desktop/扫描全能王去水印批量工具/` | 批量把图片交给扫描全能王官方接口处理，结果收回到输出文件夹 | Releases → `扫描全能王去水印批量工具-v2.7.0-*` |
+| 夸克PDF批量助手强版 | `desktop/夸克PDF批量助手强版/` | 16 种 PDF / Office / 图片批量转换、修复与加密处理 | Releases → `夸克PDF批量助手强版-v1.0.0-*` |
 
 这些都是**已经产出成品的归档**：源码在本目录，exe 只在 Release（仓库不收二进制）。成品含内置中文 OCR 模型 / 纯本地文件操作，CI 无法重建，所以没接 `build-manifest.json` 自动构建，也没加 workflow；后续每次更新都会**新增一个独立 Release**，历史保留。
 
