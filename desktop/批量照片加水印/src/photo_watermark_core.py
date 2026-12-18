@@ -160,6 +160,12 @@ def font_path() -> Path:
     return base / "fonts" / "msyh.ttc" if getattr(sys, "_MEIPASS", None) else base / "assets" / "fonts" / "msyh.ttc"
 
 
+def badge_asset_path() -> Path:
+    """「今日水印」标识原件透明层（打包后位于 _MEIPASS 根目录）。"""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base / "badge_original.png" if getattr(sys, "_MEIPASS", None) else base / "assets" / "badge_original.png"
+
+
 def font_bold_path() -> Path:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     return base / "fonts" / "msyhbd.ttc" if getattr(sys, "_MEIPASS", None) else base / "assets" / "fonts" / "msyhbd.ttc"

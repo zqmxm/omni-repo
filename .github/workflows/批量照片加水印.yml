@@ -30,7 +30,7 @@ jobs:
         run: python src/main.py --selftest
       - name: 打包 exe
         working-directory: desktop/批量照片加水印
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name "批量照片加水印" --add-data "assets/fonts;fonts" src/main.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name "批量照片加水印" --add-data "assets/fonts;fonts" --add-data "assets/badge_original.png;." src/main.py
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:

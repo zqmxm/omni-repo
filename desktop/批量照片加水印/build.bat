@@ -6,6 +6,7 @@ python -m unittest discover -s tests -v || goto :err
 python -m PyInstaller --noconfirm --clean --onefile --windowed ^
   --name "批量照片加水印" ^
   --add-data "assets/fonts;fonts" ^
+  --add-data "assets/badge_original.png;." ^
   src/main.py || goto :err
 echo.
 echo 打包完成：dist\批量照片加水印.exe

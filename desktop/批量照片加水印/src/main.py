@@ -32,7 +32,7 @@ except ImportError:
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 
 # ---------------------------------------------------------------- 水印绘制（PIL）
@@ -65,11 +65,39 @@ def draw_watermark(pil_img, rows, scale=core.SCALE_DEFAULT, alpha=core.ALPHA_DEF
     for line in lines:
         d.text((x + pad, cy), line, font=f, fill=(255, 255, 255, 245))
         cy += int(fs * 1.5)
-    # 角标是整图右下角的独立小标识，不随水印块的锚点/拖动跑（对齐原版今日水印相机）
+    # 「今日水印」标识原件：勾选才叠加整张透明层（右上 logo / 左下橙条字段 / 右下角标），
+    # 不勾选则完全不加任何标识；它固定在整图四角，不随水印块的锚点/拖动跑。
     if badge:
-        _draw_badge(d, img.width, img.height)
+        layer = _badge_layer(img.width, img.height)
+        if layer is not None:
+            # 原件层放在最上层，保证右下角标不被水印内容块盖住
+            overlay = Image.alpha_composite(overlay, layer)
+        else:
+            _draw_badge(d, img.width, img.height)   # 素材缺失时退回文字角标
     out = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
     return out, (x, y, bw, bh)
+
+
+_BADGE_CACHE = {}
+
+
+def _badge_layer(w, h):
+    """加载标识原件透明层并按目标图片尺寸缩放；按 (w,h) 缓存避免每张重读。"""
+    p = core.badge_asset_path()
+    if not p.exists():
+        return None
+    key = (w, h)
+    if key in _BADGE_CACHE:
+        return _BADGE_CACHE[key]
+    try:
+        with Image.open(p) as src:
+            layer = src.convert("RGBA").resize((max(1, w), max(1, h)), Image.LANCZOS)
+        if len(_BADGE_CACHE) > 8:
+            _BADGE_CACHE.clear()
+        _BADGE_CACHE[key] = layer
+        return layer
+    except Exception:
+        return None
 
 
 def _draw_badge(d, w, h):
@@ -445,8 +473,8 @@ class MainWindow(QMainWindow):
         for label, key in core.POSITIONS: self.cmb_pos.addItem(label, key)
         self.cmb_pos.setCurrentIndex(3)
         sv.addWidget(self.cmb_pos)
-        self.chk_badge = QCheckBox("显示右下角「今日水印 · 相机真实可验」角标")
-        self.chk_badge.setToolTip("原版风格小角标，固定在整图右下角，不随水印块位置移动")
+        self.chk_badge = QCheckBox("显示「今日水印」标识原件")
+        self.chk_badge.setToolTip("勾选＝叠加标识原件（右上 logo / 左下橙色竖条与字段 / 右下「今日水印 · 相机真实可验」角标）；不勾选＝完全不加任何标识")
         self.chk_badge.setChecked(True)
         sv.addWidget(self.chk_badge)
         self.sld_scale.valueChanged.connect(self._style_changed)
@@ -642,7 +670,11 @@ def selftest() -> bool:
     ok_font = core.font_exists()
     lines.append(f"font_path={core.font_path()}")
     lines.append(f"font_exists={ok_font}")
-    ok_cn = ok_out = False
+    badge_p = core.badge_asset_path()
+    ok_badge_asset = badge_p.exists()
+    lines.append(f"badge_asset={badge_p}")
+    lines.append(f"badge_asset_exists={ok_badge_asset}")
+    ok_cn = ok_out = ok_badge = False
     try:
         f = _font(28)
         img = Image.new("RGB", (640, 200), (245, 246, 248))
@@ -653,13 +685,21 @@ def selftest() -> bool:
     except Exception as ex:
         lines.append(f"中文渲染异常：{ex}")
     try:
-        out, _ = draw_watermark(Image.new("RGB", (640, 360), (200, 210, 220)),
-                                core.normalize_rows(core.DEFAULT_ROWS))
+        base = Image.new("RGB", (640, 360), (200, 210, 220))
+        rows = core.normalize_rows(core.DEFAULT_ROWS)
+        out, _ = draw_watermark(base, rows, badge=True)
         out.save("wm_selftest_out.jpg", "JPEG", quality=core.QUALITY_DEFAULT)
         ok_out = Path("wm_selftest_out.jpg").exists()
+        no_badge, _ = draw_watermark(base, rows, badge=False)
+        # 勾选与不勾选必须在右上角/右下角产生差异，其余（水印内容块）保持一致
+        a, b = out.convert("RGB"), no_badge.convert("RGB")
+        diff = sum(1 for y in range(0, 360, 3) for x in range(0, 640, 3)
+                   if a.getpixel((x, y)) != b.getpixel((x, y)))
+        ok_badge = diff > 20
+        lines.append(f"badge_on_off_diff_pixels={diff}")
     except Exception as ex:
         lines.append(f"批量输出异常：{ex}")
-    passed = ok_font and ok_cn and ok_out
+    passed = ok_font and ok_cn and ok_out and ok_badge_asset and ok_badge
     lines.append("SELFTEST_PASS" if passed else "SELFTEST_FAIL")
     txt = "\n".join(lines) + "\n"
     core.selftest_log_path().write_text(txt, encoding="utf-8")

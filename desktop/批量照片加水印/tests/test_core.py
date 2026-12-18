@@ -177,5 +177,23 @@ class Assets(unittest.TestCase):
         self.assertNotIn("(255, 199, 51, 245)", src)
 
 
+    def test_27_badge_original_asset(self):
+        """标识原件是透明 RGBA 叠加层，且资源路径同时覆盖源码与打包形态。"""
+        p = core.badge_asset_path()
+        self.assertTrue(p.exists(), f"缺标识原件：{p}")
+        from PIL import Image
+        with Image.open(p) as im:
+            self.assertEqual(im.mode, "RGBA")
+            self.assertGreaterEqual(im.width, 1000)
+        src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("_badge_layer", src)
+        self.assertIn("Image.alpha_composite(overlay, layer)", src)
+        self.assertIn("if badge:", src)
+        self.assertIn("badge_on_off_diff_pixels", src)
+        # 勾选与不勾选必须真正做到「加/不加」
+        seg = src[src.index("def draw_watermark"):src.index("def _badge_layer")]
+        self.assertIn("out = Image.alpha_composite(img.convert(\"RGBA\"), overlay)", seg)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
