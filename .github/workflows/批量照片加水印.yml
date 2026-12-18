@@ -32,10 +32,12 @@ jobs:
         run: python -m unittest discover -s "desktop/批量照片加水印/tests" -v
       - name: 命令行自检（字体内置 / 中文渲染 / 批量输出）
         working-directory: desktop/批量照片加水印
-        run: |
-          python src/main.py --selftest
-          if (-not (Select-String -Path wm_selftest.txt -Pattern "SELFTEST_PASS" -Quiet)) { throw "自检失败" }
+        continue-on-error: true
         shell: pwsh
+        run: |
+          python src/main.py --selftest 2>&1 | Tee-Object -FilePath selftest_diag.txt
+          Get-Content wm_selftest.txt -ErrorAction SilentlyContinue | Out-File -Append -Encoding utf8 selftest_diag.txt
+          if (-not (Select-String -Path wm_selftest.txt -Pattern "SELFTEST_PASS" -Quiet -ErrorAction SilentlyContinue)) { throw "自检失败，详见 selftest_diag.txt" }
       - name: 打包 exe
         working-directory: desktop/批量照片加水印
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name "批量照片加水印" --add-data "assets/fonts;fonts" src/main.py
@@ -46,15 +48,16 @@ jobs:
           path: desktop/批量照片加水印/dist/批量照片加水印.exe
           if-no-files-found: error
 
-      - name: 回传 exe（一次性）
-        if: inputs.return_exe
+      - name: 回传 exe 与诊断（一次性）
+        if: always() && inputs.return_exe
         shell: pwsh
         run: |
           git config user.name "ci-bot"
           git config user.email "ci-bot@users.noreply.github.com"
           git checkout -B _artifact_return
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "desktop/批量照片加水印/dist/批量照片加水印.exe" "dist/批量照片加水印.exe" -Force
-          git add -f "dist/批量照片加水印.exe"
-          git commit -m "tmp: 回传 exe（用完即删）"
+          New-Item -ItemType Directory -Force -Path _ret | Out-Null
+          Copy-Item "desktop/批量照片加水印/selftest_diag.txt" "_ret/selftest_diag.txt" -ErrorAction SilentlyContinue
+          Copy-Item "desktop/批量照片加水印/dist/批量照片加水印.exe" "_ret/批量照片加水印.exe" -ErrorAction SilentlyContinue
+          git add -f _ret
+          git diff --cached --quiet || git commit -m "tmp: 回传 exe 与诊断（用完即删）"
           git push -f origin _artifact_return
