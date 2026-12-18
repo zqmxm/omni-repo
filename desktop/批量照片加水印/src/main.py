@@ -23,7 +23,7 @@ try:
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
         QListWidget, QListWidgetItem, QSlider, QSpinBox, QCheckBox, QComboBox,
         QProgressBar, QVBoxLayout, QHBoxLayout, QFrame, QMessageBox, QGroupBox,
-        QToolButton, QLineEdit, QTextEdit,
+        QToolButton, QLineEdit, QTextEdit, QSplitter, QScrollArea, QSizePolicy,
     )
     from PyQt5.QtCore import QUrl
 except ImportError:
@@ -32,7 +32,7 @@ except ImportError:
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 
 # ---------------------------------------------------------------- 水印绘制（PIL）
@@ -119,6 +119,9 @@ def make_qss(fs: int) -> str:
     QSlider::groove:horizontal {{ height:{groove}px; background:#e2e5ea; border-radius:3px; }}
     QSlider::handle:horizontal {{ width:{handle}px; height:{handle}px; margin:-{int(handle*0.35)}px 0;
                     border-radius:{int(handle/2)}px; background:#2563eb; }}
+    QScrollArea {{ background:transparent; border:none; }}
+    QScrollBar:vertical {{ width:{max(8,int(fs*0.6))}px; background:#f5f6f8; }}
+    QScrollBar::handle:vertical {{ background:#c9cfd9; border-radius:4px; }}
     QCheckBox {{ font-size:{fs}px; spacing:{int(fs*0.4)}px; }}
     QCheckBox::indicator {{ width:{int(fs*0.95)}px; height:{int(fs*0.95)}px; }}
     """
@@ -255,7 +258,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{core.TITLE}  v{VERSION}")
-        self.resize(1520, 980)
+        self._init_geometry()
         self.rows = core.normalize_rows(core.DEFAULT_ROWS)
         self.files: list[str] = []
         self.drag = None
@@ -282,16 +285,66 @@ class MainWindow(QMainWindow):
         self.btn_font_up.clicked.connect(lambda: self._change_font(2))
         head.addWidget(QLabel("界面字体")); head.addWidget(self.btn_font_dn)
         head.addWidget(self.lbl_font); head.addWidget(self.btn_font_up)
+        self.btn_fit = QPushButton("⛶ 适应屏幕"); self.btn_fit.setObjectName("mini")
+        self.btn_fit.setToolTip("按屏幕比例还原窗口（F11 全屏 / 退出全屏）")
+        self.btn_fit.clicked.connect(self._fit_screen)
+        head.addWidget(self.btn_fit)
         root.addLayout(head)
 
-        body = QHBoxLayout()
-        body.addWidget(self._left_panel(), 2)
-        body.addWidget(self._center_panel(), 5)
-        body.addWidget(self._right_panel(), 4)
-        root.addLayout(body, 1)
+        # 三栏 QSplitter：窗口放大/缩小时按 2:5:4 等比分配，不再被压成竖长方形
+        sp = QSplitter(Qt.Horizontal)
+        sp.setChildrenCollapsible(False)
+        left = self._left_panel(); left.setMinimumWidth(220)
+        center = self._center_panel(); center.setMinimumWidth(380)
+        right = QScrollArea(); right.setWidgetResizable(True)
+        right.setFrameShape(QFrame.NoFrame)
+        right.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        right.setWidget(self._right_panel())
+        right.setMinimumWidth(470)
+        sp.addWidget(left); sp.addWidget(center); sp.addWidget(right)
+        sp.setStretchFactor(0, 2); sp.setStretchFactor(1, 5); sp.setStretchFactor(2, 4)
+        self.splitter = sp
+        root.addWidget(sp, 1)
 
         self.status = QLabel("就绪"); self.status.setObjectName("hint")
         root.addWidget(self.status)
+
+    def _init_geometry(self):
+        """初始窗口按屏幕可用区等比取 88%，并限制极端长宽比。"""
+        geo = QApplication.primaryScreen().availableGeometry()
+        w, h = int(geo.width() * 0.88), int(geo.height() * 0.88)
+        if w / max(1, h) > 1.75: w = int(h * 1.75)
+        if h / max(1, w) > 1.15: h = int(w / 1.15)
+        self.setMinimumSize(1080, 720)
+        self.resize(w, h)
+
+    def _fit_screen(self):
+        """适应屏幕：退出全屏则按屏幕比例还原；全屏则铺满。F11 同效。"""
+        if self.isFullScreen():
+            self.showNormal(); self._init_geometry()
+            self._apply_splitter_ratio()
+        else:
+            self.showMaximized()
+            self._apply_splitter_ratio()
+
+    def _apply_splitter_ratio(self):
+        """最大化/还原后按 2:5:4 重新分配，保持三栏等比。"""
+        total = max(1, self.splitter.width())
+        self.splitter.setSizes([int(total * 2 / 11), int(total * 5 / 11), int(total * 4 / 11)])
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_F11:
+            if self.isFullScreen():
+                self.showNormal(); self._init_geometry(); self._apply_splitter_ratio()
+            else:
+                self.showFullScreen(); self._apply_splitter_ratio()
+        else:
+            super().keyPressEvent(e)
+
+    def resizeEvent(self, e):
+        # QSplitter 的 setStretchFactor 已保证窗口缩放时 2:5:4 等比分配；
+        # 这里不强制 setSizes，避免覆盖用户手动拖拽的分栏宽度。
+        super().resizeEvent(e)
 
     def _change_font(self, d):
         self.ui_fs = core.write_ui_font_size(self.ui_fs + d)
@@ -331,7 +384,10 @@ class MainWindow(QMainWindow):
     def _right_panel(self):
         w = QWidget(); v = QVBoxLayout(w)
         self.g_rows = QGroupBox("水印内容（可增删行，字段名 / 冒号 / 内容都可改）")
+        self.g_rows.setMinimumWidth(430)
+        self.g_rows.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.row_layout = QVBoxLayout(self.g_rows)
+        self.row_layout.setSpacing(8)
         self.btn_add_row = QPushButton("添加一行"); self.btn_add_row.setObjectName("mini")
         self.btn_add_row.setToolTip("在末尾追加一行水印")
         self.btn_add_row.clicked.connect(self._add_row)
@@ -396,19 +452,34 @@ class MainWindow(QMainWindow):
             it = self.row_layout.takeAt(0)
             if it.widget(): it.widget().deleteLater()
         self.row_edits = []
+        gap = max(4, int(self.ui_fs * 0.45))
         for i, (label, sep, value) in enumerate(self.rows):
             h = QHBoxLayout()
+            h.setSpacing(gap); h.setContentsMargins(0, 0, 0, 0)
             e1 = QLineEdit(label); e1.setToolTip("字段名可修改")
+            e1.setMinimumWidth(int(self.ui_fs * 3.6))
             e2 = QLineEdit(sep); e2.setMaximumWidth(max(46, int(self.ui_fs * 2.6)))
+            e2.setMinimumWidth(int(self.ui_fs * 1.8))
             e2.setToolTip("分隔符可修改，例如：")
-            e3 = QTextEdit(value); e3.setFixedHeight(max(46, int(self.ui_fs * 3.0)))
+            e3 = QTextEdit(value)
+            e3.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            e3.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            self._auto_height(e3)
             d = QPushButton("×"); d.setObjectName("mini"); d.setToolTip("删除这一行")
             for e in (e1, e2): e.textChanged.connect(self._rows_changed)
             e3.textChanged.connect(self._rows_changed)
+            e3.textChanged.connect(lambda _=None, w=e3: self._auto_height(w))
             d.clicked.connect(lambda _c, idx=i: self._del_row(idx))
-            h.addWidget(e1, 2); h.addWidget(e2, 1); h.addWidget(e3, 5); h.addWidget(d)
+            h.addWidget(e1, 2); h.addWidget(e2, 1); h.addWidget(e3, 6); h.addWidget(d)
             self.row_layout.insertLayout(self.row_layout.count() - 1, h)
             self.row_edits.append((e1, e2, e3))
+
+    def _auto_height(self, te):
+        """按内容行数给输入框高度，避免固定高度把第二行文字裁掉。"""
+        n = te.toPlainText().count("\n") + 1
+        h = int(self.ui_fs * 1.9) * n + int(self.ui_fs * 1.2)
+        te.setMinimumHeight(min(int(self.ui_fs * 9), max(int(self.ui_fs * 3.0), h)))
+        te.setMaximumHeight(int(self.ui_fs * 9))
 
     def _collect_rows(self):
         return [(a.text(), b.text(), c.toPlainText()) for a, b, c in self.row_edits]

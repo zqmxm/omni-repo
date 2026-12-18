@@ -157,5 +157,15 @@ class Assets(unittest.TestCase):
         self.assertGreaterEqual(core.UI_FS_MAX, 32)
 
 
+    def test_26_adaptive_layout(self):
+        """三栏可等比缩放、右侧可滚动、行编辑框高度随内容自适应。"""
+        src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
+        for w in ("QSplitter(Qt.Horizontal)", "setStretchFactor(0, 2)", "setWidgetResizable(True)",
+                  "_init_geometry", "_fit_screen", "Key_F11", "_auto_height",
+                  "setVerticalScrollBarPolicy", "QScrollArea"):
+            self.assertIn(w, src, f"缺布局能力：{w}")
+        self.assertNotIn("setFixedHeight(max(46, int(self.ui_fs * 3.0)))", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
