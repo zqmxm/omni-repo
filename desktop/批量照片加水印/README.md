@@ -1,84 +1,51 @@
-# 批量照片加水印
+# 批量照片加水印（PyQt5 版 v1.2.0）
 
-> 成品窗口标题是「批量照片水印」，副标题「打卡相机风格 · 时间地点经纬度备注可改 · 批量自动处理」，
-> Release 资产名 `批量照片加水印-v1.0.0-…`（80,729,505 B，旧版 `tool-20` 迁移）。
->
-> 本目录源码**依据成品界面截图逐项校正**：上一轮按软件名猜的「加日期文字水印」实现
-> 与真实成品不符，已重写为打卡相机风格。仍是重建的等价实现，**不是从 exe 反编译的原厂代码**。
->
-> v1.0.2：把**软件界面上的字**从 Tk 默认约 10pt 调到 12pt，并加了 A-/A+ 调节与记忆。
+按原版 v1.0.0 成品对齐重写：PyQt5 + Python 3.13 + 内置微软雅黑 + Pillow，
+打卡相机风格多行水印，图形界面与命令行自检。
 
-## 这个软件是干什么的
+## 功能对照（与原版主脚本字节码常量逐项核对）
 
-给整批照片盖一块「打卡相机 / 今日水印」风格的深色半透明水印块，块里是若干行
-「字段名：内容」，字段名、冒号、内容都能改，可增删行；字号、底色深浅、位置可调，
-支持在预览里直接拖动水印块；批量输出保留原文件名，已存在自动跳过。
-
-## 界面逐项对照
-
-| 界面区域 | 对应实现 |
+| 界面区域 / 行为 | 实现 |
 | --- | --- |
-| 添加图片 / 添加文件夹 / 移除选中 / 共 N 张 | `App.add_images` `add_folder` `remove_selected` `_add` |
-| 导入图片后显示预览（深色底、实时更新、可拖动水印块） | `App.refresh_preview` `on_drag_move`、`core.from_drag_px` |
-| 水印内容「可增删行，字段名/冒号/内容都可改」 | `core.Row` `default_rows` `add_row` `remove_row` `edit_row` |
-| 默认五行：时间 / 地点 / 经纬度 / 备注 / 站址 | `core.default_rows` |
-| 「+ 添加一行」与每行 × | `add_row`（上限 12 行）/ `remove_row` |
-| 字号（越大越醒目）1.0x | `Style.scale` `font_size` |
-| 水印底色（越深越遮光）60% | `Style.shade` `bg_alpha` |
-| 水印位置下拉（九宫格）+ 预览拖动 | `Style.position` / `Style.drag` + `anchor` |
-| 显示右下角「今日水印」标识 | `Style.badge` `badge_text` |
-| 输出目录（保留原文件名，已存在自动跳过） | `output_path` `plan` |
-| 格式 JPG / 质量 95 | `FORMATS` `Style.fmt` `quality` `save_kwargs` |
-| 批量添加水印 / 停止 / 进度条 | `App.start` `stop` `run`、`core.progress` |
+| 水印内容（可增删行，字段名 / 冒号 / 内容都可改） | 行编辑区：字段名、分隔符、内容三个输入框 + 删除，最多 12 行；「添加一行」 |
+| 默认 5 行 | 时 间 / 地 点 / 经纬度 / 备 注 / 站 址，内容按原版默认值 |
+| 字号（越大越醒目） | 0.5x~3.0x，默认 1.0x |
+| 水印底色（越深越遮光） | 0~90%，默认 60% |
+| 水印位置 | 左上 / 右上 / 左下 / 右下 4 角，默认右下角 |
+| 预览里直接拖动 | 自绘预览画布，鼠标拖动水印块改归一化位置 |
+| 显示右下角「今日水印」标识 | 复选框，默认开 |
+| 图片列表 | 添加图片 / 添加文件夹（递归）/ 移除选中 / 拖拽导入，共 N 张 |
+| 批量与输出 | 输出目录、保留原文件名、已存在自动跳过、JPG/PNG、质量、批量添加水印、停止、进度条 |
+| 支持格式 | png / jpg / jpeg / bmp / webp / tif / tiff |
+| 内置字体 | `assets/fonts/msyh.ttc`、`msyhbd.ttc`（与原版归档内逐字节一致，QFontDatabase 加载 + PIL 绘字） |
+| EXIF 方向 | `ImageOps.exif_transpose` 自动修正 |
+| 命令行自检 | `--selftest` 验字体内置、中文渲染、批量输出，写 `wm_selftest.txt`，打印 SELFTEST_PASS/FAIL |
+| 界面字体 | 原版 QSS 12px 偏小，默认 **20px**，QSS 联动放大按钮/输入框/列表行高/滑块/复选框；右上角 A- / A+（12~36px，每点 ±2px），记忆到 `~/.批量照片水印/settings.json` |
 
-## 每个文件是什么
+## 文件
 
-| 文件 | 干什么 |
-| --- | --- |
-| `src/photo_watermark_core.py` | 行编辑、样式参数、水印块尺寸与锚点、批量计划、存盘参数；纯标准库 |
-| `src/main.py` | Tkinter 界面（三栏布局、实时预览、拖动、批量线程、界面字体 A-/A+）+ 用 Pillow 画字存盘 |
-| `tests/test_core.py` | 19 条自检，逐项覆盖上表 |
-| `requirements.txt` | 图片编解码依赖 Pillow |
-| `build.bat` | Windows 一键打包成 `批量照片加水印.exe`（PyInstaller） |
-| `VERSION` | 版本号 |
+```
+src/main.py                  PyQt5 主程序（QSS / 预览 / 拖动 / 批量线程 / 自检）
+src/photo_watermark_core.py  纯标准库核心算法
+tests/test_core.py           23 条自检
+assets/fonts/msyh.ttc        内置微软雅黑（19.7 MB）
+assets/fonts/msyhbd.ttc      内置微软雅黑粗体（16.9 MB）
+requirements.txt / build.bat / VERSION
+```
 
-## 界面字体（v1.0.2）
-
-界面右上角有 **「界面字体  A- / 12pt / A+」**：
-
-- 调的是**软件窗口里所有控件文字**（标签、按钮、输入框、列表、状态），
-  **不是**水印块里的字 —— 水印字号仍由「样式 → 字号（越大越醒目）」滑杆管。
-- 默认 **12pt**（旧版直接用 Tk 默认约 10pt，在显示屏上偏小）；范围 9~20pt。
-- 点一下即时生效，并把大小记到 `~/.批量照片水印/settings.json`，
-  下次打开不会「不知道怎么又变小了」；文件坏了或值越界会自动回退 12pt。
-- 也可把该 json 删掉恢复默认。
-
-## 怎么运行
+## 运行与打包
 
 ```bat
 pip install -r requirements.txt
 python src/main.py
+build.bat
 ```
 
-只跑核心逻辑自检（不装 Pillow、不需要 Windows 也能跑）：
+打包后 exe 约 80 MB（与原版同量级，主要是内置字体）。CI 由
+`.github/workflows/批量照片加水印.yml` 在 windows-latest + Python 3.13 上自检并出包。
 
-```bat
-python -m unittest discover -s tests -v
-```
+## 与原版的关系
 
-## 怎么出包
-
-双击 `build.bat`，产物 `dist/批量照片加水印.exe`。按仓库规矩 exe 不入库，
-成品只挂 Release：https://github.com/zqmxm/omni-repo/releases
-
-## 依赖
-
-- Pillow>=10（画字与读图）；PyInstaller 出包另需 `pyinstaller>=6,<7`
-- 中文字体优先用 Windows `msyh.ttc` / `simhei.ttf`，Linux 用 `WenQuanYi Micro Hei`
-
-## 边界（如实说明）
-
-- 源码按界面截图对齐功能口径，已用 unittest + Pillow 真实绘制验证；历史成品 exe 与本次源码**不是同一次编译产物**。
-- 截图里「支持拖拽导入图片」需要 `tkinterdnd2`，未安装时仍可用「添加图片/添加文件夹」按钮，不假装支持。
-- 时间行默认填 EXIF/文件修改时间，内容本来就可手改；地点、经纬度、备注、站址由用户填，不联网查定位。
-- 所有处理在本机完成，不联网、不上传照片。
+技术栈、字体、EXIF 修正、自检、界面文案按原版对齐；**不是从原 exe 反编译的源码**，
+是按归档常量与界面截图重写的等价实现。原版成品仍在历史 Release
+`批量照片加水印-v1.0.0-20261214-160812-820522284`。
