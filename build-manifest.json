@@ -294,6 +294,17 @@
       "build_hint": "由旧版 tool-19 迁移；PyInstaller 出包见目录内 build.bat，成品已在历史 Release"
     },
     {
+      "name": "批量照片加水印",
+      "dir": "desktop/批量照片加水印",
+      "kind": "python-exe",
+      "artifact": "批量照片加水印-替换标识版.exe",
+      "runner": "windows-latest",
+      "ascii_name": "photo_watermark",
+      "auto_build": false,
+      "release_mode": "v2-唯一tag",
+      "build_hint": "v1.6.0 PyQt5 替换标识版：8款水印字体+左右下透明角标独立缩放+默认4行/左下角+水平拖动修复；PyInstaller 出包见目录内 spec/build.bat，成品挂独立 Release"
+    },
+    {
       "name": "文件复制到平级文件夹",
       "dir": "desktop/文件复制到平级文件夹",
       "kind": "python-exe",
