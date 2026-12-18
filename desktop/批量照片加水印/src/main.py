@@ -32,7 +32,7 @@ except ImportError:
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 # ---------------------------------------------------------------- 水印绘制（PIL）
@@ -65,12 +65,44 @@ def draw_watermark(pil_img, rows, scale=core.SCALE_DEFAULT, alpha=core.ALPHA_DEF
     for line in lines:
         d.text((x + pad, cy), line, font=f, fill=(255, 255, 255, 245))
         cy += int(fs * 1.5)
+    # 角标是整图右下角的独立小标识，不随水印块的锚点/拖动跑（对齐原版今日水印相机）
     if badge:
-        bf = _font(max(10, int(fs * 0.8)), bold=True)
-        d.text((x + bw - pad - int(fs * 3.6), y + pad), "今日水印", font=bf,
-               fill=(255, 199, 51, 245))
+        _draw_badge(d, img.width, img.height)
     out = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
     return out, (x, y, bw, bh)
+
+
+def _draw_badge(d, w, h):
+    """原版右下角角标：小号淡黄「今日水印」+「相机 真实可验」深色小标签。
+    尺寸按短边取 2.4%，永远固定在整图右下角，绝不盖到画面中间。"""
+    base = max(10, min(64, int(min(w, h) * 0.024)))
+    f1 = _font(base, bold=True)
+    f2 = _font(max(9, int(base * 0.72)))
+    m = max(8, int(min(w, h) * 0.02))
+    try:
+        tw1 = d.textbbox((0, 0), "今日水印", font=f1)[2]
+        tw_cam = d.textbbox((0, 0), "相机 ", font=f2)[2]
+        tw_tag = d.textbbox((0, 0), "真实可验", font=f2)[2]
+    except Exception:
+        tw1, tw_cam, tw_tag = base * 4, base * 2, base * 3
+    tag_pad = max(3, int(base * 0.22))
+    tag_w = tw_tag + tag_pad * 2
+    total_w = max(tw1, tw_cam + tag_w)
+    line1_h = int(base * 1.35)
+    line2_h = int(base * 1.25)
+    x = w - m - total_w
+    y1 = h - m - line2_h - line1_h
+    y2 = y1 + line1_h
+    # 淡描边保证白底/暗底都能看清
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        d.text((x + dx, y1 + dy), "今日水印", font=f1, fill=(120, 110, 80, 110))
+    d.text((x, y1), "今日水印", font=f1, fill=(255, 246, 214, 235))
+    d.text((x, y2), "相机 ", font=f2, fill=(245, 240, 220, 220))
+    tx = x + tw_cam
+    d.rounded_rectangle([tx, y2 + int(base * 0.12), tx + tag_w, y2 + line2_h],
+                        radius=max(2, int(base * 0.12)), fill=(58, 62, 70, 215))
+    d.text((tx + tag_pad, y2 + int(base * 0.16)), "真实可验", font=f2,
+           fill=(255, 255, 255, 240))
 
 
 def pil_to_qimage(pil_img):
@@ -174,7 +206,7 @@ class Preview(QLabel):
             f = QFont("Microsoft YaHei", max(8, int(self.wm_rect[3] / 6)))
             p.setFont(f); p.setPen(QColor(255, 255, 255))
             p.drawText(int(self.wm_rect[0]) + 6, int(self.wm_rect[1]) + int(self.wm_rect[3] / 3),
-                       "今日水印")
+                       "拖动调整位置")
             p.end()
         self.setPixmap(pm)
 
@@ -413,7 +445,9 @@ class MainWindow(QMainWindow):
         for label, key in core.POSITIONS: self.cmb_pos.addItem(label, key)
         self.cmb_pos.setCurrentIndex(3)
         sv.addWidget(self.cmb_pos)
-        self.chk_badge = QCheckBox("显示右下角「今日水印」标识"); self.chk_badge.setChecked(True)
+        self.chk_badge = QCheckBox("显示右下角「今日水印 · 相机真实可验」角标")
+        self.chk_badge.setToolTip("原版风格小角标，固定在整图右下角，不随水印块位置移动")
+        self.chk_badge.setChecked(True)
         sv.addWidget(self.chk_badge)
         self.sld_scale.valueChanged.connect(self._style_changed)
         self.sld_alpha.valueChanged.connect(self._style_changed)

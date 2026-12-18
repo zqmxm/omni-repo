@@ -124,7 +124,7 @@ class Assets(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
         for w in ("批量添加水印", "添加图片", "添加文件夹", "移除选中", "水印内容",
                   "添加一行", "字号（越大越醒目）", "水印底色（越深越遮光）",
-                  "水印位置（也可在预览里直接拖动水印块）", "今日水印", "保留原文件名",
+                  "水印位置（也可在预览里直接拖动水印块）", "今日水印", "相机真实可验", "保留原文件名",
                   "已存在自动跳过", "格式", "质量", "停止", "拖拽导入", "就绪",
                   "导入图片后显示预览", "实时更新", "exif_transpose", "--selftest"):
             self.assertIn(w, src, f"缺界面文案：{w}")
@@ -165,6 +165,16 @@ class Assets(unittest.TestCase):
                   "setVerticalScrollBarPolicy", "QScrollArea"):
             self.assertIn(w, src, f"缺布局能力：{w}")
         self.assertNotIn("setFixedHeight(max(46, int(self.ui_fs * 3.0)))", src)
+
+
+    def test_27_badge_is_original_style(self):
+        """角标按原版：整图右下角小标识，不再是水印块右上角金色大字。"""
+        src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
+        for w in ("_draw_badge", "真实可验", "相机 ", "min(w, h) * 0.024",
+                  "相机真实可验", "拖动调整位置"):
+            self.assertIn(w, src, f"缺原版角标实现：{w}")
+        self.assertNotIn('"今日水印", font=bf', src)
+        self.assertNotIn("(255, 199, 51, 245)", src)
 
 
 if __name__ == "__main__":
