@@ -40,6 +40,8 @@ APP_TITLE = "透明橡皮擦"
 IMAGE_FILTER = "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp);;所有文件 (*.*)"
 MIN_BRUSH = 1
 MAX_BRUSH = 300
+MIN_ZOOM = 0.05
+MAX_ZOOM = 12.0
 SLIDER_STEPS = 1000
 # 抠图力度滑杆范围与安卓端保持一致（25~125），默认 70
 MIN_TOLERANCE = 25
@@ -225,10 +227,22 @@ class Canvas(QWidget):
     def wheelEvent(self, event) -> None:
         if self.image.isNull():
             return
+        pos = event.position()
+        # 记下缩放前鼠标下面的图片坐标，缩放后让它仍留在鼠标位置
+        anchor = self._to_image_pos(pos)
+        old_zoom = self.zoom
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-        self.zoom = max(0.05, min(12.0, self.zoom * factor))
+        new_zoom = max(MIN_ZOOM, min(MAX_ZOOM, old_zoom * factor))
+        if new_zoom != old_zoom:
+            center_x = (self.width() - self.image.width() * new_zoom) / 2
+            center_y = (self.height() - self.image.height() * new_zoom) / 2
+            self.offset = QPointF(
+                pos.x() - anchor.x() * new_zoom - center_x,
+                pos.y() - anchor.y() * new_zoom - center_y,
+            )
+            self.zoom = new_zoom
         self.update()
-        self.window().update_status()
+        self.window().update_zoom_ui()
 
 
 class MainWindow(QMainWindow):
@@ -340,9 +354,22 @@ class MainWindow(QMainWindow):
         self.act_brush_bigger.triggered.connect(self.brush_bigger)
         toolbar.addAction(self.act_brush_smaller)
         toolbar.addAction(self.act_brush_bigger)
+
+        # 缩放组：滑杆 + 百分比 + 缩小/适应窗口/放大，集中放在笔刷后面
         toolbar.addSeparator()
+        toolbar.addWidget(QLabel(" 缩放 "))
+        self.zoom_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.zoom_slider.setRange(0, SLIDER_STEPS)
+        self.zoom_slider.setValue(self._slider_for_zoom(self.canvas.zoom))
+        self.zoom_slider.setFixedWidth(110)
+        self.zoom_slider.setToolTip("图片缩放：5% ~ 1200%，也可在画面上滚轮缩放")
+        self.zoom_slider.valueChanged.connect(self._on_zoom_slider_changed)
+        toolbar.addWidget(self.zoom_slider)
+        self.zoom_label = QLabel(f"{self.canvas.zoom * 100:.0f}%")
+        toolbar.addWidget(self.zoom_label)
         for act in (self.act_zoom_out, self.act_fit, self.act_zoom_in):
             toolbar.addAction(act)
+        toolbar.addSeparator()
         toolbar.addAction(self.act_hand)
 
     def _build_statusbar(self) -> None:
@@ -413,6 +440,39 @@ class MainWindow(QMainWindow):
 
     def brush_bigger(self) -> None:
         self._set_brush_size(self.canvas.brush_size + 1)
+
+    # ---------- 缩放 ----------
+    @staticmethod
+    def _zoom_for_slider(value: int) -> float:
+        """滑杆位置 → 缩放比例（指数映射，小比例也能精确调）。"""
+        ratio = max(0, min(SLIDER_STEPS, value)) / SLIDER_STEPS
+        return MIN_ZOOM * (MAX_ZOOM / MIN_ZOOM) ** ratio
+
+    @staticmethod
+    def _slider_for_zoom(zoom: float) -> int:
+        zoom = max(MIN_ZOOM, min(MAX_ZOOM, zoom))
+        return round(SLIDER_STEPS * math.log(zoom / MIN_ZOOM) / math.log(MAX_ZOOM / MIN_ZOOM))
+
+    def _on_zoom_slider_changed(self, value: int) -> None:
+        self.set_zoom(self._zoom_for_slider(value))
+
+    def set_zoom(self, zoom: float) -> None:
+        """统一设置缩放，保证滑杆、百分比、画面同步。"""
+        self.canvas.zoom = max(MIN_ZOOM, min(MAX_ZOOM, zoom))
+        self.zoom_slider.blockSignals(True)
+        self.zoom_slider.setValue(self._slider_for_zoom(self.canvas.zoom))
+        self.zoom_slider.blockSignals(False)
+        self.zoom_label.setText(f"{self.canvas.zoom * 100:.0f}%")
+        self.canvas.update()
+        self.update_status()
+
+    def update_zoom_ui(self) -> None:
+        """画布滚轮缩放后回写滑杆与百分比（不再重复设置画布 zoom）。"""
+        self.zoom_slider.blockSignals(True)
+        self.zoom_slider.setValue(self._slider_for_zoom(self.canvas.zoom))
+        self.zoom_slider.blockSignals(False)
+        self.zoom_label.setText(f"{self.canvas.zoom * 100:.0f}%")
+        self.update_status()
 
     # ---------- 手掌移动 ----------
     def _on_hand_toggled(self, enabled: bool) -> None:
@@ -565,23 +625,18 @@ class MainWindow(QMainWindow):
         margin = 48
         w = max(1, self.canvas.width() - margin)
         h = max(1, self.canvas.height() - margin)
-        self.canvas.zoom = max(
-            0.05,
-            min(12.0, min(w / self.canvas.image.width(), h / self.canvas.image.height())),
+        zoom = max(
+            MIN_ZOOM,
+            min(MAX_ZOOM, min(w / self.canvas.image.width(), h / self.canvas.image.height())),
         )
         self.canvas.offset = QPointF(0, 0)  # 适应窗口时回到居中
-        self.canvas.update()
-        self.update_status()
+        self.set_zoom(zoom)
 
     def zoom_in(self) -> None:
-        self.canvas.zoom = min(12.0, self.canvas.zoom * 1.25)
-        self.canvas.update()
-        self.update_status()
+        self.set_zoom(self.canvas.zoom * 1.25)
 
     def zoom_out(self) -> None:
-        self.canvas.zoom = max(0.05, self.canvas.zoom / 1.25)
-        self.canvas.update()
-        self.update_status()
+        self.set_zoom(self.canvas.zoom / 1.25)
 
     # ---------- 拖拽打开 ----------
     def dragEnterEvent(self, event) -> None:

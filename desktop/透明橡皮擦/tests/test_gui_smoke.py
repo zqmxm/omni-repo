@@ -49,6 +49,57 @@ class GuiSmokeTest(unittest.TestCase):
         self.assertEqual(window.canvas.brush_size, 2)
         window.close()
 
+    def test_zoom_controls_are_visible_and_synced(self) -> None:
+        """缩放滑杆/百分比应存在，且滚轮与按钮、滑杆保持同步。"""
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QColor, QImage, QWheelEvent
+        from PySide6.QtWidgets import QApplication
+
+        from main import MainWindow
+
+        window = MainWindow()
+        image = QImage(40, 40, QImage.Format.Format_ARGB32)
+        image.fill(QColor("#ffffff"))
+        window.canvas.set_image(image)
+
+        self.assertIsNotNone(window.zoom_slider)
+        self.assertEqual(window.zoom_slider.minimum(), 0)
+        self.assertEqual(window.zoom_slider.maximum(), 1000)
+        self.assertEqual(window.zoom_label.text(), "100%")
+
+        window.zoom_in()
+        self.assertGreater(window.canvas.zoom, 1.0)
+        self.assertEqual(window.zoom_label.text(), f"{window.canvas.zoom * 100:.0f}%")
+        self.assertAlmostEqual(
+            window._zoom_for_slider(window.zoom_slider.value()), window.canvas.zoom, places=2
+        )
+
+        window.set_zoom(0.5)
+        self.assertEqual(window.zoom_label.text(), "50%")
+        window.zoom_slider.setValue(window._slider_for_zoom(2.0))
+        self.assertAlmostEqual(window.canvas.zoom, 2.0, places=2)
+
+        # 画布滚轮缩放后，工具栏百分比应跟着变，且鼠标下的图片坐标不漂移
+        before = window.canvas.zoom
+        anchor_before = window.canvas._to_image_pos(QPointF(20, 20))
+        wheel = QWheelEvent(
+            QPointF(20, 20),
+            QPointF(20, 20),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        window.canvas.wheelEvent(wheel)
+        self.assertNotEqual(window.canvas.zoom, before)
+        self.assertEqual(window.zoom_label.text(), f"{window.canvas.zoom * 100:.0f}%")
+        anchor_after = window.canvas._to_image_pos(QPointF(20, 20))
+        self.assertAlmostEqual(anchor_before.x(), anchor_after.x(), places=3)
+        self.assertAlmostEqual(anchor_before.y(), anchor_after.y(), places=3)
+        window.close()
+
     def test_auto_cut_action_and_slider_exist(self) -> None:
         """一键抠图按钮、力度滑杆、菜单动作都应建起来。"""
         from main import MainWindow
