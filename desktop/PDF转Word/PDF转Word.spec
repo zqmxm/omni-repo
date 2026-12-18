@@ -20,7 +20,7 @@ a = Analysis(
 pyz = PYZ(a.pure, a.zipped_data, cipher=None)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.zipfiles, a.datas, [],
-    name='PDF转Word',
+    name='PDF转Word-v1.1.2-修复版',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

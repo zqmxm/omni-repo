@@ -51,5 +51,35 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(max(w, h), m.WORD_MAX_SIDE_PT)
 
 
+class RegressionFixes(unittest.TestCase):
+    """v1.1.2 修复项的回归测试。"""
+    def test_fit_page_size_zero(self):
+        # 畸形 PDF 宽度为 0 不应除零崩溃
+        w, h, scale = m.fit_page_size(0, 842)
+        self.assertGreater(w, 0)
+        self.assertGreater(h, 0)
+
+    def test_crash_log_has_traceback(self):
+        # write_crash_log 传入三元组时应写出真实堆栈
+        import os, tempfile
+        try:
+            raise ValueError('回归测试异常')
+        except ValueError:
+            t, v, tb = sys.exc_info()
+        fake_home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(fake_home, 'Desktop'), exist_ok=True)
+        with unittest.mock.patch.object(m.os.path, 'expanduser', return_value=fake_home):
+            result = m.write_crash_log(v, t, tb)
+        self.assertTrue(result)
+        result = os.path.join(fake_home, 'Desktop', 'PDF转Word_错误日志.txt')
+        self.assertTrue(result)
+        with open(result, encoding='utf-8') as f:
+            content = f.read()
+        self.assertIn('ValueError', content)
+        self.assertIn('回归测试异常', content)
+        os.remove(result)
+        import shutil; shutil.rmtree(fake_home, ignore_errors=True)
+
+
 if __name__ == '__main__':
     unittest.main()
