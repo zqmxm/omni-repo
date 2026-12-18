@@ -140,5 +140,12 @@ class Assets(unittest.TestCase):
                 self.assertEqual(core.read_ui_font_size(), core.UI_FS_DEFAULT)
 
 
+    def test_24_pyqt5_import_correct(self):
+        """防止再犯：QDesktopServices 属于 QtGui，不能写在 QtWidgets 导入块。"""
+        src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("QCursor, QDesktopServices", src)
+        self.assertNotIn("QTextEdit, QDesktopServices", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -18,12 +18,12 @@ import photo_watermark_core as core
 
 try:
     from PyQt5.QtCore import Qt, QThread, pyqtSignal, QPoint, QTimer
-    from PyQt5.QtGui import QFont, QFontDatabase, QImage, QPixmap, QPainter, QColor, QCursor
+    from PyQt5.QtGui import QFont, QFontDatabase, QImage, QPixmap, QPainter, QColor, QCursor, QDesktopServices
     from PyQt5.QtWidgets import (
         QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
         QListWidget, QListWidgetItem, QSlider, QSpinBox, QCheckBox, QComboBox,
         QProgressBar, QVBoxLayout, QHBoxLayout, QFrame, QMessageBox, QGroupBox,
-        QToolButton, QLineEdit, QTextEdit, QDesktopServices,
+        QToolButton, QLineEdit, QTextEdit,
     )
     from PyQt5.QtCore import QUrl
 except ImportError:
