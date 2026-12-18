@@ -6,14 +6,9 @@ on:
       - "desktop/批量照片加水印/**"
       - ".github/workflows/批量照片加水印.yml"
   workflow_dispatch:
-    inputs:
-      return_exe:
-        description: "回传 exe 到临时分支（一次性，用完即删）"
-        type: boolean
-        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test-and-build:
@@ -46,17 +41,3 @@ jobs:
           name: piliangzhaopianjiashuiyin-Windows-x64
           path: desktop/批量照片加水印/dist/批量照片加水印.exe
           if-no-files-found: error
-
-      - name: 回传 exe 与诊断（一次性）
-        if: always() && inputs.return_exe
-        shell: pwsh
-        run: |
-          git config user.name "ci-bot"
-          git config user.email "ci-bot@users.noreply.github.com"
-          git checkout -B _artifact_return
-          New-Item -ItemType Directory -Force -Path _ret | Out-Null
-          Copy-Item "desktop/批量照片加水印/selftest_diag.txt" "_ret/selftest_diag.txt" -ErrorAction SilentlyContinue
-          Copy-Item "desktop/批量照片加水印/dist/批量照片加水印.exe" "_ret/批量照片加水印.exe" -ErrorAction SilentlyContinue
-          git add -f _ret
-          git diff --cached --quiet || git commit -m "tmp: 回传 exe 与诊断（用完即删）"
-          git push -f origin _artifact_return

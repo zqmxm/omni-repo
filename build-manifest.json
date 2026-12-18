@@ -302,7 +302,7 @@
       "ascii_name": "photo_watermark",
       "auto_build": false,
       "release_mode": "v2-唯一tag",
-      "build_hint": "由旧版 tool-20 迁移；按成品界面截图校正为打卡相机风格多行水印；PyInstaller 出包见目录内 build.bat，成品已在历史 Release"
+      "build_hint": "由旧版 tool-20 迁移；按成品界面截图与原版归档常量对齐为 PyQt5 + Python 3.13 + 内置微软雅黑（msyh.ttc/msyhbd.ttc）；EXIF 方向修正、--selftest 自检；PyInstaller 出包见目录内 build.bat 与专用 workflow，成品已在历史 Release"
     },
     {
       "name": "文件复制到平级文件夹",
