@@ -175,8 +175,10 @@ class GuiSmokeTest(unittest.TestCase):
         image.fill(QColor("#ffffff"))
         window.canvas.set_image(image)
         self.assertTrue(window.act_hand.isCheckable())
+        self.assertTrue(window.act_eraser.isChecked(), "默认应是橡皮擦模式")
         window.act_hand.setChecked(True)
         self.assertTrue(window.canvas.hand_mode)
+        self.assertFalse(window.act_eraser.isChecked(), "两个工具应互斥")
 
         old_x = window.canvas.image_rect().x()
         self._drag_canvas(window, Qt.MouseButton.LeftButton, (100, 100), (125, 110))
@@ -185,6 +187,19 @@ class GuiSmokeTest(unittest.TestCase):
         self.assertAlmostEqual(window.canvas.image_rect().x() - old_x, 25)
         self.assertEqual((window.canvas.image.pixel(10, 10) >> 24) & 0xFF, 255)
         self.assertFalse(window.canvas._panning)
+        # 点「橡皮擦」能切回去，之后左键恢复擦除
+        window.act_eraser.setChecked(True)
+        self.assertFalse(window.act_hand.isChecked())
+        self.assertFalse(window.canvas.hand_mode)
+        rect = window.canvas.image_rect()
+        cx, cy = rect.center().x(), rect.center().y()
+        self._drag_canvas(
+            window,
+            Qt.MouseButton.LeftButton,
+            (cx - 5, cy - 5),
+            (cx + 5, cy + 5),
+        )
+        self.assertEqual((window.canvas.image.pixel(30, 30) >> 24) & 0xFF, 0)
         window.close()
 
     def test_middle_button_pans_without_hand_mode(self) -> None:
@@ -198,7 +213,7 @@ class GuiSmokeTest(unittest.TestCase):
         image = QImage(60, 60, QImage.Format.Format_ARGB32)
         image.fill(QColor("#336699"))
         window.canvas.set_image(image)
-        window.act_hand.setChecked(False)
+        window.act_eraser.setChecked(True)
         self._drag_canvas(window, Qt.MouseButton.MiddleButton, (80, 80), (60, 95))
         self.assertEqual(window.canvas.offset.x(), -20)
         self.assertEqual(window.canvas.offset.y(), 15)

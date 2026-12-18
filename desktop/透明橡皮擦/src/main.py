@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QThread
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QBrush,
     QColor,
     QImage,
@@ -286,12 +287,22 @@ class MainWindow(QMainWindow):
         self.act_exit = action("退出", "Ctrl+Q", self.close)
         self.act_erase_all = action("全部擦除", "", self.erase_all)
         self.act_auto_cut = action("一键抠图", "Ctrl+K", self.auto_cut_image)
-        # 手掌工具：勾选后左键拖动移动画面；不勾选也能用鼠标中键移动
+        # 工具二选一：橡皮擦 / 手掌移动。互斥分组保证随时能切回橡皮擦。
+        self.tool_group = QActionGroup(self)
+        self.tool_group.setExclusive(True)
+        self.act_eraser = QAction("橡皮擦", self)
+        self.act_eraser.setCheckable(True)
+        self.act_eraser.setChecked(True)
+        self.act_eraser.setShortcut(QKeySequence("E"))
+        self.act_eraser.setToolTip("橡皮擦：按住左键擦除像素（快捷键 E）")
         self.act_hand = QAction("手掌移动", self)
         self.act_hand.setCheckable(True)
         self.act_hand.setShortcut(QKeySequence("H"))
         self.act_hand.setToolTip("手掌移动：拖动图片（快捷键 H；鼠标中键随时可拖）")
-        self.act_hand.toggled.connect(self._on_hand_toggled)
+        self.tool_group.addAction(self.act_eraser)
+        self.tool_group.addAction(self.act_hand)
+        self.act_eraser.toggled.connect(self._on_tool_changed)
+        self.act_hand.toggled.connect(self._on_tool_changed)
 
         menu = self.menuBar().addMenu("文件")
         menu.addAction(self.act_open)
@@ -309,19 +320,21 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_zoom_in)
         menu.addAction(self.act_zoom_out)
         menu.addSeparator()
+        menu.addAction(self.act_eraser)
         menu.addAction(self.act_hand)
 
     def _build_toolbar(self) -> None:
-        toolbar = QToolBar("工具栏", self)
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
+        # 第一行：文件/编辑 + 一键抠图 + 笔刷。分成两条工具栏，避免挤出 » 隐藏栏。
+        edit_bar = QToolBar("编辑工具", self)
+        edit_bar.setMovable(False)
+        self.addToolBar(edit_bar)
         for act in (self.act_open, self.act_save, self.act_undo, self.act_redo):
-            toolbar.addAction(act)
-        toolbar.addSeparator()
+            edit_bar.addAction(act)
+        edit_bar.addSeparator()
 
         # 一键抠图：按钮 + 力度滑杆。力度越大擦得越多，改完再点一次即可重抠。
-        toolbar.addAction(self.act_auto_cut)
-        toolbar.addWidget(QLabel(" 力度 "))
+        edit_bar.addAction(self.act_auto_cut)
+        edit_bar.addWidget(QLabel(" 力度 "))
         self.tolerance_slider = QSlider(Qt.Orientation.Horizontal, self)
         self.tolerance_slider.setRange(MIN_TOLERANCE, MAX_TOLERANCE)
         self.tolerance_slider.setValue(DEFAULT_TOLERANCE)
@@ -329,20 +342,20 @@ class MainWindow(QMainWindow):
         self.tolerance_slider.setToolTip("一键抠图力度：往右拉擦得更多（25~125）")
         self.tolerance_label = QLabel(str(DEFAULT_TOLERANCE))
         self.tolerance_slider.valueChanged.connect(self._on_tolerance_changed)
-        toolbar.addWidget(self.tolerance_slider)
-        toolbar.addWidget(self.tolerance_label)
-        toolbar.addSeparator()
+        edit_bar.addWidget(self.tolerance_slider)
+        edit_bar.addWidget(self.tolerance_label)
+        edit_bar.addSeparator()
 
-        toolbar.addWidget(QLabel("笔刷大小 "))
+        edit_bar.addWidget(QLabel("笔刷大小 "))
         # 滑杆位置 0~1000 按指数映射到 1~300 px，小尺寸段也能精确选中
         self.slider = QSlider(Qt.Orientation.Horizontal, self)
         self.slider.setRange(0, SLIDER_STEPS)
         self.slider.setValue(self._slider_for_size(self.canvas.brush_size))
         self.slider.setFixedWidth(170)
         self.slider.valueChanged.connect(self._on_brush_changed)
-        toolbar.addWidget(self.slider)
+        edit_bar.addWidget(self.slider)
         self.brush_label = QLabel(f"{self.canvas.brush_size} px")
-        toolbar.addWidget(self.brush_label)
+        edit_bar.addWidget(self.brush_label)
 
         self.act_brush_smaller = QAction("−", self)
         self.act_brush_smaller.setToolTip("笔刷减小 1 px（快捷键 [）")
@@ -352,30 +365,34 @@ class MainWindow(QMainWindow):
         self.act_brush_bigger.setToolTip("笔刷增大 1 px（快捷键 ]）")
         self.act_brush_bigger.setShortcut(QKeySequence("]"))
         self.act_brush_bigger.triggered.connect(self.brush_bigger)
-        toolbar.addAction(self.act_brush_smaller)
-        toolbar.addAction(self.act_brush_bigger)
+        edit_bar.addAction(self.act_brush_smaller)
+        edit_bar.addAction(self.act_brush_bigger)
 
-        # 缩放组：滑杆 + 百分比 + 缩小/适应窗口/放大，集中放在笔刷后面
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel(" 缩放 "))
+        # 第二行：工具切换 + 缩放，全部直接可见，不进隐藏栏。
+        view_bar = QToolBar("视图工具", self)
+        view_bar.setMovable(False)
+        self.addToolBar(view_bar)
+        view_bar.addWidget(QLabel("工具 "))
+        view_bar.addAction(self.act_eraser)
+        view_bar.addAction(self.act_hand)
+        view_bar.addSeparator()
+        view_bar.addWidget(QLabel(" 缩放 "))
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal, self)
         self.zoom_slider.setRange(0, SLIDER_STEPS)
         self.zoom_slider.setValue(self._slider_for_zoom(self.canvas.zoom))
         self.zoom_slider.setFixedWidth(110)
         self.zoom_slider.setToolTip("图片缩放：5% ~ 1200%，也可在画面上滚轮缩放")
         self.zoom_slider.valueChanged.connect(self._on_zoom_slider_changed)
-        toolbar.addWidget(self.zoom_slider)
+        view_bar.addWidget(self.zoom_slider)
         self.zoom_label = QLabel(f"{self.canvas.zoom * 100:.0f}%")
-        toolbar.addWidget(self.zoom_label)
+        view_bar.addWidget(self.zoom_label)
         for act in (self.act_zoom_out, self.act_fit, self.act_zoom_in):
-            toolbar.addAction(act)
-        toolbar.addSeparator()
-        toolbar.addAction(self.act_hand)
+            view_bar.addAction(act)
 
     def _build_statusbar(self) -> None:
         self.status = QStatusBar(self)
         self.setStatusBar(self.status)
-        self.hint = QLabel("擦掉的区域会保存为透明（仅 PNG 保留透明）")
+        self.hint = QLabel("橡皮擦模式：按住左键擦除；擦掉的区域保存为透明（仅 PNG）")
         self.info = QLabel()
         self.progress = QProgressBar(self)
         self.progress.setRange(0, 0)  # 忙碌动画
@@ -474,13 +491,14 @@ class MainWindow(QMainWindow):
         self.zoom_label.setText(f"{self.canvas.zoom * 100:.0f}%")
         self.update_status()
 
-    # ---------- 手掌移动 ----------
-    def _on_hand_toggled(self, enabled: bool) -> None:
-        self.canvas.set_hand_mode(enabled)
-        if enabled:
-            self.hint.setText("手掌模式：拖动鼠标左键移动图片；鼠标中键随时可移动")
+    # ---------- 工具切换：橡皮擦 / 手掌 ----------
+    def _on_tool_changed(self, _checked: bool = False) -> None:
+        hand = self.act_hand.isChecked()
+        self.canvas.set_hand_mode(hand)
+        if hand:
+            self.hint.setText("手掌模式：拖动鼠标左键移动图片；点「橡皮擦」或按 E 切回擦除")
         else:
-            self.hint.setText("擦掉的区域会保存为透明（仅 PNG 保留透明）")
+            self.hint.setText("橡皮擦模式：按住左键擦除；擦掉的区域保存为透明（仅 PNG）")
 
     # ---------- 一键抠图 ----------
     def _on_tolerance_changed(self, value: int) -> None:
