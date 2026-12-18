@@ -32,7 +32,7 @@ except ImportError:
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 
 
 # ---------------------------------------------------------------- 水印绘制（PIL）
@@ -46,24 +46,28 @@ def _font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
-def draw_watermark(pil_img, rows, scale=core.SCALE_DEFAULT, alpha=core.ALPHA_DEFAULT,
+def draw_watermark(pil_img, rows, scale=core.SCALE_DEFAULT,
                    anchor=core.DEFAULT_POSITION, drag=None, badge=True, preview=False):
-    """在图片上画打卡相机风格水印块，返回 (新图, 块矩形)。EXIF 方向已在调用前修正。"""
+    """在图片上画打卡相机风格水印文字，返回 (新图, 块矩形)。EXIF 方向已在调用前修正。
+
+    v1.6.0：不再绘制深色底块；白字带 1px 淡描边保证浅色照片上可读。
+    """
     img = pil_img.convert("RGB")
     lines = core.build_lines(rows)
     bw, bh = core.watermark_block_size(img.width, img.height, lines, scale)
     x, y, bw, bh = core.anchor_rect(img.width, img.height, bw, bh, anchor, drag)
-    a = max(core.ALPHA_MIN, min(core.ALPHA_MAX, int(alpha)))
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
-    d.rounded_rectangle([x, y, x + bw, y + bh], radius=max(6, int(bw * 0.02)),
-                        fill=(18, 20, 26, int(255 * a / 100)))
     fs = max(11, int(min(img.width, img.height) * 0.042 * scale * 0.62))
     pad = int(fs * 0.6)
     cy = y + pad
     f = _font(fs)
     for line in lines:
-        d.text((x + pad, cy), line, font=f, fill=(255, 255, 255, 245))
+        tx = x + pad
+        # 淡描边代替原来的黑底，浅色/深色背景都能看清
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            d.text((tx + dx, cy + dy), line, font=f, fill=(30, 32, 38, 110))
+        d.text((tx, cy), line, font=f, fill=(255, 255, 255, 245))
         cy += int(fs * 1.5)
     # 「今日水印」标识原件：勾选才叠加整张透明层（右上 logo / 左下橙条字段 / 右下角标），
     # 不勾选则完全不加任何标识；它固定在整图四角，不随水印块的锚点/拖动跑。
@@ -226,16 +230,9 @@ class Preview(QLabel):
         ox, oy = (cw - pm.width()) // 2, (ch - pm.height()) // 2
         self.img_pos = (ox, oy, sx, sy)
         if self._wm_rect:
+            # 只记录拖动命中区域，不在预览上叠加任何文字/色块
             x, y, bw, bh = self._wm_rect
             self.wm_rect = (ox + x * sx, oy + y * sy, bw * sx, bh * sy)
-            p = QPainter(pm)
-            p.fillRect(int(self.wm_rect[0]), int(self.wm_rect[1]),
-                       int(self.wm_rect[2]), int(self.wm_rect[3]), QColor(30, 32, 38, 150))
-            f = QFont("Microsoft YaHei", max(8, int(self.wm_rect[3] / 6)))
-            p.setFont(f); p.setPen(QColor(255, 255, 255))
-            p.drawText(int(self.wm_rect[0]) + 6, int(self.wm_rect[1]) + int(self.wm_rect[3] / 3),
-                       "拖动调整位置")
-            p.end()
         self.setPixmap(pm)
 
     def resizeEvent(self, e):
@@ -272,10 +269,10 @@ class Worker(QThread):
     prog = pyqtSignal(int, int, str)
     finished_one = pyqtSignal(str)
 
-    def __init__(self, files, outdir, rows, scale, alpha, anchor, drag, badge, fmt, quality):
+    def __init__(self, files, outdir, rows, scale, anchor, drag, badge, fmt, quality):
         super().__init__()
         self.files, self.outdir = files, outdir
-        self.rows, self.scale, self.alpha = rows, scale, alpha
+        self.rows, self.scale = rows, scale
         self.anchor, self.drag, self.badge = anchor, drag, badge
         self.fmt, self.quality = fmt, quality
         self._stop = False
@@ -298,7 +295,7 @@ class Worker(QThread):
             try:
                 with Image.open(src) as im:
                     img = ImageOps.exif_transpose(im)  # EXIF 方向自动修正
-                    out, _ = draw_watermark(img, self.rows, self.scale, self.alpha,
+                    out, _ = draw_watermark(img, self.rows, self.scale,
                                             self.anchor, self.drag, self.badge)
                     if self.fmt == "JPG":
                         out.save(dst, "JPEG", quality=self.quality, subsampling=0)
@@ -461,13 +458,6 @@ class MainWindow(QMainWindow):
         self.lbl_scale = QLabel("1.0x")
         sh = QHBoxLayout(); sh.addWidget(self.sld_scale, 1); sh.addWidget(self.lbl_scale)
         sv.addLayout(sh)
-        sv.addWidget(QLabel("水印底色（越深越遮光）"))
-        self.sld_alpha = QSlider(Qt.Horizontal)
-        self.sld_alpha.setRange(core.ALPHA_MIN, core.ALPHA_MAX)
-        self.sld_alpha.setValue(core.ALPHA_DEFAULT)
-        self.lbl_alpha = QLabel(f"底色不透明度 {core.ALPHA_DEFAULT}%")
-        ah = QHBoxLayout(); ah.addWidget(self.sld_alpha, 1); ah.addWidget(self.lbl_alpha)
-        sv.addLayout(ah)
         sv.addWidget(QLabel("水印位置（也可在预览里直接拖动水印块）"))
         self.cmb_pos = QComboBox()
         for label, key in core.POSITIONS: self.cmb_pos.addItem(label, key)
@@ -478,7 +468,6 @@ class MainWindow(QMainWindow):
         self.chk_badge.setChecked(True)
         sv.addWidget(self.chk_badge)
         self.sld_scale.valueChanged.connect(self._style_changed)
-        self.sld_alpha.valueChanged.connect(self._style_changed)
         self.cmb_pos.currentIndexChanged.connect(self._style_changed)
         self.chk_badge.stateChanged.connect(self._style_changed)
         v.addWidget(gs)
@@ -560,12 +549,11 @@ class MainWindow(QMainWindow):
 
     # ---- 样式与预览
     def _style(self):
-        return (self.sld_scale.value() / 100.0, self.sld_alpha.value(),
+        return (self.sld_scale.value() / 100.0,
                 self.cmb_pos.currentData(), self.drag, self.chk_badge.isChecked())
 
     def _style_changed(self, *_a):
         self.lbl_scale.setText(f"{self.sld_scale.value() / 100:.1f}x")
-        self.lbl_alpha.setText(f"底色不透明度 {self.sld_alpha.value()}%")
         self.drag = None
         self._refresh_preview()
 
@@ -581,8 +569,8 @@ class MainWindow(QMainWindow):
         try:
             with Image.open(self.files[r]) as im:
                 img = ImageOps.exif_transpose(im)
-                scale, alpha, anchor, drag, badge = self._style()
-                out, rect = draw_watermark(img, self.rows, scale, alpha, anchor, drag, badge)
+                scale, anchor, drag, badge = self._style()
+                out, rect = draw_watermark(img, self.rows, scale, anchor, drag, badge)
                 self.preview.set_image(out, rect)
         except Exception as ex:
             self.status.setText(f"预览失败：{ex}")
@@ -640,8 +628,8 @@ class MainWindow(QMainWindow):
             return
         outdir = Path(self.edt_out.text().strip())
         outdir.mkdir(parents=True, exist_ok=True)
-        scale, alpha, anchor, drag, badge = self._style()
-        self.worker = Worker(self.files, str(outdir), self.rows, scale, alpha, anchor, drag,
+        scale, anchor, drag, badge = self._style()
+        self.worker = Worker(self.files, str(outdir), self.rows, scale, anchor, drag,
                              badge, self.cmb_fmt.currentText(), self.spn_quality.value())
         self.worker.prog.connect(self._on_prog)
         self.worker.finished_one.connect(self._on_done)

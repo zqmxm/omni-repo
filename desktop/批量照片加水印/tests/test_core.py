@@ -123,7 +123,7 @@ class Assets(unittest.TestCase):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
         src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
         for w in ("批量添加水印", "添加图片", "添加文件夹", "移除选中", "水印内容",
-                  "添加一行", "字号（越大越醒目）", "水印底色（越深越遮光）",
+                  "添加一行", "字号（越大越醒目）",
                   "水印位置（也可在预览里直接拖动水印块）", "今日水印", "相机真实可验", "保留原文件名",
                   "已存在自动跳过", "格式", "质量", "停止", "拖拽导入", "就绪",
                   "导入图片后显示预览", "实时更新", "exif_transpose", "--selftest"):
@@ -171,7 +171,7 @@ class Assets(unittest.TestCase):
         """角标按原版：整图右下角小标识，不再是水印块右上角金色大字。"""
         src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
         for w in ("_draw_badge", "真实可验", "相机 ", "min(w, h) * 0.024",
-                  "相机真实可验", "拖动调整位置"):
+                  "相机真实可验"):
             self.assertIn(w, src, f"缺原版角标实现：{w}")
         self.assertNotIn('"今日水印", font=bf', src)
         self.assertNotIn("(255, 199, 51, 245)", src)
@@ -197,6 +197,19 @@ class Assets(unittest.TestCase):
         # 勾选与不勾选必须真正做到「加/不加」
         seg = src[src.index("def draw_watermark"):src.index("def _badge_layer")]
         self.assertIn("out = Image.alpha_composite(img.convert(\"RGBA\"), overlay)", seg)
+
+
+    def test_28_no_dark_background_and_no_drag_text(self):
+        """v1.6.0：不要黑底色块、不要预览上的「拖动调整位置」大字，但拖动能力仍在。"""
+        src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
+        self.assertNotIn("d.rounded_rectangle([x, y, x + bw, y + bh]", src)
+        self.assertNotIn("sld_alpha", src)
+        self.assertNotIn("水印底色（越深越遮光）", src)
+        self.assertNotIn("拖动调整位置", src)
+        self.assertNotIn("p.fillRect", src)
+        # 拖动命中逻辑保留，只是不再往预览上叠字/叠色块
+        for w in ("mousePressEvent", "mouseMoveEvent", "self.wm_rect", "可直接用鼠标拖动预览中的水印块调整位置"):
+            self.assertIn(w, src, f"拖动能力被误删：{w}")
 
 
 if __name__ == "__main__":
