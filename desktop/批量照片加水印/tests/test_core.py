@@ -174,8 +174,8 @@ class 界面字体(unittest.TestCase):
                 self.assertEqual(main.load_ui_font_size(), main.UI_FONT_DEFAULT)
                 p.write_text('坏掉的json', encoding="utf-8")
                 self.assertEqual(main.load_ui_font_size(), main.UI_FONT_DEFAULT)
-                # 不写死绝对路径
-                self.assertFalse(str(p).startswith("C:\\"))
+                # 不写死绝对路径：temp 目录随平台变化（Windows 也可能在 C:\）
+                self.assertTrue(p.is_relative_to(Path(d)))
             finally:
                 main.SETTINGS_PATH = old
 
