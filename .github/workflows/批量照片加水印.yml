@@ -1,0 +1,37 @@
+name: 构建批量照片加水印 EXE
+
+on:
+  push:
+    paths:
+      - "desktop/批量照片加水印/**"
+      - ".github/workflows/批量照片加水印.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      PYTHONLEGACYWINDOWSSTDIO: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装依赖
+        run: pip install -r "desktop/批量照片加水印/requirements.txt" "pyinstaller>=6,<7"
+      - name: 单元测试
+        run: python -m unittest discover -s "desktop/批量照片加水印/tests" -v
+      - name: 打包 exe
+        working-directory: desktop/批量照片加水印
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name "批量照片加水印" src/main.py
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: piliangzhaopianjiashuiyin-Windows-x64
+          path: desktop/批量照片加水印/dist/批量照片加水印.exe
+          if-no-files-found: error
