@@ -1,3 +1,0 @@
-font_path=/data/workspace/_backup/desktop/批量照片加水印/assets/fonts/msyh.ttc
-font_exists=True
-SELFTEST_PASS
