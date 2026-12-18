@@ -294,17 +294,6 @@
       "build_hint": "由旧版 tool-19 迁移；PyInstaller 出包见目录内 build.bat，成品已在历史 Release"
     },
     {
-      "name": "批量照片加水印",
-      "dir": "desktop/批量照片加水印",
-      "kind": "python-exe",
-      "artifact": "批量照片加水印.exe",
-      "runner": "windows-latest",
-      "ascii_name": "photo_watermark",
-      "auto_build": false,
-      "release_mode": "v2-唯一tag",
-      "build_hint": "由旧版 tool-20 迁移；按成品界面截图校正为打卡相机风格多行水印；PyInstaller 出包见目录内 build.bat，成品已在历史 Release"
-    },
-    {
       "name": "文件复制到平级文件夹",
       "dir": "desktop/文件复制到平级文件夹",
       "kind": "python-exe",

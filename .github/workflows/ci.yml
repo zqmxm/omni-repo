@@ -69,7 +69,7 @@ jobs:
           echo "全部模板生成 OK"
 
   # 同时纳入统一自检的既有软件：PDF转Word、夸克PDF批量助手强版、智能网页自动化助手
-  # 以下 20 个软件由「仅成品、源码待补」的旧 Release 重建源码后纳入统一自检：
+  # 以下 19 个软件由「仅成品、源码待补」的旧 Release 重建源码后纳入统一自检：
 #   - Excel多条件匹配工具
 #   - PDF去章
 #   - PDF无痕改字工具
@@ -85,13 +85,12 @@ jobs:
 #   - 扫描全能王离线AI批量无痕去水印
 #   - 批量复制源文件改名工具
 #   - 批量水印工作室单文件版
-#   - 批量照片加水印
 #   - 文件复制到平级文件夹
 #   - 文件夹顺序排列工具
 #   - 文件归档助手
 #   - 文件归档助手强
   rebuilt-tests:
-    name: 重建源码自检（20 个软件）
+    name: 重建源码自检（19 个软件）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,7 +99,7 @@ jobs:
           python-version: "3.11"
       - run: |
           set -e
-          for name in 'Excel多条件匹配工具' 'PDFExcel识内容批量改名' 'PDFWordExcel识内容批量改名' 'PDFWord识内容批量改名' 'PDF去章' 'PDF无痕改字工具' 'PDF识内容批量改名' 'WordExcel文字批量替换工具' '一键FTP服务器' '图片框选改字' '夸克PDF批量助手' '扫描全能王在线免费去水印批量工具' '扫描全能王离线AI批量无痕去水印' '批量复制源文件改名工具' '批量水印工作室单文件版' '批量照片加水印' '文件复制到平级文件夹' '文件夹顺序排列工具' '文件归档助手' '文件归档助手强'; do
+          for name in 'Excel多条件匹配工具' 'PDFExcel识内容批量改名' 'PDFWordExcel识内容批量改名' 'PDFWord识内容批量改名' 'PDF去章' 'PDF无痕改字工具' 'PDF识内容批量改名' 'WordExcel文字批量替换工具' '一键FTP服务器' '图片框选改字' '夸克PDF批量助手' '扫描全能王在线免费去水印批量工具' '扫描全能王离线AI批量无痕去水印' '批量复制源文件改名工具' '批量水印工作室单文件版' '文件复制到平级文件夹' '文件夹顺序排列工具' '文件归档助手' '文件归档助手强'; do
             echo "== $name =="
             (cd "desktop/$name" && python -m unittest discover -s tests -v)
           done
