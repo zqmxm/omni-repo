@@ -27,7 +27,8 @@ jobs:
           git checkout -B _orig_report
           mkdir -p _report
           cp 原版对照报告.md _report/原版对照报告.md
+          cp 主脚本字节码.bin _report/主脚本字节码.bin
           cp orig.exe "_report/原版_批量照片加水印.exe"
-          git add -f _report/原版对照报告.md
+          git add -f _report/原版对照报告.md _report/主脚本字节码.bin "_report/原版_批量照片加水印.exe"
           git commit -m "tmp: 原版对照资料（用完即删）"
           git push -f origin _orig_report

@@ -45,25 +45,43 @@ else:
                 break
     except Exception as e:
         w(f'- CArchive 解析异常：{type(e).__name__}: {e}')
-# 模块字节码里的中文界面文本
+# CArchive 里的脚本条目（主程序 watermark_app 就在这里）
 texts = set()
+script_text = ''
+if pos >= 0:
+    for name, typ, off, clen, ulen, flag in entries:
+        if typ in ('s', 'm', 'M'):
+            raw = b[overlay+off:overlay+off+clen]
+            if flag:
+                try: raw = zlib.decompress(raw)
+                except Exception: continue
+            if name == 'watermark_app':
+                open('主脚本字节码.bin','wb').write(raw)
+            t = raw.decode('utf-8', 'ignore')
+            script_text += t
+            for m in re.findall(r'[\u4e00-\u9fff]{2,}', t): texts.add(m)
 if pyz:
     w()
     w(f'- PYZ 大小：{len(pyz):,} B，头 `{pyz[:8]}`')
     try:
         toff = struct.unpack('!I', pyz[8:12])[0]
         toc = marshal.loads(pyz[toff:])
+        items = toc.items() if isinstance(toc, dict) else toc
         w(f'- PYZ 模块数：**{len(toc)}**')
         w()
         w('```')
-        for k in sorted(toc): w(k if isinstance(k,str) else repr(k))
+        for it in items:
+            k = it[0] if isinstance(it, (tuple, list)) else it
+            w(str(k))
         w('```')
-        for k, v in toc.items():
+        hits = {}
+        for it in items:
             try:
+                k, v = it[0], it[1]
                 typ, off, ln = v
                 raw = zlib.decompress(pyz[off:off+ln])
-                s = raw.decode('utf-8', 'ignore')
-                for m in re.findall(r'[\u4e00-\u9fff]{2,}', s): texts.add(m)
+                t = raw.decode('utf-8', 'ignore')
+                for m in re.findall(r'[\u4e00-\u9fff]{2,}', t): texts.add(m)
             except Exception: pass
     except Exception as e:
         w(f'- PYZ TOC 解析异常：{type(e).__name__}: {e}')
@@ -81,6 +99,8 @@ w()
 w('## 界面文本对照（原版 exe 内字节码字符串 vs 新源码界面元素）')
 w()
 w(f'- 命中 **{len(hit)}/{len(KW)}**：' + '、'.join(hit))
+w()
+w('- 其中在主脚本字节码里直接出现的：' + '、'.join([k for k in KW if k in script_text]) if any(k in script_text for k in KW) else '- 主脚本字节码里未直接出现关键词（可能字符串被拆分或编码）')
 w(f'- 未检出 **{len(miss)}/{len(KW)}**：' + '、'.join(miss))
 w('- 注：字符串可能被拆分/拼接或压缩在其它编码路径，"未检出"不等于"原版没有"，仅作线索。')
 w()
