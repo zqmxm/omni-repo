@@ -17,6 +17,71 @@ import photo_watermark_core as core
 TITLE = "批量照片水印"
 TIP = "打卡相机风格 · 时间地点经纬度备注可改 · 批量自动处理"
 
+# ---------------------------------------------------------------- 界面字体
+# 注意：这里调的是「软件界面上的字」，不是水印块里的字（那个由样式区的字号滑杆管）。
+# 旧版直接用 Tk 默认字体（约 9~10pt），在高分屏 / 大显示屏上偏小看不清；
+# 现统一提到 12pt，并把大小记到用户目录，下次打开不会再莫名变小。
+UI_FONT_MIN, UI_FONT_MAX = 9, 20
+UI_FONT_DEFAULT = 12
+SETTINGS_PATH = Path.home() / ".批量照片水印" / "settings.json"
+
+
+def ui_family() -> str:
+    """挑一个能显示中文的字体族，挑不到就用系统默认。"""
+    try:
+        fam = set(tk.font.families())
+    except Exception:
+        fam = set()
+    for f in ("Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "Noto Sans SC",
+              "MiSans", "WenQuanYi Micro Hei", "PingFang SC", "SimHei", "DejaVu Sans"):
+        if f in fam:
+            return f
+    return "TkDefaultFont"
+
+
+def load_ui_font_size() -> int:
+    """读上次存的界面字号；文件坏/值越界一律退回默认。"""
+    try:
+        import json
+        v = int(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")).get("ui_font_size", UI_FONT_DEFAULT))
+        if UI_FONT_MIN <= v <= UI_FONT_MAX:
+            return v
+    except Exception:
+        pass
+    return UI_FONT_DEFAULT
+
+
+def save_ui_font_size(size: int) -> None:
+    """只存界面字号，不动其它设置；存不上也不影响使用。"""
+    try:
+        import json
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        old = {}
+        try:
+            old = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        old["ui_font_size"] = size
+        SETTINGS_PATH.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def apply_ui_font(size: int) -> None:
+    """把 Tk/ttk 的几套命名字体统一放大，已创建的控件会即时跟着变。"""
+    family = ui_family()
+    import tkinter.font as tkfont
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                 "TkFixedFont", "TkIconFont", "TkTooltipFont"):
+        try:
+            tkfont.nametofont(name).configure(family=family, size=size)
+        except Exception:
+            pass
+    try:
+        ttk.Style().configure(".", font=(family, size))
+    except Exception:
+        pass
+
 
 def find_font():
     """优先中文字体，找不到就用 Pillow 自带字体（英文数字正常，中文会缺字）。"""
@@ -75,7 +140,10 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(TITLE)
-        self.geometry("1180x760")
+        self.geometry("1240x800")
+        self.ui_size = load_ui_font_size()
+        apply_ui_font(self.ui_size)          # 必须在创建控件之前
+        self.option_add("*Font", (ui_family(), self.ui_size))
         self.files: list[str] = []
         self.rows = core.default_rows()
         self.style = core.Style()
@@ -85,8 +153,16 @@ class App(tk.Tk):
 
         head = ttk.Frame(self, padding=(12, 8))
         head.pack(fill=tk.X)
-        ttk.Label(head, text=TITLE, font=("Microsoft YaHei", 15, "bold")).pack(anchor=tk.W)
-        ttk.Label(head, text=TIP, foreground="#777").pack(anchor=tk.W)
+        titles = ttk.Frame(head); titles.pack(side=tk.LEFT)
+        ttk.Label(titles, text=TITLE, font=(ui_family(), self.ui_size + 3, "bold")).pack(anchor=tk.W)
+        ttk.Label(titles, text=TIP, foreground="#777").pack(anchor=tk.W)
+        # 界面字体大小：A- / A+，点一下即时生效并记住，避免「不知道怎么又变小了」
+        ctl = ttk.Frame(head); ctl.pack(side=tk.RIGHT)
+        ttk.Label(ctl, text="界面字体").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(ctl, text="A-", width=3, command=self.ui_font_down).pack(side=tk.LEFT)
+        self.ui_lab = ttk.Label(ctl, text=f"{self.ui_size}pt", width=6, anchor=tk.CENTER)
+        self.ui_lab.pack(side=tk.LEFT)
+        ttk.Button(ctl, text="A+", width=3, command=self.ui_font_up).pack(side=tk.LEFT)
 
         body = ttk.Frame(self, padding=(12, 4))
         body.pack(fill=tk.BOTH, expand=True)
@@ -133,6 +209,21 @@ class App(tk.Tk):
         ttk.Button(foot, text="停止", command=self.stop).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Label(self, text="提示：修改内容/样式后预览实时更新；可直接用鼠标拖动预览中的水印块调整位置；支持拖拽导入图片",
                   foreground="#888", padding=(12, 2)).pack(anchor=tk.W)
+
+    # ------------------------------------------------------------ 界面字体
+    def set_ui_font(self, size):
+        size = max(UI_FONT_MIN, min(UI_FONT_MAX, int(size)))
+        self.ui_size = size
+        apply_ui_font(size)
+        self.ui_lab["text"] = f"{size}pt"
+        save_ui_font_size(size)
+        self.refresh_preview()
+
+    def ui_font_up(self):
+        self.set_ui_font(self.ui_size + 1)
+
+    def ui_font_down(self):
+        self.set_ui_font(self.ui_size - 1)
 
     # ------------------------------------------------------------ 水印内容
     def build_content(self, parent):

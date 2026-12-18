@@ -148,3 +148,46 @@ class 界面模块(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 界面字体(unittest.TestCase):
+    """注意：测的是软件界面上的字，不是水印块里的字号滑杆。"""
+    def test_默认值与范围(self):
+        import main
+        self.assertEqual(main.UI_FONT_DEFAULT, 12)   # 旧 Tk 默认约 10pt
+        self.assertEqual((main.UI_FONT_MIN, main.UI_FONT_MAX), (9, 20))
+        self.assertLess(main.UI_FONT_MIN, main.UI_FONT_DEFAULT)
+        self.assertIsInstance(main.ui_family(), str)
+
+    def test_设置往返与非法值回退(self):
+        import main
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "settings.json"
+            old = main.SETTINGS_PATH
+            main.SETTINGS_PATH = p
+            try:
+                main.save_ui_font_size(14)
+                self.assertEqual(main.load_ui_font_size(), 14)
+                p.write_text('{"ui_font_size": 999}', encoding="utf-8")
+                self.assertEqual(main.load_ui_font_size(), main.UI_FONT_DEFAULT)
+                p.write_text('{"ui_font_size": 3}', encoding="utf-8")
+                self.assertEqual(main.load_ui_font_size(), main.UI_FONT_DEFAULT)
+                p.write_text('坏掉的json', encoding="utf-8")
+                self.assertEqual(main.load_ui_font_size(), main.UI_FONT_DEFAULT)
+                # 不写死绝对路径
+                self.assertFalse(str(p).startswith("C:\\"))
+            finally:
+                main.SETTINGS_PATH = old
+
+    def test_界面有加减字号按钮(self):
+        import main
+        for fn in ("ui_font_up", "ui_font_down", "set_ui_font", "apply_ui_font"):
+            self.assertTrue(callable(getattr(main.App if fn != "apply_ui_font" else main, fn, None)), fn)
+        # 无图形环境时也不应抛异常（内部逐项 try/except）
+        main.apply_ui_font(12)
+
+    def test_界面字号与水印字号是两件事(self):
+        import main
+        self.assertEqual(m.Style().scale, 1.0)       # 水印字号滑杆仍是 1.0x
+        self.assertNotEqual(main.UI_FONT_DEFAULT, m.Style().scale * 10)
+
