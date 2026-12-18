@@ -1,596 +1,740 @@
 package com.example.mockloc;
-public class MainActivity extends android.app.Activity {
-    private static final int COLOR_BG = 0;
-    private static final int COLOR_BLUE = 0;
-    private static final int COLOR_CARD = 255;
-    private static final int COLOR_LINE = 0;
-    private static final int COLOR_RED = 0;
-    private static final int COLOR_SUB = 0;
-    private static final int COLOR_TEXT = 0;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Notification;
+import android.content.ClipboardManager;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.location.LocationManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.text.TextUtils;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * 模拟定位 - 主界面。
+ *
+ * 本文件由 APK 反编译源码重写为可编译版本，完整保留原有功能，
+ * 并新增「坐标收藏」：可把常用坐标命名保存，之后一键选用，无需每次手填。
+ */
+public class MainActivity extends Activity {
+
+    private static final String PREF = "mockloc";
     private static final String K_CUSTOM = "custom";
     private static final String K_LAT = "gcj_lat";
     private static final String K_LNG = "gcj_lng";
-    private static final String PREF = "mockloc";
+    private static final String K_FAVORITES = "favorites";       // 收藏：多条 "名称|lat|lng"
+    private static final String K_FAV_LAST = "fav_last";         // 记住上次选用的收藏名
+
     private static final double TARGET_GCJ_LAT = 28.011661;
     private static final double TARGET_GCJ_LNG = 120.685782;
-    private android.widget.Button btnRun;
+
+    private static final int COLOR_BG = Color.rgb(240, 243, 248);
+    private static final int COLOR_TEXT = Color.rgb(28, 32, 38);
+    private static final int COLOR_SUB = Color.rgb(128, 136, 148);
+    private static final int COLOR_LINE = Color.rgb(233, 236, 242);
+    private static final int COLOR_BLUE = Color.rgb(47, 111, 237);
+    private static final int COLOR_RED = Color.rgb(229, 72, 77);
+    private static final int COLOR_GREEN = Color.rgb(38, 140, 100);
+
+    private Button btnRun;
+    private TextView tvCheck;
+    private TextView tvStatus;
+    private TextView tvTag;
+    private TextView tvTarget;
+    private TextView tvWgs;
     private double gcjLat;
     private double gcjLng;
-    private boolean running;
-    private android.widget.TextView tvCheck;
-    private android.widget.TextView tvStatus;
-    private android.widget.TextView tvTag;
-    private android.widget.TextView tvTarget;
-    private android.widget.TextView tvWgs;
     private double wgsLat;
     private double wgsLng;
+    private boolean running;
 
-    static MainActivity()
-    {
-        com.example.mockloc.MainActivity.COLOR_BG = android.graphics.Color.rgb(240, 243, 248);
-        com.example.mockloc.MainActivity.COLOR_TEXT = android.graphics.Color.rgb(28, 32, 38);
-        com.example.mockloc.MainActivity.COLOR_SUB = android.graphics.Color.rgb(128, 136, 148);
-        com.example.mockloc.MainActivity.COLOR_LINE = android.graphics.Color.rgb(233, 236, 242);
-        com.example.mockloc.MainActivity.COLOR_BLUE = android.graphics.Color.rgb(47, 111, 237);
-        com.example.mockloc.MainActivity.COLOR_RED = android.graphics.Color.rgb(229, 72, 77);
-        return;
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(buildUi());
+        loadPoint();
+        refreshPointViews();
     }
 
-    public MainActivity()
-    {
-        this.running = 0;
-        return;
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (tvCheck != null) {
+            updateCheck();
+        }
     }
 
-    static synthetic void access$000(com.example.mockloc.MainActivity p0)
-    {
-        p0.updateCheck();
-        return;
+    // ------------------------------------------------------------------ UI
+
+    private View buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(COLOR_BG);
+        scroll.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(24), dp(18), dp(24));
+        scroll.addView(root, new ViewGroup.LayoutParams(-1, -2));
+
+        TextView title = new TextView(this);
+        title.setText("模拟定位");
+        title.setTextSize(24);
+        title.setTextColor(COLOR_TEXT);
+        title.setTypeface(null, 1);
+        root.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("点一下「启动」，手机定位就固定在下方的点");
+        subtitle.setTextSize(13);
+        subtitle.setTextColor(COLOR_SUB);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+        subLp.topMargin = dp(4);
+        root.addView(subtitle, subLp);
+
+        // 目标位置卡片
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(Color.WHITE);
+        cardBg.setCornerRadius(dp(14));
+        card.setBackground(cardBg);
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+        cardLp.topMargin = dp(18);
+        root.addView(card, cardLp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        card.addView(head);
+        TextView targetLabel = new TextView(this);
+        targetLabel.setText("目标位置");
+        targetLabel.setTextSize(13);
+        targetLabel.setTextColor(COLOR_SUB);
+        head.addView(targetLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        tvTag = new TextView(this);
+        tvTag.setText("预设");
+        tvTag.setTextSize(11);
+        tvTag.setTextColor(COLOR_BLUE);
+        GradientDrawable tagBg = new GradientDrawable();
+        tagBg.setColor(Color.rgb(232, 240, 255));
+        tagBg.setCornerRadius(dp(6));
+        tvTag.setBackground(tagBg);
+        tvTag.setPadding(dp(7), dp(2), dp(7), dp(2));
+        head.addView(tvTag);
+
+        tvTarget = new TextView(this);
+        tvTarget.setTextSize(21);
+        tvTarget.setTextColor(COLOR_TEXT);
+        tvTarget.setTypeface(null, 1);
+        tvTarget.setTextIsSelectable(true);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-1, -2);
+        tLp.topMargin = dp(6);
+        card.addView(tvTarget, tLp);
+
+        TextView gcjHint = new TextView(this);
+        gcjHint.setText("GCJ-02 · 高德 / 腾讯 / 微信地图上显示的坐标");
+        gcjHint.setTextSize(11.5f);
+        gcjHint.setTextColor(COLOR_SUB);
+        LinearLayout.LayoutParams ghLp = new LinearLayout.LayoutParams(-1, -2);
+        ghLp.topMargin = dp(3);
+        card.addView(gcjHint, ghLp);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(COLOR_LINE);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(-1, dp(1));
+        dLp.topMargin = dp(14);
+        dLp.bottomMargin = dp(12);
+        card.addView(divider, dLp);
+
+        TextView wgsLabel = new TextView(this);
+        wgsLabel.setText("实际注入系统（WGS-84）");
+        wgsLabel.setTextSize(12);
+        wgsLabel.setTextColor(COLOR_SUB);
+        card.addView(wgsLabel);
+
+        tvWgs = new TextView(this);
+        tvWgs.setTextSize(14);
+        tvWgs.setTextColor(Color.rgb(70, 78, 90));
+        tvWgs.setTextIsSelectable(true);
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(-1, -2);
+        wLp.topMargin = dp(4);
+        card.addView(tvWgs, wLp);
+
+        TextView wgsHint = new TextView(this);
+        wgsHint.setText("系统按 WGS-84 接收，高德等地图会自行偏移回 GCJ-02，落点即上方目标点");
+        wgsHint.setTextSize(11);
+        wgsHint.setTextColor(COLOR_SUB);
+        wgsHint.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams whLp = new LinearLayout.LayoutParams(-1, -2);
+        whLp.topMargin = dp(6);
+        card.addView(wgsHint, whLp);
+
+        // 启动按钮
+        btnRun = new Button(this);
+        btnRun.setText("启 动");
+        btnRun.setAllCaps(false);
+        btnRun.setTextSize(17);
+        btnRun.setTextColor(Color.WHITE);
+        GradientDrawable runBg = new GradientDrawable();
+        runBg.setColor(COLOR_BLUE);
+        runBg.setCornerRadius(dp(12));
+        btnRun.setBackground(runBg);
+        LinearLayout.LayoutParams runLp = new LinearLayout.LayoutParams(-1, dp(58));
+        runLp.topMargin = dp(20);
+        root.addView(btnRun, runLp);
+
+        tvStatus = new TextView(this);
+        tvStatus.setText("未启动");
+        tvStatus.setTextSize(13);
+        tvStatus.setTextColor(COLOR_SUB);
+        tvStatus.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(-1, -2);
+        sLp.topMargin = dp(12);
+        root.addView(tvStatus, sLp);
+
+        tvCheck = new TextView(this);
+        tvCheck.setTextSize(12);
+        tvCheck.setTextColor(COLOR_SUB);
+        tvCheck.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
+        cLp.topMargin = dp(10);
+        root.addView(tvCheck, cLp);
+
+        // 按钮行：改坐标 / 收藏 / 恢复预设 / 开发者选项
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, dp(42));
+        rowLp.topMargin = dp(16);
+        root.addView(btnRow, rowLp);
+
+        Button btnEdit = smallBtn("改坐标");
+        Button btnFav = smallBtn("收藏");
+        Button btnPreset = smallBtn("恢复预设");
+        Button btnDev = smallBtn("开发者选项");
+        btnRow.addView(btnEdit, new LinearLayout.LayoutParams(0, -1, 1f));
+        btnRow.addView(btnFav, new LinearLayout.LayoutParams(0, -1, 1f));
+        btnRow.addView(btnPreset, new LinearLayout.LayoutParams(0, -1, 1f));
+        btnRow.addView(btnDev, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        TextView guide = new TextView(this);
+        guide.setText("首次使用必须先开权限：设置 → 系统和更新 → 开发人员选项 →「选择模拟位置信息应用」→ 选「模拟定位」。\n"
+                + "荣耀防杀后台：设置 → 应用和服务 → 应用启动管理 → 本应用 → 改为手动管理（三项全开）。\n"
+                + "用于微信共享位置：先点启动 → 彻底退出微信（设置→应用→微信→强行停止）→ 再打开微信发起共享。顺序反了会先拿到真实位置。");
+        guide.setTextSize(11.5f);
+        guide.setTextColor(COLOR_SUB);
+        guide.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(-1, -2);
+        gLp.topMargin = dp(16);
+        root.addView(guide, gLp);
+
+        btnRun.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (!running) { start(); } else { stop(); } }
+        });
+        btnEdit.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showEditDialog(); }
+        });
+        btnFav.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showFavoritesDialog(); }
+        });
+        btnPreset.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { resetToPreset(); }
+        });
+        btnDev.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openDeveloperOptions(); }
+        });
+        return scroll;
     }
 
-    static synthetic boolean access$100(com.example.mockloc.MainActivity p0)
-    {
-        return p0.isMockAppSelected();
+    private Button smallBtn(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12.5f);
+        b.setTextColor(Color.rgb(60, 68, 80));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.WHITE);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        return b;
     }
 
-    static synthetic android.widget.TextView access$1000(com.example.mockloc.MainActivity p0)
-    {
-        return p0.tvStatus;
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    static synthetic String access$1100(com.example.mockloc.MainActivity p0)
-    {
-        return p0.readClipboard();
+    // ------------------------------------------------------------- 点位读写
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREF, MODE_PRIVATE);
     }
 
-    static synthetic int access$1200()
-    {
-        return com.example.mockloc.MainActivity.COLOR_RED;
-    }
-
-    static synthetic double access$1300(com.example.mockloc.MainActivity p2)
-    {
-        return p2.wgsLat;
-    }
-
-    static synthetic double access$1400(com.example.mockloc.MainActivity p2)
-    {
-        return p2.wgsLng;
-    }
-
-    static synthetic void access$200(com.example.mockloc.MainActivity p0)
-    {
-        p0.start();
-        return;
-    }
-
-    static synthetic boolean access$300(com.example.mockloc.MainActivity p0)
-    {
-        return p0.running;
-    }
-
-    static synthetic void access$400(com.example.mockloc.MainActivity p0)
-    {
-        p0.stop();
-        return;
-    }
-
-    static synthetic void access$500(com.example.mockloc.MainActivity p0)
-    {
-        p0.showEditDialog();
-        return;
-    }
-
-    static synthetic void access$600(com.example.mockloc.MainActivity p0)
-    {
-        p0.resetToPreset();
-        return;
-    }
-
-    static synthetic void access$700(com.example.mockloc.MainActivity p0)
-    {
-        p0.loadPoint();
-        return;
-    }
-
-    static synthetic void access$800(com.example.mockloc.MainActivity p0)
-    {
-        p0.refreshPointViews();
-        return;
-    }
-
-    static synthetic void access$900(com.example.mockloc.MainActivity p0)
-    {
-        p0.inject();
-        return;
-    }
-
-    private boolean batteryExempted()
-    {
-        int v0_1;
-        int v0_3 = ((android.os.PowerManager) this.getSystemService("power"));
-        if ((v0_3 == 0) || (!v0_3.isIgnoringBatteryOptimizations(this.getPackageName()))) {
-            v0_1 = 0;
+    private void loadPoint() {
+        SharedPreferences sp = prefs();
+        if (!sp.getBoolean(K_CUSTOM, false)) {
+            gcjLat = TARGET_GCJ_LAT;
+            gcjLng = TARGET_GCJ_LNG;
+            tvTag.setText("预设");
         } else {
-            v0_1 = 1;
+            gcjLat = Double.longBitsToDouble(sp.getLong(K_LAT, Double.doubleToLongBits(TARGET_GCJ_LAT)));
+            gcjLng = Double.longBitsToDouble(sp.getLong(K_LNG, Double.doubleToLongBits(TARGET_GCJ_LNG)));
+            String label = sp.getString(K_FAV_LAST, "");
+            tvTag.setText(TextUtils.isEmpty(label) ? "自定义" : label);
         }
-        return v0_1;
+        double[] wgs = Coordinates.gcj2wgs(gcjLat, gcjLng);
+        wgsLat = wgs[0];
+        wgsLng = wgs[1];
     }
 
-    private android.view.View buildUi()
-    {
-        android.widget.ScrollView v1_1 = new android.widget.ScrollView(this);
-        v1_1.setBackgroundColor(com.example.mockloc.MainActivity.COLOR_BG);
-        v1_1.setFillViewport(1);
-        com.example.mockloc.MainActivity$3 v3_3 = new android.widget.LinearLayout(this);
-        v3_3.setOrientation(1);
-        v3_3.setPadding(this.dp(18), this.dp(24), this.dp(18), this.dp(24));
-        v1_1.addView(v3_3, new android.view.ViewGroup$LayoutParams(-1, -2));
-        android.widget.Button v5_15 = new android.widget.TextView(this);
-        v5_15.setText("\u6a21\u62df\u5b9a\u4f4d");
-        v5_15.setTextSize(2, 1103101952);
-        android.widget.Button v8_16 = com.example.mockloc.MainActivity.COLOR_TEXT;
-        v5_15.setTextColor(v8_16);
-        v5_15.setTypeface(0, 1);
-        v3_3.addView(v5_15);
-        android.widget.Button v5_33 = new android.widget.TextView(this);
-        v5_33.setText("\u70b9\u4e00\u4e0b\u300c\u542f\u52a8\u300d\uff0c\u624b\u673a\u5b9a\u4f4d\u5c31\u56fa\u5b9a\u5728\u4e0b\u65b9\u7684\u70b9");
-        v5_33.setTextSize(2, 1095761920);
-        int v12 = com.example.mockloc.MainActivity.COLOR_SUB;
-        v5_33.setTextColor(v12);
-        int v13_3 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v13_3.topMargin = this.dp(4);
-        v3_3.addView(v5_33, v13_3);
-        android.widget.Button v5_35 = new android.widget.LinearLayout(this);
-        v5_35.setOrientation(1);
-        int v13_5 = new android.graphics.drawable.GradientDrawable();
-        v13_5.setColor(-1);
-        v13_5.setCornerRadius(((float) this.dp(14)));
-        v5_35.setBackground(v13_5);
-        v5_35.setPadding(this.dp(16), this.dp(16), this.dp(16), this.dp(16));
-        com.example.mockloc.MainActivity$6 v2_58 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v2_58.topMargin = this.dp(18);
-        v3_3.addView(v5_35, v2_58);
-        com.example.mockloc.MainActivity$6 v2_60 = new android.widget.LinearLayout(this);
-        v2_60.setOrientation(0);
-        v5_35.addView(v2_60);
-        android.widget.Button v10_25 = new android.widget.TextView(this);
-        v10_25.setText("\u76ee\u6807\u4f4d\u7f6e");
-        v10_25.setTextSize(2, 1095761920);
-        v10_25.setTextColor(v12);
-        v2_60.addView(v10_25, new android.widget.LinearLayout$LayoutParams(0, -2, 1065353216));
-        android.widget.Button v10_27 = new android.widget.TextView(this);
-        this.tvTag = v10_27;
-        v10_27.setText("\u9884\u8bbe");
-        this.tvTag.setTextSize(2, 1093664768);
-        int v13_0 = com.example.mockloc.MainActivity.COLOR_BLUE;
-        this.tvTag.setTextColor(v13_0);
-        android.widget.Button v10_3 = new android.graphics.drawable.GradientDrawable();
-        v10_3.setColor(android.graphics.Color.rgb(232, 240, 255));
-        v10_3.setCornerRadius(((float) this.dp(6)));
-        this.tvTag.setBackground(v10_3);
-        this.tvTag.setPadding(this.dp(7), this.dp(2), this.dp(7), this.dp(2));
-        v2_60.addView(this.tvTag);
-        com.example.mockloc.MainActivity$6 v2_1 = new android.widget.TextView(this);
-        this.tvTarget = v2_1;
-        v2_1.setTextSize(2, 1101529088);
-        this.tvTarget.setTextColor(v8_16);
-        this.tvTarget.setTypeface(0, 1);
-        this.tvTarget.setTextIsSelectable(1);
-        com.example.mockloc.MainActivity$6 v2_6 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v2_6.topMargin = this.dp(6);
-        v5_35.addView(this.tvTarget, v2_6);
-        com.example.mockloc.MainActivity$6 v2_8 = new android.widget.TextView(this);
-        v2_8.setText("GCJ-02 \u00b7 \u9ad8\u5fb7 / \u817e\u8baf / \u5fae\u4fe1\u5730\u56fe\u4e0a\u663e\u793a\u7684\u5750\u6807");
-        v2_8.setTextSize(2, 1094189056);
-        v2_8.setTextColor(v12);
-        android.widget.Button v8_3 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v8_3.topMargin = this.dp(3);
-        v5_35.addView(v2_8, v8_3);
-        com.example.mockloc.MainActivity$6 v2_10 = new android.view.View(this);
-        v2_10.setBackgroundColor(com.example.mockloc.MainActivity.COLOR_LINE);
-        android.widget.Button v8_7 = new android.widget.LinearLayout$LayoutParams(-1, this.dp(1));
-        v8_7.topMargin = this.dp(14);
-        v8_7.bottomMargin = this.dp(12);
-        v5_35.addView(v2_10, v8_7);
-        com.example.mockloc.MainActivity$6 v2_12 = new android.widget.TextView(this);
-        v2_12.setText("\u5b9e\u9645\u6ce8\u5165\u7cfb\u7edf\uff08WGS-84\uff09");
-        v2_12.setTextSize(2, 1094713344);
-        v2_12.setTextColor(v12);
-        v5_35.addView(v2_12);
-        com.example.mockloc.MainActivity$6 v2_14 = new android.widget.TextView(this);
-        this.tvWgs = v2_14;
-        v2_14.setTextSize(2, 1096810496);
-        this.tvWgs.setTextColor(android.graphics.Color.rgb(70, 78, 90));
-        this.tvWgs.setTextIsSelectable(1);
-        com.example.mockloc.MainActivity$6 v2_18 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v2_18.topMargin = this.dp(4);
-        v5_35.addView(this.tvWgs, v2_18);
-        com.example.mockloc.MainActivity$6 v2_20 = new android.widget.TextView(this);
-        v2_20.setText("\u7cfb\u7edf\u6309 WGS-84 \u63a5\u6536\uff0c\u9ad8\u5fb7\u7b49\u5730\u56fe\u4f1a\u81ea\u884c\u504f\u79fb\u56de GCJ-02\uff0c\u843d\u70b9\u5373\u4e0a\u65b9\u76ee\u6807\u70b9");
-        v2_20.setTextSize(2, 1093664768);
-        v2_20.setTextColor(v12);
-        v2_20.setLineSpacing(((float) this.dp(2)), 1065353216);
-        android.widget.Button v10_17 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v10_17.topMargin = this.dp(6);
-        v5_35.addView(v2_20, v10_17);
-        com.example.mockloc.MainActivity$6 v2_22 = new android.widget.Button(this);
-        this.btnRun = v2_22;
-        v2_22.setText("\u542f \u52a8");
-        this.btnRun.setAllCaps(0);
-        this.btnRun.setTextSize(2, 1099431936);
-        this.btnRun.setTextColor(-1);
-        com.example.mockloc.MainActivity$6 v2_27 = new android.graphics.drawable.GradientDrawable();
-        v2_27.setColor(v13_0);
-        v2_27.setCornerRadius(((float) this.dp(12)));
-        this.btnRun.setBackground(v2_27);
-        com.example.mockloc.MainActivity$6 v2_29 = new android.widget.LinearLayout$LayoutParams(-1, this.dp(58));
-        v2_29.topMargin = this.dp(20);
-        v3_3.addView(this.btnRun, v2_29);
-        com.example.mockloc.MainActivity$6 v2_31 = new android.widget.TextView(this);
-        this.tvStatus = v2_31;
-        v2_31.setText("\u672a\u542f\u52a8");
-        this.tvStatus.setTextSize(2, 1095761920);
-        this.tvStatus.setTextColor(v12);
-        this.tvStatus.setLineSpacing(((float) this.dp(2)), 1065353216);
-        com.example.mockloc.MainActivity$6 v2_36 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v2_36.topMargin = this.dp(12);
-        v3_3.addView(this.tvStatus, v2_36);
-        com.example.mockloc.MainActivity$6 v2_38 = new android.widget.TextView(this);
-        this.tvCheck = v2_38;
-        v2_38.setTextSize(2, 1094713344);
-        this.tvCheck.setTextColor(v12);
-        this.tvCheck.setLineSpacing(((float) this.dp(2)), 1065353216);
-        com.example.mockloc.MainActivity$6 v2_43 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v2_43.topMargin = this.dp(10);
-        v3_3.addView(this.tvCheck, v2_43);
-        com.example.mockloc.MainActivity$6 v2_45 = new android.widget.LinearLayout(this);
-        v2_45.setOrientation(0);
-        android.widget.Button v5_29 = new android.widget.LinearLayout$LayoutParams(-1, this.dp(42));
-        v5_29.topMargin = this.dp(16);
-        v3_3.addView(v2_45, v5_29);
-        android.widget.Button v5_31 = this.smallBtn("\u6539\u5750\u6807");
-        android.widget.Button v8_18 = this.smallBtn("\u6062\u590d\u9884\u8bbe");
-        android.widget.Button v10_21 = this.smallBtn("\u5f00\u53d1\u8005\u9009\u9879");
-        v2_45.addView(v5_31, new android.widget.LinearLayout$LayoutParams(0, -1, 1065353216));
-        v2_45.addView(v8_18, new android.widget.LinearLayout$LayoutParams(0, -1, 1065353216));
-        v2_45.addView(v10_21, new android.widget.LinearLayout$LayoutParams(0, -1, 1067030938));
-        com.example.mockloc.MainActivity$6 v2_47 = new android.widget.TextView(this);
-        v2_47.setText("\u9996\u6b21\u4f7f\u7528\u5fc5\u987b\u5148\u5f00\u6743\u9650\uff1a\u8bbe\u7f6e \u2192 \u7cfb\u7edf\u548c\u66f4\u65b0 \u2192 \u5f00\u53d1\u4eba\u5458\u9009\u9879 \u2192\u300c\u9009\u62e9\u6a21\u62df\u4f4d\u7f6e\u4fe1\u606f\u5e94\u7528\u300d\u2192 \u9009\u300c\u6a21\u62df\u5b9a\u4f4d\u300d\u3002\n\u8363\u8000\u9632\u6740\u540e\u53f0\uff1a\u8bbe\u7f6e \u2192 \u5e94\u7528\u548c\u670d\u52a1 \u2192 \u5e94\u7528\u542f\u52a8\u7ba1\u7406 \u2192 \u672c\u5e94\u7528 \u2192 \u6539\u4e3a\u624b\u52a8\u7ba1\u7406\uff08\u4e09\u9879\u5168\u5f00\uff09\u3002\n\u7528\u4e8e\u5fae\u4fe1\u5171\u4eab\u4f4d\u7f6e\uff1a\u5148\u70b9\u542f\u52a8 \u2192 \u5f7b\u5e95\u9000\u51fa\u5fae\u4fe1\uff08\u8bbe\u7f6e\u2192\u5e94\u7528\u2192\u5fae\u4fe1\u2192\u5f3a\u884c\u505c\u6b62\uff09\u2192 \u518d\u6253\u5f00\u5fae\u4fe1\u53d1\u8d77\u5171\u4eab\u3002\u987a\u5e8f\u53cd\u4e86\u4f1a\u5148\u62ff\u5230\u771f\u5b9e\u4f4d\u7f6e\u3002");
-        v2_47.setTextSize(2, 1094189056);
-        v2_47.setTextColor(v12);
-        v2_47.setLineSpacing(((float) this.dp(3)), 1065353216);
-        android.widget.LinearLayout$LayoutParams v4_16 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v4_16.topMargin = this.dp(16);
-        v3_3.addView(v2_47, v4_16);
-        this.btnRun.setOnClickListener(new com.example.mockloc.MainActivity$3(this));
-        v5_31.setOnClickListener(new com.example.mockloc.MainActivity$4(this));
-        v8_18.setOnClickListener(new com.example.mockloc.MainActivity$5(this));
-        v10_21.setOnClickListener(new com.example.mockloc.MainActivity$6(this));
-        return v1_1;
-    }
-
-    private int dp(int p2)
-    {
-        return Math.round((((float) p2) * this.getResources().getDisplayMetrics().density));
-    }
-
-    private boolean hasLocationPermission()
-    {
-        int v0_2;
-        if (this.checkSelfPermission("android.permission.ACCESS_FINE_LOCATION") != 0) {
-            v0_2 = 0;
+    private void applyPoint(double lat, double lng, String label) {
+        gcjLat = lat;
+        gcjLng = lng;
+        double[] wgs = Coordinates.gcj2wgs(lat, lng);
+        wgsLat = wgs[0];
+        wgsLng = wgs[1];
+        SharedPreferences.Editor ed = prefs().edit();
+        ed.putBoolean(K_CUSTOM, true);
+        ed.putLong(K_LAT, Double.doubleToLongBits(lat));
+        ed.putLong(K_LNG, Double.doubleToLongBits(lng));
+        ed.putString(K_FAV_LAST, label == null ? "" : label);
+        ed.apply();
+        tvTag.setText(TextUtils.isEmpty(label) ? "自定义" : label);
+        refreshPointViews();
+        if (running) {
+            inject();
+            tvStatus.setText("目标点已更新，定位已重新注入");
         } else {
-            v0_2 = 1;
-        }
-        return v0_2;
-    }
-
-    private void inject()
-    {
-        android.content.Intent v0_1 = new android.content.Intent(this, com.example.mockloc.MockService);
-        v0_1.setAction("com.example.mockloc.START");
-        v0_1.putExtra("lat", this.wgsLat);
-        v0_1.putExtra("lng", this.wgsLng);
-        this.startForegroundService(v0_1);
-        return;
-    }
-
-    private boolean isMockAppSelected()
-    {
-        android.location.LocationManager v1_2 = ((android.location.LocationManager) this.getSystemService("location"));
-        if (v1_2 != null) {
-            try {
-                v1_2.removeTestProvider("_mockloc_probe");
-                try {
-                    v1_2.addTestProvider("_mockloc_probe", 0, 0, 0, 0, 1, 1, 1, 1, 1);
-                    v1_2.removeTestProvider("_mockloc_probe");
-                    return 1;
-                } catch (Exception v0) {
-                    return 1;
-                }
-            } catch (android.location.LocationManager v2) {
-            } catch (Exception v0) {
-                return 0;
-            }
-            v1_2.addTestProvider("_mockloc_probe", 0, 0, 0, 0, 1, 1, 1, 1, 1);
-            v1_2.removeTestProvider("_mockloc_probe");
-            return 1;
-        } else {
-            return 0;
+            toast("目标点已更新");
         }
     }
 
-    private void loadPoint()
-    {
-        double[] v0_2 = this.getSharedPreferences("mockloc", 0);
-        if (!v0_2.getBoolean("custom", 0)) {
-            this.gcjLat = 28.011661;
-            this.gcjLng = 120.685782;
-            this.tvTag.setText("\u9884\u8bbe");
-        } else {
-            this.gcjLat = Double.longBitsToDouble(v0_2.getLong("gcj_lat", Double.doubleToLongBits(28.011661)));
-            this.gcjLng = Double.longBitsToDouble(v0_2.getLong("gcj_lng", Double.doubleToLongBits(120.685782)));
-            this.tvTag.setText("\u81ea\u5b9a\u4e49");
-        }
-        double[] v0_4 = com.example.mockloc.Coordinates.gcj2wgs(this.gcjLat, this.gcjLng);
-        this.wgsLat = v0_4[0];
-        this.wgsLng = v0_4[1];
-        return;
+    private void refreshPointViews() {
+        tvTarget.setText(Coordinates.fmt(gcjLat) + ", " + Coordinates.fmt(gcjLng));
+        long diff = Math.round(Coordinates.distanceMeters(gcjLat, gcjLng, wgsLat, wgsLng));
+        tvWgs.setText(Coordinates.fmt(wgsLat) + ", " + Coordinates.fmt(wgsLng)
+                + "   （两者相差 " + diff + " 米，属坐标系正常偏移）");
     }
 
-    private android.widget.EditText numField(String p3, String p4)
-    {
-        android.widget.EditText v0_1 = new android.widget.EditText(this);
-        v0_1.setHint(p3);
-        v0_1.setText(p4);
-        v0_1.setTextSize(2, 1098907648);
-        v0_1.setInputType(12290);
-        android.widget.LinearLayout$LayoutParams v3_1 = new android.widget.LinearLayout$LayoutParams(-1, -2);
-        v3_1.topMargin = this.dp(8);
-        v0_1.setLayoutParams(v3_1);
-        return v0_1;
-    }
-
-    private String readClipboard()
-    {
-        CharSequence v0_5 = ((android.content.ClipboardManager) this.getSystemService("clipboard"));
-        String v1 = "";
-        if ((v0_5 != null) && ((v0_5.hasPrimaryClip()) && (v0_5.getPrimaryClip() != null))) {
-            CharSequence v0_2 = v0_5.getPrimaryClip().getItemAt(0);
-            if (v0_2.getText() != null) {
-                v1 = v0_2.getText().toString();
-            }
-            return v1;
-        } else {
-            return "";
+    private void resetToPreset() {
+        prefs().edit().remove(K_CUSTOM).remove(K_FAV_LAST).apply();
+        loadPoint();
+        refreshPointViews();
+        toast("已恢复预设点");
+        if (running) {
+            inject();
+            tvStatus.setText("已切回预设点，定位已更新");
         }
     }
 
-    private void refreshPointViews()
-    {
-        this.tvTarget.setText(new StringBuilder().append(com.example.mockloc.Coordinates.fmt(this.gcjLat)).append(", ").append(com.example.mockloc.Coordinates.fmt(this.gcjLng)).toString());
-        this.tvWgs.setText(new StringBuilder().append(com.example.mockloc.Coordinates.fmt(this.wgsLat)).append(", ").append(com.example.mockloc.Coordinates.fmt(this.wgsLng)).append("   \uff08\u4e24\u8005\u76f8\u5dee ").append(Math.round(com.example.mockloc.Coordinates.distanceMeters(this.gcjLat, this.gcjLng, this.wgsLat, this.wgsLng))).append(" \u7c73\uff0c\u5c5e\u5750\u6807\u7cfb\u6b63\u5e38\u504f\u79fb\uff09").toString());
-        return;
-    }
+    // ----------------------------------------------------------- 坐标收藏
 
-    private void requestBatteryExemption()
-    {
-        try {
-            android.widget.Toast v0_2 = new android.content.Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS");
-            v0_2.setData(android.net.Uri.parse(new StringBuilder().append("package:").append(this.getPackageName()).toString()));
-            this.startActivity(v0_2);
-        } catch (android.widget.Toast v0) {
-            android.widget.Toast.makeText(this, "\u6253\u4e0d\u5f00\u7535\u6c60\u767d\u540d\u5355\u8bbe\u7f6e\uff1a\u8bf7\u5230 \u8bbe\u7f6e \u2192 \u7535\u6c60 \u2192 \u5e94\u7528\u8017\u7535\u7ba1\u7406 \u624b\u52a8\u653e\u884c", 1).show();
+    /** 读取收藏列表，每项为 "名称|lat|lng"。 */
+    private List<String> getFavorites() {
+        String raw = prefs().getString(K_FAVORITES, "");
+        List<String> list = new ArrayList<>();
+        if (TextUtils.isEmpty(raw)) return list;
+        for (String line : raw.split("\n")) {
+            if (!TextUtils.isEmpty(line) && line.contains("|")) list.add(line);
         }
-        return;
+        return list;
     }
 
-    private void resetToPreset()
-    {
-        this.getSharedPreferences("mockloc", 0).edit().remove("custom").apply();
-        this.loadPoint();
-        this.refreshPointViews();
-        android.widget.Toast.makeText(this, "\u5df2\u6062\u590d\u9884\u8bbe\u70b9", 0).show();
-        if (this.running) {
-            this.inject();
-            this.tvStatus.setText("\u5df2\u5207\u56de\u9884\u8bbe\u70b9\uff0c\u5b9a\u4f4d\u5df2\u66f4\u65b0");
+    private void saveFavorites(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String item : list) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(item);
         }
-        return;
+        prefs().edit().putString(K_FAVORITES, sb.toString()).apply();
     }
 
-    private void showEditDialog()
-    {
-        android.app.AlertDialog v0_1 = new android.widget.LinearLayout(this);
-        v0_1.setOrientation(1);
-        v0_1.setPadding(this.dp(22), this.dp(6), this.dp(22), 0);
-        android.widget.EditText v1_2 = new android.widget.TextView(this);
-        v1_2.setText("\u586b\u5730\u56fe\u4e0a\u770b\u5230\u7684\u5750\u6807\uff08GCJ-02\uff09\uff0cApp \u4f1a\u81ea\u52a8\u53cd\u7b97\u6210 WGS-84 \u6ce8\u5165\u3002");
-        v1_2.setTextSize(2, 1094713344);
-        v1_2.setTextColor(com.example.mockloc.MainActivity.COLOR_SUB);
-        v1_2.setLineSpacing(((float) this.dp(2)), 1065353216);
-        v0_1.addView(v1_2);
-        android.widget.EditText v1_6 = this.numField("\u7eac\u5ea6", com.example.mockloc.Coordinates.fmt(this.gcjLat));
-        android.widget.EditText v2_8 = this.numField("\u7ecf\u5ea6", com.example.mockloc.Coordinates.fmt(this.gcjLng));
-        v0_1.addView(v1_6);
-        v0_1.addView(v2_8);
-        android.app.AlertDialog v0_6 = new android.app.AlertDialog$Builder(this).setTitle("\u4fee\u6539\u76ee\u6807\u70b9").setView(v0_1).setPositiveButton("\u4fdd\u5b58", 0).setNegativeButton("\u53d6\u6d88", 0).setNeutralButton("\u7c98\u8d34", 0).create();
-        v0_6.setOnShowListener(new com.example.mockloc.MainActivity$7(this, v0_6, v1_6, v2_8));
-        v0_6.show();
-        return;
+    private static String favName(String line) {
+        return line.split("\\|")[0];
     }
 
-    private void showMockDialog()
-    {
-        new android.app.AlertDialog$Builder(this).setTitle("\u8fd8\u5dee\u4e00\u6b65\uff1a\u628a\u672c\u5e94\u7528\u8bbe\u4e3a\u6a21\u62df\u4f4d\u7f6e\u5e94\u7528").setMessage("\u7cfb\u7edf\u7684\u5019\u9009\u5217\u8868\u53ea\u6536\u5f55\u5728\u6e05\u5355\u91cc\u58f0\u660e\u4e86\u6a21\u62df\u4f4d\u7f6e\u6743\u9650\u7684\u5e94\u7528\uff0c\u672c\u7248\u5df2\u8865\u4e0a\u3002\u5982\u679c\u5217\u8868\u91cc\u4ecd\u770b\u4e0d\u5230\u300c\u6a21\u62df\u5b9a\u4f4d\u300d\uff1a\n\n1. \u9000\u51fa\u8bbe\u7f6e\uff0c\u91cd\u65b0\u8fdb\u4e00\u6b21\uff08\u5217\u8868\u6709\u7f13\u5b58\uff09\n2. \u8fd8\u662f\u4e0d\u884c\u5c31\u91cd\u542f\u624b\u673a\u540e\u518d\u770b\n\n\u8def\u5f84\uff1a\u8bbe\u7f6e \u2192 \u7cfb\u7edf\u548c\u66f4\u65b0 \u2192 \u5f00\u53d1\u4eba\u5458\u9009\u9879 \u2192\u300c\u9009\u62e9\u6a21\u62df\u4f4d\u7f6e\u4fe1\u606f\u5e94\u7528\u300d\u2192 \u9009\u300c\u6a21\u62df\u5b9a\u4f4d\u300d").setPositiveButton("\u53bb\u5f00\u53d1\u8005\u9009\u9879", new com.example.mockloc.MainActivity$2(this)).setNeutralButton("\u6211\u91cd\u88c5\u8fc7\uff0c\u518d\u8bd5\u4e00\u6b21", new com.example.mockloc.MainActivity$1(this)).setNegativeButton("\u53d6\u6d88", 0).show();
-        return;
+    /** 收藏入口：列出已有收藏，点选即用；可新增/删除。 */
+    private void showFavoritesDialog() {
+        final List<String> favs = getFavorites();
+        final String[] names = new String[favs.size() + 2];
+        for (int i = 0; i < favs.size(); i++) names[i] = favName(favs.get(i));
+        int n = favs.size();
+        names[n] = "＋ 收藏当前坐标";
+        names[n + 1] = "✎ 管理收藏（删除）";
+
+        new AlertDialog.Builder(this)
+                .setTitle("坐标收藏")
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which < favs.size()) {
+                            String[] parts = favs.get(which).split("\\|");
+                            try {
+                                double lat = Double.parseDouble(parts[1]);
+                                double lng = Double.parseDouble(parts[2]);
+                                applyPoint(lat, lng, parts[0]);
+                            } catch (Exception e) {
+                                toast("该收藏数据损坏");
+                            }
+                        } else if (which == favs.size()) {
+                            promptSaveCurrent();
+                        } else {
+                            showManageFavorites();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    private android.widget.Button smallBtn(String p4)
-    {
-        android.widget.Button v0_1 = new android.widget.Button(this);
-        v0_1.setText(p4);
-        v0_1.setAllCaps(0);
-        v0_1.setTextSize(2, 1095237632);
-        v0_1.setTextColor(android.graphics.Color.rgb(60, 68, 80));
-        android.graphics.drawable.GradientDrawable v4_3 = new android.graphics.drawable.GradientDrawable();
-        v4_3.setColor(-1);
-        v4_3.setCornerRadius(((float) this.dp(10)));
-        v0_1.setBackground(v4_3);
-        return v0_1;
+    /** 把当前坐标命名收藏。 */
+    private void promptSaveCurrent() {
+        final EditText nameInput = new EditText(this);
+        nameInput.setHint("给这个位置起个名字，如：公司");
+        new AlertDialog.Builder(this)
+                .setTitle("收藏当前坐标")
+                .setMessage("将收藏 " + Coordinates.fmt(gcjLat) + ", " + Coordinates.fmt(gcjLng))
+                .setView(nameInput)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        String name = nameInput.getText().toString().trim();
+                        if (TextUtils.isEmpty(name)) {
+                            toast("请输入名称");
+                            return;
+                        }
+                        List<String> favs = getFavorites();
+                        String entry = name + "|" + Coordinates.fmt(gcjLat) + "|" + Coordinates.fmt(gcjLng);
+                        // 同名覆盖
+                        boolean replaced = false;
+                        for (int i = 0; i < favs.size(); i++) {
+                            if (favName(favs.get(i)).equals(name)) {
+                                favs.set(i, entry);
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) favs.add(entry);
+                        saveFavorites(favs);
+                        prefs().edit().putString(K_FAV_LAST, name).apply();
+                        toast(replaced ? "已更新收藏「" + name + "」" : "已收藏「" + name + "」");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    private void start()
-    {
-        if (this.hasLocationPermission()) {
-            if (this.isMockAppSelected()) {
-                if ((android.os.Build$VERSION.SDK_INT >= 33) && (this.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0)) {
-                    this.requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}), 101);
-                }
-                this.inject();
-                this.updateCheck();
-                this.verifyInjection();
-                this.running = 1;
-                this.btnRun.setText("\u505c \u6b62");
-                String[] v0_5 = new android.graphics.drawable.GradientDrawable();
-                v0_5.setColor(com.example.mockloc.MainActivity.COLOR_RED);
-                v0_5.setCornerRadius(((float) this.dp(12)));
-                this.btnRun.setBackground(v0_5);
-                this.tvStatus.setTextColor(com.example.mockloc.MainActivity.COLOR_BLUE);
-                this.tvStatus.setText(new StringBuilder().append("\u5df2\u5728\u8fd0\u884c\uff0c\u5b9a\u4f4d\u9501\u5b9a\u5728 ").append(com.example.mockloc.Coordinates.fmt(this.gcjLat)).append(", ").append(com.example.mockloc.Coordinates.fmt(this.gcjLng)).append("\n\u82e5\u5730\u56fe\u6ca1\u53cd\u5e94\uff0c\u68c0\u67e5\u662f\u5426\u5df2\u628a\u672c\u5e94\u7528\u8bbe\u4e3a\u300c\u6a21\u62df\u4f4d\u7f6e\u4fe1\u606f\u5e94\u7528\u300d\u3002").toString());
-                return;
-            } else {
-                this.tvStatus.setTextColor(com.example.mockloc.MainActivity.COLOR_RED);
-                this.tvStatus.setText("\u672a\u9009\u4e2d\u300c\u6a21\u62df\u4f4d\u7f6e\u4fe1\u606f\u5e94\u7528\u300d\uff0c\u6ce8\u5165\u65e0\u6cd5\u751f\u6548");
-                this.updateCheck();
-                this.showMockDialog();
-                return;
-            }
-        } else {
-            this.requestPermissions(new String[] {"android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"}), 100);
-            this.tvStatus.setTextColor(com.example.mockloc.MainActivity.COLOR_RED);
-            this.tvStatus.setText("\u8bf7\u5141\u8bb8\u5b9a\u4f4d\u6743\u9650\uff0c\u7136\u540e\u518d\u70b9\u4e00\u6b21\u300c\u542f\u52a8\u300d");
-            this.updateCheck();
+    /** 删除收藏。 */
+    private void showManageFavorites() {
+        final List<String> favs = getFavorites();
+        if (favs.isEmpty()) {
+            toast("还没有收藏");
             return;
         }
+        final String[] names = new String[favs.size()];
+        for (int i = 0; i < favs.size(); i++) names[i] = favName(favs.get(i));
+        new AlertDialog.Builder(this)
+                .setTitle("删除收藏（点哪一项删哪一项）")
+                .setItems(names, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        String removed = favName(favs.get(which));
+                        favs.remove(which);
+                        saveFavorites(favs);
+                        toast("已删除「" + removed + "」");
+                    }
+                })
+                .setNegativeButton("返回", null)
+                .show();
     }
 
-    private void stop()
-    {
-        android.widget.TextView v0_5 = new android.content.Intent(this, com.example.mockloc.MockService);
-        v0_5.setAction("com.example.mockloc.STOP");
+    // ----------------------------------------------------------- 修改坐标
+
+    private EditText numField(String hint, String value) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setText(value);
+        et.setTextSize(16);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+                | android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(8);
+        et.setLayoutParams(lp);
+        return et;
+    }
+
+    private void showEditDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(6), dp(22), 0);
+        TextView hint = new TextView(this);
+        hint.setText("填地图上看到的坐标（GCJ-02），App 会自动反算成 WGS-84 注入。");
+        hint.setTextSize(12);
+        hint.setTextColor(COLOR_SUB);
+        hint.setLineSpacing(dp(2), 1f);
+        box.addView(hint);
+        final EditText etLat = numField("纬度", Coordinates.fmt(gcjLat));
+        final EditText etLng = numField("经度", Coordinates.fmt(gcjLng));
+        box.addView(etLat);
+        box.addView(etLng);
+
+        new AlertDialog.Builder(this)
+                .setTitle("修改目标点")
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        try {
+                            double lat = Double.parseDouble(etLat.getText().toString().trim());
+                            double lng = Double.parseDouble(etLng.getText().toString().trim());
+                            if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+                                toast("纬度需 -90~90，经度需 -180~180");
+                                return;
+                            }
+                            applyPoint(lat, lng, "自定义");
+                        } catch (Exception e) {
+                            toast("解析失败，请检查输入");
+                        }
+                    }
+                })
+                .setNeutralButton("粘贴", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        String clip = readClipboard();
+                        String[] nums = clip.split("[,，\\s]+");
+                        if (nums.length >= 2) {
+                            try {
+                                etLat.setText(nums[0].trim());
+                                etLng.setText(nums[1].trim());
+                            } catch (Exception ignored) { }
+                        } else {
+                            toast("剪贴板里没有坐标");
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private String readClipboard() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                && cm.getPrimaryClip().getItemCount() > 0
+                && cm.getPrimaryClip().getItemAt(0).getText() != null) {
+            return cm.getPrimaryClip().getItemAt(0).getText().toString();
+        }
+        return "";
+    }
+
+    // ------------------------------------------------------------- 启动/停止
+
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == 0;
+    }
+
+    private boolean batteryExempted() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private boolean isMockAppSelected() {
+        LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm == null) return false;
         try {
-            this.startService(v0_5);
-        } catch (android.widget.TextView v0) {
-            this.stopService(new android.content.Intent(this, com.example.mockloc.MockService));
-        }
-        this.running = 0;
-        this.btnRun.setText("\u542f \u52a8");
-        android.widget.TextView v0_4 = new android.graphics.drawable.GradientDrawable();
-        v0_4.setColor(com.example.mockloc.MainActivity.COLOR_BLUE);
-        v0_4.setCornerRadius(((float) this.dp(12)));
-        this.btnRun.setBackground(v0_4);
-        this.tvStatus.setTextColor(com.example.mockloc.MainActivity.COLOR_SUB);
-        this.tvStatus.setText("\u5df2\u505c\u6b62");
-        return;
-    }
-
-    private void updateCheck()
-    {
-        String v5_0;
-        int v0_0 = this.hasLocationPermission();
-        int v1_0 = this.isMockAppSelected();
-        int v2_0 = this.batteryExempted();
-        android.widget.TextView v3_3 = new StringBuilder();
-        StringBuilder vtmp4 = v3_3.append("\u81ea\u68c0\u3000\u5b9a\u4f4d\u6743\u9650\uff1a");
-        if (v0_0 == 0) {
-            v5_0 = "\u672a\u5141\u8bb8";
-        } else {
-            v5_0 = "\u5df2\u5141\u8bb8";
-        }
-        String v5_1;
-        vtmp4.append(v5_0);
-        StringBuilder vtmp6 = v3_3.append("\u3000\uff5c\u3000\u6a21\u62df\u4f4d\u7f6e\u5e94\u7528\uff1a");
-        if (v1_0 == 0) {
-            v5_1 = "\u672a\u9009\u4e2d";
-        } else {
-            v5_1 = "\u5df2\u9009\u4e2d";
-        }
-        String v5_2;
-        vtmp6.append(v5_1);
-        StringBuilder vtmp8 = v3_3.append("\n\u7535\u6c60\u4f18\u5316\u767d\u540d\u5355\uff1a");
-        if (v2_0 == 0) {
-            v5_2 = "\u672a\u52a0\u5165\uff08\u8363\u8000\u4f1a\u6740\u6389\u6ce8\u5165\uff09";
-        } else {
-            v5_2 = "\u5df2\u52a0\u5165\uff08\u9632\u6740\u540e\u53f0\uff09";
-        }
-        vtmp8.append(v5_2);
-        if ((v0_0 == 0) || ((v1_0 == 0) || (v2_0 == 0))) {
-            if (v0_0 != 0) {
-                if (v1_0 != 0) {
-                    v3_3.append("\n\u70b9\u300c\u542f\u52a8\u300d\u540e\u4f1a\u5f39\u51fa\u7535\u6c60\u767d\u540d\u5355\u7533\u8bf7\uff0c\u9009\u300c\u5141\u8bb8\u300d");
-                } else {
-                    v3_3.append("\n\u8bf7\u5230 \u5f00\u53d1\u8005\u9009\u9879 \u2192\u300c\u9009\u62e9\u6a21\u62df\u4f4d\u7f6e\u4fe1\u606f\u5e94\u7528\u300d\u2192 \u9009\u300c\u6a21\u62df\u5b9a\u4f4d\u300d");
-                }
-            } else {
-                v3_3.append("\n\u8bf7\u70b9\u300c\u542f\u52a8\u300d\uff0c\u7cfb\u7edf\u4f1a\u5f39\u6743\u9650\u7533\u8bf7\uff0c\u9009\u300c\u59cb\u7ec8\u5141\u8bb8\u300d");
+            try { lm.removeTestProvider("_mockloc_probe"); } catch (Exception ignored) { }
+            try {
+                lm.addTestProvider("_mockloc_probe", false, false, false, false,
+                        true, true, true, 1, 1);
+                lm.removeTestProvider("_mockloc_probe");
+                return true;
+            } catch (Exception e) {
+                return true; // 多数机型能 add 即代表已选中
             }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void inject() {
+        Intent intent = new Intent(this, MockService.class);
+        intent.setAction(MockService.ACTION_START);
+        intent.putExtra(MockService.EXTRA_LAT, wgsLat);
+        intent.putExtra(MockService.EXTRA_LNG, wgsLng);
+        startForegroundService(intent);
+    }
+
+    private void start() {
+        if (!hasLocationPermission()) {
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION}, 100);
+            tvStatus.setTextColor(COLOR_RED);
+            tvStatus.setText("请允许定位权限，然后再点一次「启动」");
+            updateCheck();
+            return;
+        }
+        if (!isMockAppSelected()) {
+            tvStatus.setTextColor(COLOR_RED);
+            tvStatus.setText("未选中「模拟位置信息应用」，注入无法生效");
+            updateCheck();
+            showMockDialog();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != 0) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 101);
+        }
+        inject();
+        updateCheck();
+        verifyInjection();
+        running = true;
+        btnRun.setText("停 止");
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(COLOR_RED);
+        bg.setCornerRadius(dp(12));
+        btnRun.setBackground(bg);
+        tvStatus.setTextColor(COLOR_BLUE);
+        tvStatus.setText("已在运行，定位锁定在 " + Coordinates.fmt(gcjLat) + ", "
+                + Coordinates.fmt(gcjLng) + "\n若地图没反应，检查是否已把本应用设为「模拟位置信息应用」。");
+    }
+
+    private void stop() {
+        Intent intent = new Intent(this, MockService.class);
+        intent.setAction(MockService.ACTION_STOP);
+        try {
+            startService(intent);
+        } catch (Exception e) {
+            stopService(new Intent(this, MockService.class));
+        }
+        running = false;
+        btnRun.setText("启 动");
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(COLOR_BLUE);
+        bg.setCornerRadius(dp(12));
+        btnRun.setBackground(bg);
+        tvStatus.setTextColor(COLOR_SUB);
+        tvStatus.setText("已停止");
+    }
+
+    private void verifyInjection() {
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!running) return;
+                LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+                if (lm == null) return;
+                List<String> providers = new ArrayList<>();
+                providers.add("gps");
+                providers.add("network");
+                providers.add("fused");
+                try {
+                    for (String p : lm.getAllProviders()) {
+                        if (p != null && !providers.contains(p)) providers.add(p);
+                    }
+                } catch (Exception ignored) { }
+                Location loc = null;
+                for (String p : providers) {
+                    try {
+                        loc = lm.getLastKnownLocation(p);
+                    } catch (Exception ignored) { }
+                    if (loc != null) break;
+                }
+                if (loc == null) {
+                    tvStatus.setTextColor(COLOR_RED);
+                    tvStatus.setText("已下指令，但系统暂未回读到注入值。\n地图仍不动的话，基本就是没选上「模拟位置信息应用」。");
+                    return;
+                }
+                double diff = Coordinates.distanceMeters(wgsLat, wgsLng,
+                        loc.getLatitude(), loc.getLongitude());
+                if (diff >= 500) {
+                    tvStatus.setTextColor(COLOR_RED);
+                    tvStatus.setText("回读值与目标相差 " + Math.round(diff) + " 米，注入可能被系统拦截。\n回读："
+                            + Coordinates.fmt(loc.getLatitude()) + ", " + Coordinates.fmt(loc.getLongitude()));
+                } else {
+                    tvStatus.setTextColor(COLOR_GREEN);
+                    tvStatus.setText("注入成功　系统回读 " + Coordinates.fmt(loc.getLatitude())
+                            + ", " + Coordinates.fmt(loc.getLongitude())
+                            + "\n已接管 provider：" + MockService.LAST_PROVIDERS
+                            + "\n若微信仍不跟随，说明它读的定位源没被接管，把这一行发我。");
+                }
+            }
+        }, 2200);
+    }
+
+    // ------------------------------------------------------------- 自检/设置
+
+    private void updateCheck() {
+        boolean locOk = hasLocationPermission();
+        boolean mockOk = isMockAppSelected();
+        boolean battOk = batteryExempted();
+        StringBuilder sb = new StringBuilder();
+        sb.append("自检　定位权限：").append(locOk ? "已允许" : "未允许");
+        sb.append("　｜　模拟位置应用：").append(mockOk ? "已选中" : "未选中");
+        sb.append("\n电池优化白名单：")
+                .append(battOk ? "已加入（防杀后台）" : "未加入（荣耀会杀掉注入）");
+        if (!locOk) {
+            sb.append("\n请点「启动」，系统会弹权限申请，选「始终允许」");
+        } else if (!mockOk) {
+            sb.append("\n请到 开发者选项 →「选择模拟位置信息应用」→ 选「模拟定位」");
+        } else if (!battOk) {
+            sb.append("\n点「启动」后会弹出电池白名单申请，选「允许」");
         } else {
-            v3_3.append("\n\u68c0\u67e5\u901a\u8fc7\uff0c\u53ef\u4ee5\u70b9\u300c\u542f\u52a8\u300d");
+            sb.append("\n检查通过，可以点「启动」");
         }
-        int v0_1;
-        this.tvCheck.setText(v3_3.toString());
-        android.widget.TextView v3_1 = this.tvCheck;
-        if ((v0_0 == 0) || ((v1_0 == 0) || (v2_0 == 0))) {
-            v0_1 = com.example.mockloc.MainActivity.COLOR_RED;
-        } else {
-            v0_1 = android.graphics.Color.rgb(38, 140, 100);
-        }
-        v3_1.setTextColor(v0_1);
-        return;
+        tvCheck.setText(sb.toString());
+        tvCheck.setTextColor((locOk && mockOk && battOk) ? COLOR_GREEN : COLOR_RED);
     }
 
-    private void verifyInjection()
-    {
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new com.example.mockloc.MainActivity$8(this), 2200);
-        return;
+    private void showMockDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("还差一步：把本应用设为模拟位置应用")
+                .setMessage("系统的候选列表只收录在清单里声明了模拟位置权限的应用，本版已补上。如果列表里仍看不到「模拟定位」：\n\n"
+                        + "1. 退出设置，重新进一次（列表有缓存）\n"
+                        + "2. 还是不行就重启手机后再看\n\n"
+                        + "路径：设置 → 系统和更新 → 开发人员选项 →「选择模拟位置信息应用」→ 选「模拟定位」")
+                .setPositiveButton("去开发者选项", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { openDeveloperOptions(); }
+                })
+                .setNeutralButton("我重装过，再试一次", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { updateCheck(); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
-    protected void onCreate(android.os.Bundle p1)
-    {
-        super.onCreate(p1);
-        this.setContentView(this.buildUi());
-        this.loadPoint();
-        this.refreshPointViews();
-        return;
-    }
-
-    protected void onResume()
-    {
-        super.onResume();
-        if (this.tvCheck != null) {
-            this.updateCheck();
+    private void openDeveloperOptions() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        } catch (Exception e) {
+            toast("打不开开发者选项：请手动到 设置 → 关于手机 连点版本号 7 次");
         }
-        return;
+    }
+
+    private void requestBatteryExemption() {
+        try {
+            Intent intent = new Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS");
+            intent.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception e) {
+            toast("打不开电池白名单设置：请到 设置 → 电池 → 应用耗电管理 手动放行");
+        }
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 }

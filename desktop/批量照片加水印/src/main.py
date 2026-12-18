@@ -1,564 +1,459 @@
 # -*- coding: utf-8 -*-
-"""批量照片水印 · PyQt5 版（按原版 v1.0.0 行为对齐）
+"""批量照片水印 · 图形界面（Tkinter，标准库自带）。
 
-- 打卡相机风格多行水印；字段名 / 冒号 / 内容都可改，可增删行
-- 字号倍率、底色不透明度、4 角位置，预览里可直接拖动水印块
-- 保留原文件名、已存在自动跳过、JPG/质量、停止按钮、进度条、拖拽导入
-- 内置微软雅黑（msyh.ttc / msyhbd.ttc）、EXIF 方向自动修正
-- --selftest：验字体内置、中文渲染、批量输出，写 wm_selftest.txt
-- 界面字号 A- / A+ 可调节并记忆（原版 QSS 12px 偏小，默认放大）
+布局对齐成品界面：左侧图片列表、中间实时预览、右侧「水印内容 / 样式 /
+批量与输出」三块，底部进度条。真正的参数计算在 photo_watermark_core.py，
+画字与存盘用可选依赖 Pillow（延迟导入，缺了给中文提示，不假装成功）。
 """
 from __future__ import annotations
 
-import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import photo_watermark_core as core
 
-try:
-    from PyQt5.QtCore import Qt, QThread, pyqtSignal, QPoint, QTimer
-    from PyQt5.QtGui import QFont, QFontDatabase, QImage, QPixmap, QPainter, QColor, QCursor, QDesktopServices
-    from PyQt5.QtWidgets import (
-        QApplication, QMainWindow, QWidget, QLabel, QPushButton, QFileDialog,
-        QListWidget, QListWidgetItem, QSlider, QSpinBox, QCheckBox, QComboBox,
-        QProgressBar, QVBoxLayout, QHBoxLayout, QFrame, QMessageBox, QGroupBox,
-        QToolButton, QLineEdit, QTextEdit,
-    )
-    from PyQt5.QtCore import QUrl
-except ImportError:
-    print("缺少 PyQt5，请先安装：pip install -r requirements.txt")
-    sys.exit(2)
+TITLE = "批量照片水印"
+TIP = "打卡相机风格 · 时间地点经纬度备注可改 · 批量自动处理"
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
-
-VERSION = "1.1.0"
+# ---------------------------------------------------------------- 界面字体
+# 注意：这里调的是「软件界面上的字」，不是水印块里的字（那个由样式区的字号滑杆管）。
+# 旧版直接用 Tk 默认字体（约 9~10pt），在高分屏 / 大显示屏上偏小看不清；
+# 现统一提到 12pt，并把大小记到用户目录，下次打开不会再莫名变小。
+UI_FONT_MIN, UI_FONT_MAX = 9, 20
+UI_FONT_DEFAULT = 12
+SETTINGS_PATH = Path.home() / ".批量照片水印" / "settings.json"
 
 
-# ---------------------------------------------------------------- 水印绘制（PIL）
-def _font(size: int, bold: bool = False):
-    p = core.font_bold_path() if bold else core.font_path()
-    if p.exists():
+def ui_family() -> str:
+    """挑一个能显示中文的字体族，挑不到就用系统默认。"""
+    try:
+        fam = set(tk.font.families())
+    except Exception:
+        fam = set()
+    for f in ("Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "Noto Sans SC",
+              "MiSans", "WenQuanYi Micro Hei", "PingFang SC", "SimHei", "DejaVu Sans"):
+        if f in fam:
+            return f
+    return "TkDefaultFont"
+
+
+def load_ui_font_size() -> int:
+    """读上次存的界面字号；文件坏/值越界一律退回默认。"""
+    try:
+        import json
+        v = int(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")).get("ui_font_size", UI_FONT_DEFAULT))
+        if UI_FONT_MIN <= v <= UI_FONT_MAX:
+            return v
+    except Exception:
+        pass
+    return UI_FONT_DEFAULT
+
+
+def save_ui_font_size(size: int) -> None:
+    """只存界面字号，不动其它设置；存不上也不影响使用。"""
+    try:
+        import json
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        old = {}
         try:
-            return ImageFont.truetype(str(p), size)
+            old = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return ImageFont.load_default()
+        old["ui_font_size"] = size
+        SETTINGS_PATH.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
-def draw_watermark(pil_img, rows, scale=core.SCALE_DEFAULT, alpha=core.ALPHA_DEFAULT,
-                   anchor=core.DEFAULT_POSITION, drag=None, badge=True, preview=False):
-    """在图片上画打卡相机风格水印块，返回 (新图, 块矩形)。EXIF 方向已在调用前修正。"""
-    img = pil_img.convert("RGB")
-    lines = core.build_lines(rows)
-    bw, bh = core.watermark_block_size(img.width, img.height, lines, scale)
-    x, y, bw, bh = core.anchor_rect(img.width, img.height, bw, bh, anchor, drag)
-    a = max(core.ALPHA_MIN, min(core.ALPHA_MAX, int(alpha)))
-    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+def apply_ui_font(size: int) -> None:
+    """把 Tk/ttk 的几套命名字体统一放大，已创建的控件会即时跟着变。"""
+    family = ui_family()
+    import tkinter.font as tkfont
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                 "TkFixedFont", "TkIconFont", "TkTooltipFont"):
+        try:
+            tkfont.nametofont(name).configure(family=family, size=size)
+        except Exception:
+            pass
+    try:
+        ttk.Style().configure(".", font=(family, size))
+    except Exception:
+        pass
+
+
+def find_font():
+    """优先中文字体，找不到就用 Pillow 自带字体（英文数字正常，中文会缺字）。"""
+    from PIL import ImageFont
+    for p in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf",
+              "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+              "/usr/share/fonts/wenquanyi/wqy-microhei.ttc"):
+        if Path(p).is_file():
+            return p
+    return None
+
+
+def load_font(px: int):
+    from PIL import ImageFont
+    f = find_font()
+    try:
+        return ImageFont.truetype(f, px) if f else ImageFont.load_default(size=px)
+    except Exception:
+        return ImageFont.load_default(size=px)
+
+
+def draw_watermark(src: str, rows: list[core.Row], style: core.Style,
+                   exif_date: str = ""):
+    """用 Pillow 在图片上画「深色半透明底 + 多行字段」水印块，返回 PIL.Image。"""
+    from PIL import Image, ImageDraw
+
+    im = Image.open(src).convert("RGB")
+    w, h = im.size
+    rs = core.fill_time(rows, src, exif_date)
+    lines = core.visible_lines(rs)
+    if not lines:
+        return im
+    px = style.font_size(w, h)
+    bw, bh = core.block_size(lines, px)
+    bw, bh = min(bw, w), min(bh, h)
+    x, y = core.anchor(style, w, h, bw, bh)
+
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
-    d.rounded_rectangle([x, y, x + bw, y + bh], radius=max(6, int(bw * 0.02)),
-                        fill=(18, 20, 26, int(255 * a / 100)))
-    fs = max(11, int(min(img.width, img.height) * 0.042 * scale * 0.62))
-    pad = int(fs * 0.6)
-    cy = y + pad
-    f = _font(fs)
-    for line in lines:
-        d.text((x + pad, cy), line, font=f, fill=(255, 255, 255, 245))
-        cy += int(fs * 1.5)
-    if badge:
-        bf = _font(max(10, int(fs * 0.8)), bold=True)
-        d.text((x + bw - pad - int(fs * 3.6), y + pad), "今日水印", font=bf,
-               fill=(255, 199, 51, 245))
-    out = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-    return out, (x, y, bw, bh)
+    alpha = style.bg_alpha()
+    d.rounded_rectangle([x, y, x + bw, y + bh], radius=max(4, px // 4),
+                        fill=(18, 20, 24, alpha))
+    font = load_font(px)
+    pad, gap = 14, px * 1.45
+    for i, line in enumerate(lines):
+        d.text((x + pad, y + pad + i * gap), line, font=font,
+               fill=(255, 255, 255, 255))
+    if style.badge:
+        bf = load_font(max(10, int(px * 0.72)))
+        d.text((x + bw - int(px * 5.2), y + bh - int(px * 1.25)),
+               "今日水印", font=bf, fill=(255, 210, 90, 235))
+    return Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
 
 
-def pil_to_qimage(pil_img):
-    img = pil_img.convert("RGB")
-    q = QImage(img.tobytes(), img.width, img.height, QImage.Format_RGB888)
-    return q.copy()
-
-
-# ---------------------------------------------------------------- QSS（原版样式，字号可放大）
-def make_qss(fs: int) -> str:
-    fs = max(core.UI_FS_MIN, min(core.UI_FS_MAX, int(fs)))
-    small = fs - 2
-    title = fs + 5
-    return f"""
-    QMainWindow, QWidget {{ background:#f5f6f8; font-family:'Microsoft YaHei',sans-serif; font-size:{fs}px; }}
-    QPushButton {{ background:#ffffff; color:#374151; border:1px solid #d8dce3;
-                   border-radius:7px; padding:7px 10px; font-size:{fs}px; }}
-    QPushButton:hover {{ background:#f0f3f9; border-color:#b9c2d0; }}
-    QPushButton#primary {{ background:#2563eb; color:#fff; border:none; font-weight:600; }}
-    QPushButton#primary:hover {{ background:#1d4ed8; }}
-    QPushButton#mini {{ padding:3px 8px; font-size:{small}px; border-style:dashed; min-width:24px; }}
-    QPushButton#mini:hover {{ background:#e8f0fe; border-color:#2563eb; }}
-    QGroupBox {{ font-weight:600; font-size:{fs}px; color:#4a4e57; border:1px solid #e2e5ea;
-                 border-radius:8px; margin-top:10px; padding-top:14px; background:#fff; }}
-    QGroupBox::title {{ subcontrol-origin:margin; left:10px; padding:0 4px; }}
-    QLineEdit, QTextEdit, QComboBox, QSpinBox {{ border:1px solid #d8dce3; border-radius:6px;
-                 padding:6px; background:#fff; font-size:{fs}px; }}
-    QLabel {{ font-size:{fs}px; color:#4a4e57; }}
-    QLabel#title {{ font-size:{title}px; font-weight:700; color:#2f3238; }}
-    QLabel#hint {{ font-size:{small}px; color:#9aa0aa; }}
-    QLabel#count {{ font-size:{small}px; color:#6b7280; }}
-    QListWidget {{ border:1px solid #d8dce3; border-radius:6px; background:#fff; font-size:{fs}px; }}
-    QProgressBar {{ border:1px solid #d8dce3; border-radius:6px; text-align:center;
-                    background:#fff; font-size:{small}px; }}
-    QProgressBar::chunk {{ background:#2563eb; border-radius:5px; }}
-    QSlider::groove:horizontal {{ height:5px; background:#e2e5ea; border-radius:3px; }}
-    QSlider::handle:horizontal {{ width:15px; height:15px; margin:-5px 0; border-radius:7px; background:#2563eb; }}
-    """
-
-
-# ---------------------------------------------------------------- 预览画布
-class Preview(QLabel):
-    """预览画布：支持鼠标拖动水印块调整位置。"""
-
-    moved = pyqtSignal(float, float)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAlignment(Qt.AlignCenter)
-        self.setMinimumSize(420, 340)
-        self.setStyleSheet("background:#1e1f26; border-radius:8px;")
-        self.setText("导入图片后显示预览")
-        self.setMouseTracking(True)
-        self.image = None            # PIL 原图
-        self.wm_rect = None          # 块在画布控件中的显示矩形，用于命中判断
-        self._wm_rect = None         # 水印块在原图上的矩形
-        self.img_pos = None          # (x, y, w, h) 缩放后的图片显示区
-        self._dragging = False
-        self._drag_pos = QPoint()
-        self.setAcceptDrops(True)
-
-    def set_image(self, pil_img, rect=None):
-        self.image = pil_img.convert("RGB") if pil_img else None
-        self._wm_rect = rect
-        self._redraw()
-
-    def _redraw(self):
-        if self.image is None:
-            self.setText("导入图片后显示预览")
-            self.setPixmap(QPixmap())
-            return
-        q = QImage(pil_to_qimage(self.image))
-        cw, ch = self.width(), self.height()
-        self.img_pos = None
-        pm = QPixmap.fromImage(q).scaled(cw, ch, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        sx, sy = pm.width() / self.image.width, pm.height() / self.image.height
-        ox, oy = (cw - pm.width()) // 2, (ch - pm.height()) // 2
-        self.img_pos = (ox, oy, sx, sy)
-        if self._wm_rect:
-            x, y, bw, bh = self._wm_rect
-            self.wm_rect = (ox + x * sx, oy + y * sy, bw * sx, bh * sy)
-            p = QPainter(pm)
-            p.fillRect(int(self.wm_rect[0]), int(self.wm_rect[1]),
-                       int(self.wm_rect[2]), int(self.wm_rect[3]), QColor(30, 32, 38, 150))
-            f = QFont("Microsoft YaHei", max(8, int(self.wm_rect[3] / 6)))
-            p.setFont(f); p.setPen(QColor(255, 255, 255))
-            p.drawText(int(self.wm_rect[0]) + 6, int(self.wm_rect[1]) + int(self.wm_rect[3] / 3),
-                       "今日水印")
-            p.end()
-        self.setPixmap(pm)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._redraw()
-
-    def mousePressEvent(self, e):
-        if self.wm_rect and e.button() == Qt.LeftButton:
-            x, y, w, h = self.wm_rect
-            if x <= e.pos().x() <= x + w and y <= e.pos().y() <= y + h:
-                self._dragging = True
-                self._drag_pos = e.pos()
-                self.setCursor(QCursor(Qt.ClosedHandCursor))
-
-    def mouseMoveEvent(self, e):
-        if self._dragging and self.img_pos:
-            ox, oy, sx, sy = self.img_pos
-            nx = (e.pos().x() - ox) / (self.image.width * sx) if sx else 0.5
-            ny = (e.pos().y() - oy) / (self.image.height * sy) if sy else 0.5
-            self.moved.emit(*core.clamp_drag(nx, ny))
-        elif self.wm_rect:
-            x, y, w, h = self.wm_rect
-            self.setCursor(QCursor(Qt.OpenHandCursor)
-                           if x <= e.pos().x() <= x + w and y <= e.pos().y() <= y + h
-                           else QCursor(Qt.ArrowCursor))
-
-    def mouseReleaseEvent(self, e):
-        self._dragging = False
-        self.setCursor(QCursor(Qt.ArrowCursor))
-
-
-# ---------------------------------------------------------------- 批量线程
-class Worker(QThread):
-    prog = pyqtSignal(int, int, str)
-    finished_one = pyqtSignal(str)
-
-    def __init__(self, files, outdir, rows, scale, alpha, anchor, drag, badge, fmt, quality):
-        super().__init__()
-        self.files, self.outdir = files, outdir
-        self.rows, self.scale, self.alpha = rows, scale, alpha
-        self.anchor, self.drag, self.badge = anchor, drag, badge
-        self.fmt, self.quality = fmt, quality
-        self._stop = False
-        self.ok = self.skip = self.fail = 0
-
-    def stop(self):
-        self._stop = True
-
-    def run(self):
-        total = len(self.files)
-        for i, src in enumerate(self.files):
-            if self._stop:
-                break
-            name = core.output_name(src, self.fmt)
-            dst = str(Path(self.outdir) / name)
-            if core.should_skip(dst):
-                self.skip += 1
-                self.prog.emit(i + 1, total, f"已存在跳过：{name}")
-                continue
-            try:
-                with Image.open(src) as im:
-                    img = ImageOps.exif_transpose(im)  # EXIF 方向自动修正
-                    out, _ = draw_watermark(img, self.rows, self.scale, self.alpha,
-                                            self.anchor, self.drag, self.badge)
-                    if self.fmt == "JPG":
-                        out.save(dst, "JPEG", quality=self.quality, subsampling=0)
-                    else:
-                        out.save(dst, "PNG")
-                self.ok += 1
-                self.prog.emit(i + 1, total, f"完成：{name}")
-            except Exception as ex:
-                self.fail += 1
-                self.prog.emit(i + 1, total, f"失败：{name} · {ex}")
-        self.finished_one.emit(
-            f"完成：成功 {self.ok}，已存在跳过 {self.skip}，失败 {self.fail}，结果已保存到输出目录")
-
-
-# ---------------------------------------------------------------- 主窗口
-class MainWindow(QMainWindow):
+class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{core.TITLE}  v{VERSION}")
-        self.resize(1320, 860)
-        self.rows = core.normalize_rows(core.DEFAULT_ROWS)
+        self.title(TITLE)
+        self.geometry("1240x800")
+        self.ui_size = load_ui_font_size()
+        apply_ui_font(self.ui_size)          # 必须在创建控件之前
+        self.option_add("*Font", (ui_family(), self.ui_size))
         self.files: list[str] = []
-        self.drag = None
-        self.ui_fs = core.read_ui_font_size()
-        self.worker = None
-        self._build_ui()
-        self.setStyleSheet(make_qss(self.ui_fs))
-        self.setAcceptDrops(True)
-        self._rebuild_rows()
-        self._refresh_preview()
+        self.rows = core.default_rows()
+        self.style = core.Style()
+        self.stop_flag = threading.Event()
+        self.preview_img = None
+        self._drag_start = None
 
-    # ---- 布局
-    def _build_ui(self):
-        c = QWidget(); self.setCentralWidget(c)
-        root = QVBoxLayout(c)
-        head = QHBoxLayout()
-        t = QLabel(core.TITLE); t.setObjectName("title")
-        s = QLabel(core.SUBTITLE); s.setObjectName("hint")
-        head.addWidget(t); head.addWidget(s); head.addStretch(1)
-        self.btn_font_dn = QPushButton("A-"); self.btn_font_dn.setObjectName("mini")
-        self.lbl_font = QLabel(f"{self.ui_fs}px")
-        self.btn_font_up = QPushButton("A+"); self.btn_font_up.setObjectName("mini")
-        self.btn_font_dn.clicked.connect(lambda: self._change_font(-1))
-        self.btn_font_up.clicked.connect(lambda: self._change_font(1))
-        head.addWidget(QLabel("界面字体")); head.addWidget(self.btn_font_dn)
-        head.addWidget(self.lbl_font); head.addWidget(self.btn_font_up)
-        root.addLayout(head)
+        head = ttk.Frame(self, padding=(12, 8))
+        head.pack(fill=tk.X)
+        titles = ttk.Frame(head); titles.pack(side=tk.LEFT)
+        ttk.Label(titles, text=TITLE, font=(ui_family(), self.ui_size + 3, "bold")).pack(anchor=tk.W)
+        ttk.Label(titles, text=TIP, foreground="#777").pack(anchor=tk.W)
+        # 界面字体大小：A- / A+，点一下即时生效并记住，避免「不知道怎么又变小了」
+        ctl = ttk.Frame(head); ctl.pack(side=tk.RIGHT)
+        ttk.Label(ctl, text="界面字体").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(ctl, text="A-", width=3, command=self.ui_font_down).pack(side=tk.LEFT)
+        self.ui_lab = ttk.Label(ctl, text=f"{self.ui_size}pt", width=6, anchor=tk.CENTER)
+        self.ui_lab.pack(side=tk.LEFT)
+        ttk.Button(ctl, text="A+", width=3, command=self.ui_font_up).pack(side=tk.LEFT)
 
-        body = QHBoxLayout()
-        body.addWidget(self._left_panel(), 2)
-        body.addWidget(self._center_panel(), 5)
-        body.addWidget(self._right_panel(), 4)
-        root.addLayout(body, 1)
+        body = ttk.Frame(self, padding=(12, 4))
+        body.pack(fill=tk.BOTH, expand=True)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
 
-        self.status = QLabel("就绪"); self.status.setObjectName("hint")
-        root.addWidget(self.status)
+        # ---- 左：图片列表
+        left = ttk.Frame(body, width=210)
+        left.grid(row=0, column=0, sticky=tk.NS, padx=(0, 8))
+        bar = ttk.Frame(left); bar.pack(fill=tk.X)
+        ttk.Button(bar, text="添加图片", command=self.add_images).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(bar, text="添加文件夹", command=self.add_folder).pack(side=tk.LEFT)
+        self.lst = tk.Listbox(left, selectmode=tk.EXTENDED)
+        self.lst.pack(fill=tk.BOTH, expand=True, pady=6)
+        ttk.Button(left, text="移除选中", command=self.remove_selected).pack(fill=tk.X)
+        self.count = ttk.Label(left, text="共 0 张")
+        self.count.pack(anchor=tk.W, pady=4)
 
-    def _change_font(self, d):
-        self.ui_fs = core.write_ui_font_size(self.ui_fs + d)
-        self.lbl_font.setText(f"{self.ui_fs}px")
-        self.setStyleSheet(make_qss(self.ui_fs))
+        # ---- 中：预览
+        mid = ttk.Frame(body)
+        mid.grid(row=0, column=1, sticky=tk.NSEW, padx=(0, 8))
+        self.canvas = tk.Canvas(mid, bg="#1c1e22", highlightthickness=0)
+        self.canvas.pack(fill=tk.BOTH, expand=True)
+        self.canvas.bind("<Configure>", lambda _e: self.refresh_preview())
+        self.canvas.bind("<ButtonPress-1>", self.on_drag_start)
+        self.canvas.bind("<B1-Motion>", self.on_drag_move)
+        self.hint = ttk.Label(mid, text="导入图片后显示预览", foreground="#666")
+        self.hint.pack(anchor=tk.W)
 
-    def _left_panel(self):
-        g = QGroupBox("图片列表（支持拖拽导入图片）")
-        v = QVBoxLayout(g)
-        self.lst = QListWidget(); self.lst.setSelectionMode(QListWidget.ExtendedSelection)
-        self.lst.currentRowChanged.connect(lambda _r: self._refresh_preview())
-        v.addWidget(self.lst, 1)
-        self.lbl_count = QLabel("共 0 张"); self.lbl_count.setObjectName("count")
-        v.addWidget(self.lbl_count)
-        h = QHBoxLayout()
-        b1 = QPushButton("添加图片"); b2 = QPushButton("添加文件夹")
-        b3 = QPushButton("移除选中")
-        b1.clicked.connect(self._add_images); b2.clicked.connect(self._add_folder)
-        b3.clicked.connect(self._remove_selected)
-        for b in (b1, b2, b3): h.addWidget(b)
-        v.addLayout(h)
-        tip = QLabel("只从导入列表里剔除选中的图片，不影响正在运行的软件。")
-        tip.setObjectName("hint"); tip.setWordWrap(True); v.addWidget(tip)
-        return g
+        # ---- 右：设置
+        right = ttk.Frame(body, width=430)
+        right.grid(row=0, column=2, sticky=tk.NS)
+        self.build_content(right)
+        self.build_style(right)
+        self.build_output(right)
 
-    def _center_panel(self):
-        g = QGroupBox("预览")
-        v = QVBoxLayout(g)
-        self.preview = Preview(); self.preview.moved.connect(self._on_drag)
-        v.addWidget(self.preview, 1)
-        h1 = QLabel("提示：修改内容/样式后预览实时更新"); h1.setObjectName("hint")
-        h2 = QLabel("可直接用鼠标拖动预览中的水印块调整位置"); h2.setObjectName("hint")
-        v.addWidget(h1); v.addWidget(h2)
-        return g
+        # ---- 底：进度
+        foot = ttk.Frame(self, padding=(12, 6))
+        foot.pack(fill=tk.X)
+        self.pbar = ttk.Progressbar(foot, maximum=100)
+        self.pbar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self.status = ttk.Label(foot, text="就绪", width=10)
+        self.status.pack(side=tk.LEFT)
+        ttk.Button(foot, text="停止", command=self.stop).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(self, text="提示：修改内容/样式后预览实时更新；可直接用鼠标拖动预览中的水印块调整位置；支持拖拽导入图片",
+                  foreground="#888", padding=(12, 2)).pack(anchor=tk.W)
 
-    def _right_panel(self):
-        w = QWidget(); v = QVBoxLayout(w)
-        self.g_rows = QGroupBox("水印内容（可增删行，字段名 / 冒号 / 内容都可改）")
-        self.row_layout = QVBoxLayout(self.g_rows)
-        self.btn_add_row = QPushButton("添加一行"); self.btn_add_row.setObjectName("mini")
-        self.btn_add_row.setToolTip("在末尾追加一行水印")
-        self.btn_add_row.clicked.connect(self._add_row)
-        self.row_layout.addWidget(self.btn_add_row)
-        v.addWidget(self.g_rows, 3)
+    # ------------------------------------------------------------ 界面字体
+    def set_ui_font(self, size):
+        size = max(UI_FONT_MIN, min(UI_FONT_MAX, int(size)))
+        self.ui_size = size
+        apply_ui_font(size)
+        self.ui_lab["text"] = f"{size}pt"
+        save_ui_font_size(size)
+        self.refresh_preview()
 
-        gs = QGroupBox("样式"); sv = QVBoxLayout(gs)
-        sv.addWidget(QLabel("字号（越大越醒目）"))
-        self.sld_scale = QSlider(Qt.Horizontal)
-        self.sld_scale.setRange(50, 300); self.sld_scale.setValue(100)
-        self.lbl_scale = QLabel("1.0x")
-        sh = QHBoxLayout(); sh.addWidget(self.sld_scale, 1); sh.addWidget(self.lbl_scale)
-        sv.addLayout(sh)
-        sv.addWidget(QLabel("水印底色（越深越遮光）"))
-        self.sld_alpha = QSlider(Qt.Horizontal)
-        self.sld_alpha.setRange(core.ALPHA_MIN, core.ALPHA_MAX)
-        self.sld_alpha.setValue(core.ALPHA_DEFAULT)
-        self.lbl_alpha = QLabel(f"底色不透明度 {core.ALPHA_DEFAULT}%")
-        ah = QHBoxLayout(); ah.addWidget(self.sld_alpha, 1); ah.addWidget(self.lbl_alpha)
-        sv.addLayout(ah)
-        sv.addWidget(QLabel("水印位置（也可在预览里直接拖动水印块）"))
-        self.cmb_pos = QComboBox()
-        for label, key in core.POSITIONS: self.cmb_pos.addItem(label, key)
-        self.cmb_pos.setCurrentIndex(3)
-        sv.addWidget(self.cmb_pos)
-        self.chk_badge = QCheckBox("显示右下角「今日水印」标识"); self.chk_badge.setChecked(True)
-        sv.addWidget(self.chk_badge)
-        self.sld_scale.valueChanged.connect(self._style_changed)
-        self.sld_alpha.valueChanged.connect(self._style_changed)
-        self.cmb_pos.currentIndexChanged.connect(self._style_changed)
-        self.chk_badge.stateChanged.connect(self._style_changed)
-        v.addWidget(gs)
+    def ui_font_up(self):
+        self.set_ui_font(self.ui_size + 1)
 
-        go = QGroupBox("批量与输出"); ov = QVBoxLayout(go)
-        ov.addWidget(QLabel("输出目录（保留原文件名，已存在自动跳过）"))
-        oh = QHBoxLayout()
-        self.edt_out = QLineEdit(str(Path.home() / "加水印结果"))
-        bb = QPushButton("选择输出目录"); bb.clicked.connect(self._pick_out)
-        oh.addWidget(self.edt_out, 1); oh.addWidget(bb); ov.addLayout(oh)
-        fh = QHBoxLayout()
-        self.cmb_fmt = QComboBox(); self.cmb_fmt.addItems(core.OUTPUT_FORMATS)
-        self.spn_quality = QSpinBox()
-        self.spn_quality.setRange(core.QUALITY_MIN, core.QUALITY_MAX)
-        self.spn_quality.setValue(core.QUALITY_DEFAULT)
-        fh.addWidget(QLabel("格式")); fh.addWidget(self.cmb_fmt)
-        fh.addWidget(QLabel("质量")); fh.addWidget(self.spn_quality)
-        ov.addLayout(fh)
-        bh = QHBoxLayout()
-        self.btn_run = QPushButton("批量添加水印"); self.btn_run.setObjectName("primary")
-        self.btn_stop = QPushButton("停止"); self.btn_stop.setEnabled(False)
-        self.btn_run.clicked.connect(self._start); self.btn_stop.clicked.connect(self._stop)
-        bh.addWidget(self.btn_run, 2); bh.addWidget(self.btn_stop, 1); ov.addLayout(bh)
-        self.bar = QProgressBar(); self.bar.setValue(0)
-        ov.addWidget(self.bar)
-        v.addWidget(go)
-        return w
+    def ui_font_down(self):
+        self.set_ui_font(self.ui_size - 1)
 
-    # ---- 水印行
-    def _rebuild_rows(self):
-        """按 self.rows 重建水印行输入区。"""
-        while self.row_layout.count() > 1:
-            it = self.row_layout.takeAt(0)
-            if it.widget(): it.widget().deleteLater()
-        self.row_edits = []
-        for i, (label, sep, value) in enumerate(self.rows):
-            h = QHBoxLayout()
-            e1 = QLineEdit(label); e1.setToolTip("字段名可修改")
-            e2 = QLineEdit(sep); e2.setMaximumWidth(46)
-            e2.setToolTip("分隔符可修改，例如：")
-            e3 = QTextEdit(value); e3.setFixedHeight(46)
-            d = QPushButton("×"); d.setObjectName("mini"); d.setToolTip("删除这一行")
-            for e in (e1, e2): e.textChanged.connect(self._rows_changed)
-            e3.textChanged.connect(self._rows_changed)
-            d.clicked.connect(lambda _c, idx=i: self._del_row(idx))
-            h.addWidget(e1, 2); h.addWidget(e2, 1); h.addWidget(e3, 5); h.addWidget(d)
-            self.row_layout.insertLayout(self.row_layout.count() - 1, h)
-            self.row_edits.append((e1, e2, e3))
+    # ------------------------------------------------------------ 水印内容
+    def build_content(self, parent):
+        g = ttk.LabelFrame(parent, text="水印内容（可增删行，字段名 / 冒号 / 内容都可改）", padding=8)
+        g.pack(fill=tk.X, pady=(0, 8))
+        self.row_frame = ttk.Frame(g); self.row_frame.pack(fill=tk.X)
+        ttk.Button(g, text="+ 添加一行", command=self.add_row).pack(anchor=tk.E, pady=(4, 0))
+        self.render_rows()
 
-    def _collect_rows(self):
-        return [(a.text(), b.text(), c.toPlainText()) for a, b, c in self.row_edits]
+    def render_rows(self):
+        for w in self.row_frame.winfo_children():
+            w.destroy()
+        for i, r in enumerate(self.rows):
+            f = ttk.Frame(self.row_frame); f.pack(fill=tk.X, pady=1)
+            lv = tk.StringVar(value=r.label)
+            cv = tk.StringVar(value=r.colon)
+            vv = tk.StringVar(value=r.value)
+            ttk.Entry(f, textvariable=lv, width=8).pack(side=tk.LEFT, padx=(0, 2))
+            ttk.Entry(f, textvariable=cv, width=3).pack(side=tk.LEFT, padx=(0, 2))
+            e = ttk.Entry(f, textvariable=vv)
+            e.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            ttk.Button(f, text="×", width=3,
+                       command=lambda k=i: self.del_row(k)).pack(side=tk.LEFT, padx=(2, 0))
+            def on_change(_e=None, k=i, a=lv, b=cv, c=vv):
+                self.rows = core.edit_row(self.rows, k, label=a.get(), colon=b.get(), value=c.get())
+                self.refresh_preview()
+            for var in (lv, cv, vv):
+                var.trace_add("write", lambda *_a, fn=on_change: fn())
 
-    def _rows_changed(self):
-        self.rows = core.normalize_rows(self._collect_rows())
-        self._refresh_preview()
-
-    def _add_row(self):
-        self.rows = core.add_row(self._collect_rows())
-        self._rebuild_rows(); self._refresh_preview()
-
-    def _del_row(self, i):
-        self.rows = core.remove_row(self._collect_rows(), i)
-        self._rebuild_rows(); self._refresh_preview()
-
-    # ---- 样式与预览
-    def _style(self):
-        return (self.sld_scale.value() / 100.0, self.sld_alpha.value(),
-                self.cmb_pos.currentData(), self.drag, self.chk_badge.isChecked())
-
-    def _style_changed(self, *_a):
-        self.lbl_scale.setText(f"{self.sld_scale.value() / 100:.1f}x")
-        self.lbl_alpha.setText(f"底色不透明度 {self.sld_alpha.value()}%")
-        self.drag = None
-        self._refresh_preview()
-
-    def _on_drag(self, x, y):
-        self.drag = core.clamp_drag(x, y)
-        self._refresh_preview()
-
-    def _refresh_preview(self):
-        r = self.lst.currentRow()
-        if r < 0 or r >= len(self.files):
-            self.preview.set_image(None)
-            return
+    def add_row(self):
         try:
-            with Image.open(self.files[r]) as im:
-                img = ImageOps.exif_transpose(im)
-                scale, alpha, anchor, drag, badge = self._style()
-                out, rect = draw_watermark(img, self.rows, scale, alpha, anchor, drag, badge)
-                self.preview.set_image(out, rect)
-        except Exception as ex:
-            self.status.setText(f"预览失败：{ex}")
+            self.rows = core.add_row(self.rows)
+            self.render_rows(); self.refresh_preview()
+        except ValueError as e:
+            messagebox.showwarning(TITLE, str(e))
 
-    # ---- 导入 / 输出
-    def _append_files(self, paths):
-        added = 0
+    def del_row(self, k):
+        self.rows = core.remove_row(self.rows, k)
+        self.render_rows(); self.refresh_preview()
+
+    # ------------------------------------------------------------ 样式
+    def build_style(self, parent):
+        g = ttk.LabelFrame(parent, text="样式", padding=8)
+        g.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(g, text="字号（越大越醒目）").pack(anchor=tk.W)
+        self.scale_lab = ttk.Label(g, text="1.0x")
+        self.scale_lab.pack(anchor=tk.E)
+        s1 = ttk.Scale(g, from_=0.5, to=3.0, value=1.0,
+                       command=self.on_scale)
+        s1.pack(fill=tk.X)
+        ttk.Label(g, text="水印底色（越深越遮光）").pack(anchor=tk.W)
+        self.shade_lab = ttk.Label(g, text="60%")
+        self.shade_lab.pack(anchor=tk.E)
+        s2 = ttk.Scale(g, from_=0, to=1, value=0.6,
+                       command=self.on_shade)
+        s2.pack(fill=tk.X)
+        ttk.Label(g, text="水印位置（也可在预览里直接拖动水印块）").pack(anchor=tk.W, pady=(6, 0))
+        self.pos = tk.StringVar(value="右下")
+        ttk.Combobox(g, textvariable=self.pos, values=core.POSITIONS,
+                     state="readonly").pack(fill=tk.X)
+        self.pos.trace_add("write", lambda *_a: (setattr(self.style, "position", self.pos.get()),
+                                                 setattr(self.style, "drag", None),
+                                                 self.refresh_preview()))
+        self.badge = tk.BooleanVar(value=True)
+        ttk.Checkbutton(g, text="显示右下角「今日水印」标识", variable=self.badge,
+                        command=self.on_badge).pack(anchor=tk.W, pady=(6, 0))
+
+    def on_scale(self, v):
+        self.style.scale = float(v)
+        self.scale_lab["text"] = f"{float(v):.1f}x"
+        self.refresh_preview()
+
+    def on_shade(self, v):
+        self.style.shade = float(v)
+        self.shade_lab["text"] = f"{int(float(v)*100)}%"
+        self.refresh_preview()
+
+    def on_badge(self):
+        self.style.badge = self.badge.get()
+        self.refresh_preview()
+
+    # ------------------------------------------------------------ 批量与输出
+    def build_output(self, parent):
+        g = ttk.LabelFrame(parent, text="批量与输出", padding=8)
+        g.pack(fill=tk.X)
+        ttk.Label(g, text="输出目录（保留原文件名，已存在自动跳过）").pack(anchor=tk.W)
+        f = ttk.Frame(g); f.pack(fill=tk.X)
+        self.out = tk.StringVar(value=str(Path.home() / "Desktop" / "加水印结果"))
+        ttk.Entry(f, textvariable=self.out).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(f, text="...", width=3, command=self.pick_out).pack(side=tk.LEFT, padx=(2, 0))
+        f2 = ttk.Frame(g); f2.pack(fill=tk.X, pady=6)
+        ttk.Label(f2, text="格式").pack(side=tk.LEFT)
+        self.fmt = tk.StringVar(value="JPG")
+        ttk.Combobox(f2, textvariable=self.fmt, values=core.FORMATS,
+                     state="readonly", width=8).pack(side=tk.LEFT, padx=(4, 12))
+        self.fmt.trace_add("write", lambda *_a: setattr(self.style, "fmt", self.fmt.get()))
+        ttk.Label(f2, text="质量").pack(side=tk.LEFT)
+        self.quality = tk.IntVar(value=95)
+        ttk.Spinbox(f2, from_=1, to=100, textvariable=self.quality, width=5,
+                    command=self.on_quality).pack(side=tk.LEFT, padx=4)
+        self.quality.trace_add("write", lambda *_a: self.on_quality())
+        ttk.Button(g, text="批量添加水印", command=self.start).pack(fill=tk.X, ipady=4, pady=(4, 0))
+
+    def on_quality(self):
+        try:
+            self.style.quality = int(self.quality.get())
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 文件与预览
+    def add_images(self):
+        fs = filedialog.askopenfilenames(title="添加图片",
+                                         filetypes=[("图片", "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff")])
+        self._add(fs)
+
+    def add_folder(self):
+        d = filedialog.askdirectory(title="添加文件夹")
+        if d:
+            self._add(str(p) for p in sorted(Path(d).iterdir()))
+
+    def _add(self, paths):
         for p in paths:
             if core.is_image(p) and p not in self.files:
                 self.files.append(p)
-                self.lst.addItem(QListWidgetItem(Path(p).name))
-                added += 1
-        self.lbl_count.setText(f"共 {len(self.files)} 张")
-        if added:
-            self.status.setText(f"已添加 {added} 张")
-            self._refresh_preview()
+                self.lst.insert(tk.END, Path(p).name)
+        self.count["text"] = f"共 {len(self.files)} 张"
+        self.refresh_preview()
 
-    def _add_images(self):
-        fs, _ = QFileDialog.getOpenFileNames(self, "选择图片", "",
-                                             "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff)")
-        self._append_files(fs)
+    def remove_selected(self):
+        for i in reversed(self.lst.curselection()):
+            self.lst.delete(i)
+            del self.files[i]
+        self.count["text"] = f"共 {len(self.files)} 张"
+        self.refresh_preview()
 
-    def _add_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "选择文件夹")
-        if d: self._append_files(core.collect_images(d))
+    def pick_out(self):
+        d = filedialog.askdirectory(title="选输出目录")
+        if d:
+            self.out.set(d)
 
-    def _remove_selected(self):
-        sel = [i.row() for i in self.lst.selectedIndexes()]
-        if not sel:
-            QMessageBox.information(self, "提示", "请先在列表里选中要移除的图片")
+    def on_drag_start(self, e):
+        self._drag_start = (e.x, e.y)
+
+    def on_drag_move(self, e):
+        """在预览里拖动水印块 → 归一化位置，拖动优先于下拉框。"""
+        if self._drag_start is None or not self.files:
             return
-        for i in sorted(sel, reverse=True):
-            self.lst.takeItem(i); del self.files[i]
-        self.lbl_count.setText(f"共 {len(self.files)} 张")
-        self.status.setText(f"已移除 {len(sel)} 张")
-        self._refresh_preview()
-
-    def _pick_out(self):
-        d = QFileDialog.getExistingDirectory(self, "选择输出目录")
-        if d: self.edt_out.setText(d)
-
-    def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls(): e.acceptProposedAction()
-
-    def dropEvent(self, e):
-        self._append_files([u.toLocalFile() for u in e.mimeData().urls()])
-
-    # ---- 批量
-    def _start(self):
-        if self.worker and self.worker.isRunning():
-            QMessageBox.information(self, "提示", "正在处理中，请稍候")
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if cw < 10 or ch < 10:
             return
+        dx, dy = e.x - self._drag_start[0], e.y - self._drag_start[1]
+        w, h, bw, bh = self._preview_metrics()
+        if w <= 0:
+            return
+        sx, sy = cw / w, ch / h
+        self.style.drag = core.from_drag_px(int(e.x / sx - dx / sx), int(e.y / sy - dy / sy),
+                                           w, h, bw, bh)
+        self.refresh_preview()
+
+    def _preview_metrics(self):
         if not self.files:
-            QMessageBox.information(self, "提示", "请先添加图片")
+            return 0, 0, 0, 0
+        try:
+            from PIL import Image
+            with Image.open(self.files[0]) as im:
+                w, h = im.size
+            px = self.style.font_size(w, h)
+            bw, bh = core.block_size(core.visible_lines(self.rows), px)
+            return w, h, min(bw, w), min(bh, h)
+        except Exception:
+            return 0, 0, 0, 0
+
+    def refresh_preview(self):
+        if not self.files:
+            self.canvas.delete("all")
+            self.hint["text"] = "导入图片后显示预览"
             return
-        outdir = Path(self.edt_out.text().strip())
+        try:
+            from PIL import Image, ImageTk
+            im = draw_watermark(self.files[0], self.rows, self.style)
+            cw, ch = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
+            im.thumbnail((cw, ch))
+            self.preview_img = ImageTk.PhotoImage(im.convert("RGB"))
+            self.canvas.delete("all")
+            self.canvas.create_image(cw // 2, ch // 2, image=self.preview_img)
+            self.hint["text"] = "修改内容/样式后预览实时更新；可直接拖动水印块调整位置"
+        except ImportError:
+            self.hint["text"] = "预览需要 Pillow：pip install -r requirements.txt"
+        except Exception as e:
+            self.hint["text"] = "预览失败：" + str(e)
+
+    # ------------------------------------------------------------ 批量跑
+    def stop(self):
+        self.stop_flag.set()
+
+    def start(self):
+        errs = self.style.validate()
+        if errs:
+            messagebox.showwarning(TITLE, "；".join(errs)); return
+        if not self.files:
+            messagebox.showwarning(TITLE, "请先添加图片"); return
+        todo, skipped = core.plan(self.files, self.out.get(), self.style)
+        if not todo:
+            messagebox.showinfo(TITLE, f"没有要处理的文件（已存在自动跳过 {len(skipped)} 个）")
+            return
+        self.stop_flag.clear()
+        threading.Thread(target=self.run, args=(todo, skipped), daemon=True).start()
+
+    def run(self, todo, skipped):
+        outdir = Path(self.out.get())
         outdir.mkdir(parents=True, exist_ok=True)
-        scale, alpha, anchor, drag, badge = self._style()
-        self.worker = Worker(self.files, str(outdir), self.rows, scale, alpha, anchor, drag,
-                             badge, self.cmb_fmt.currentText(), self.spn_quality.value())
-        self.worker.prog.connect(self._on_prog)
-        self.worker.finished_one.connect(self._on_done)
-        self.btn_run.setEnabled(False); self.btn_stop.setEnabled(True)
-        self.bar.setMaximum(len(self.files)); self.bar.setValue(0)
-        self.status.setText("开始处理")
-        self.worker.start()
-
-    def _stop(self):
-        if self.worker:
-            self.worker.stop(); self.status.setText("正在停止")
-
-    def _on_prog(self, i, total, msg):
-        self.bar.setValue(i)
-        self.status.setText(f"处理 {i}/{total} · {msg}")
-
-    def _on_done(self, msg):
-        self.btn_run.setEnabled(True); self.btn_stop.setEnabled(False)
-        self.status.setText(msg)
-
-
-# ---------------------------------------------------------------- 命令行自检
-def selftest() -> bool:
-    """命令行自检：验证打包后字体内置、中文渲染、批量输出。"""
-    lines = []
-    ok_font = core.font_exists()
-    lines.append(f"font_path={core.font_path()}")
-    lines.append(f"font_exists={ok_font}")
-    ok_cn = ok_out = False
-    try:
-        f = _font(28)
-        img = Image.new("RGB", (640, 200), (245, 246, 248))
-        d = ImageDraw.Draw(img)
-        d.text((20, 60), "测试水印 · 中文渲染", font=f, fill=(30, 32, 38))
-        img.save("测试水印.png")
-        ok_cn = Path("测试水印.png").exists()
-    except Exception as ex:
-        lines.append(f"中文渲染异常：{ex}")
-    try:
-        out, _ = draw_watermark(Image.new("RGB", (640, 360), (200, 210, 220)),
-                                core.normalize_rows(core.DEFAULT_ROWS))
-        out.save("wm_selftest_out.jpg", "JPEG", quality=core.QUALITY_DEFAULT)
-        ok_out = Path("wm_selftest_out.jpg").exists()
-    except Exception as ex:
-        lines.append(f"批量输出异常：{ex}")
-    passed = ok_font and ok_cn and ok_out
-    lines.append("SELFTEST_PASS" if passed else "SELFTEST_FAIL")
-    txt = "\n".join(lines) + "\n"
-    core.selftest_log_path().write_text(txt, encoding="utf-8")
-    print(txt)
-    return passed
-
-
-def main():
-    if "--selftest" in sys.argv:
-        return 0 if selftest() else 1
-    app = QApplication(sys.argv)
-    # 内置微软雅黑（与原版一致）
-    for p in (core.font_path(), core.font_bold_path()):
-        if p.exists(): QFontDatabase.addApplicationFont(str(p))
-    app.setFont(QFont("Microsoft YaHei"))
-    w = MainWindow(); w.show()
-    return app.exec_()
+        done = 0
+        for src, dst in todo:
+            if self.stop_flag.is_set():
+                break
+            try:
+                im = draw_watermark(src, self.rows, self.style)
+                im.save(dst, **core.save_kwargs(self.style))
+                done += 1
+                self.status["text"] = f"{core.progress(done, len(todo))}%"
+                self.pbar["value"] = core.progress(done, len(todo))
+            except ImportError:
+                self.status["text"] = "缺 Pillow"
+                break
+            except Exception as e:
+                self.status["text"] = "出错"
+                print("失败：", src, e)
+        self.status["text"] = "完成" if not self.stop_flag.is_set() else "已停止"
+        print(f"完成 {done}/{len(todo)}，跳过 {len(skipped)}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    App().mainloop()

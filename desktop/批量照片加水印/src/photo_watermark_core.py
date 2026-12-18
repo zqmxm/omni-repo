@@ -1,197 +1,236 @@
 # -*- coding: utf-8 -*-
-"""批量照片加水印 · 核心算法（纯标准库，可独立自检）
+"""批量照片加水印 · 核心逻辑（纯标准库）。
 
-按原版 v1.0.0（PyQt5 + 内置微软雅黑）行为对齐：
-打卡相机风格多行水印、4 角锚点、拖动归一化、保留原文件名、
-已存在自动跳过、EXIF 方向、命令行自检。
+对应成品界面「批量照片水印」：打卡相机风格，水印是一块深色半透明底 +
+多行「字段名：内容」，字段名/冒号/内容可增删可改；样式可调字号倍率、
+底色深浅、位置（也可在预览里直接拖动水印块）；批量输出保留原文件名、
+已存在自动跳过，可选 JPG/PNG 与质量。
+
+本文件只做参数计算、行编辑、批量计划，不 import Pillow；
+真正画字与存盘在 main.py 里延迟导入 Pillow 完成，故自检零依赖可跑。
 """
 from __future__ import annotations
 
-import os
-import sys
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-APP_NAME = "批量照片水印"
-TITLE = "批量照片水印"
-SUBTITLE = "打卡相机风格 · 时间地点经纬度备注可改 · 批量自动处理"
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff")
+FORMATS = ("JPG", "PNG", "WEBP")
+POSITIONS = ("左上", "上中", "右上", "左中", "中心", "右中", "左下", "下中", "右下")
 
-# 原版归档内支持扩展名
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff")
-
-# 原版常量：4 角位置（left_top / right_top / left_bottom / right_bottom）
-POSITIONS = (
-    ("左上角", "left_top"),
-    ("右上角", "right_top"),
-    ("左下角", "left_bottom"),
-    ("右下角", "right_bottom"),
-)
-DEFAULT_POSITION = "right_bottom"
-
-# 原版默认 5 行：字段名 / 分隔符 / 内容
-DEFAULT_ROWS = (
-    ("时 间", "：", "2026.08.24 11:46:21"),
-    ("地 点", "：", "温州市 · 温州理工学院(滨海校区)"),
-    ("经纬度", "：", "27.803992°N,120.784684°E"),
-    ("备 注", "：", "金海海城丁山工业区一搬迁\n33030300000068"),
-    ("站 址", "：", ""),
-)
-MAX_ROWS = 12
-DEFAULT_SEP = "："
-
-# 样式范围（原版滑块百分比 0~100、字号倍率）
-SCALE_MIN, SCALE_MAX, SCALE_DEFAULT = 0.5, 3.0, 1.0
-ALPHA_MIN, ALPHA_MAX, ALPHA_DEFAULT = 0, 90, 60
-QUALITY_MIN, QUALITY_MAX, QUALITY_DEFAULT = 50, 100, 95
-MARGIN_RATIO = 0.025  # 水印块距图片边缘比例
-
-# 界面字号（原版 QSS 12px 偏小；默认放大，可 A-/A+ 调节并记忆）
-UI_FS_MIN, UI_FS_MAX, UI_FS_DEFAULT = 10, 24, 15
-
-OUTPUT_FORMATS = ("JPG", "PNG")
+ILLEGAL = re.compile(r'[\\/:*?"<>|\r\n\t]')
 
 
-def settings_path() -> Path:
-    """界面字号等偏好：放在用户主目录，不写死盘符。"""
-    return Path.home() / f".{APP_NAME}" / "settings.json"
+# ---------------------------------------------------------------- 水印内容行
+@dataclass
+class Row:
+    """界面里的一行：字段名 / 冒号 / 内容，三段都可改。"""
+    label: str = ""
+    colon: str = "："
+    value: str = ""
+
+    def text(self) -> str:
+        """拼出这一行显示出来的文字。"""
+        return f"{self.label}{self.colon}{self.value}"
+
+    def clean(self) -> "Row":
+        return Row(self.label.strip(), self.colon or "：", self.value.strip())
 
 
-def normalize_rows(rows) -> list[tuple[str, str, str]]:
-    """规范水印行：去控制字符、限制行数、分隔符缺省冒号。"""
-    out = []
-    for row in list(rows)[:MAX_ROWS]:
-        if isinstance(row, dict):
-            label = str(row.get("label", ""))
-            sep = str(row.get("sep", DEFAULT_SEP))
-            value = str(row.get("value", ""))
-        else:
-            label, sep, value = (list(row) + ["", "", ""])[:3]
-            label, sep, value = str(label), str(sep), str(value)
-        clean = lambda s: "".join(c for c in s if c == "\n" or ord(c) >= 32)
-        out.append((clean(label), clean(sep) or DEFAULT_SEP, clean(value)))
+def default_rows() -> list[Row]:
+    """成品界面默认那 5 行（时间 / 地点 / 经纬度 / 备注 / 站址）。"""
+    return [
+        Row("时间", "：", "2026.08.24 11:46:21"),
+        Row("地点", "：", "温州市·温州理工学院/滨海校区"),
+        Row("经纬度", "：", "27.803992°N,120.784684°E"),
+        Row("备注", "：", ""),
+        Row("站址", "：", ""),
+    ]
+
+
+def add_row(rows: list[Row], label: str = "新字段", value: str = "") -> list[Row]:
+    """「+ 添加一行」：最多 12 行，避免水印块高过图片。"""
+    if len(rows) >= 12:
+        raise ValueError("最多 12 行水印内容")
+    return [*rows, Row(label, "：", value)]
+
+
+def remove_row(rows: list[Row], index: int) -> list[Row]:
+    """行尾 × 删除；删到空时保留 1 行空行，界面不至于塌掉。"""
+    if not (0 <= index < len(rows)):
+        raise IndexError("行号越界")
+    out = [r for i, r in enumerate(rows) if i != index]
+    return out or [Row()]
+
+
+def edit_row(rows: list[Row], index: int, *, label=None, colon=None, value=None) -> list[Row]:
+    """修改字段名 / 冒号 / 内容（截图说明「都可改」）。"""
+    if not (0 <= index < len(rows)):
+        raise IndexError("行号越界")
+    out = list(rows)
+    r = out[index]
+    out[index] = Row(r.label if label is None else label,
+                     r.colon if colon is None else colon,
+                     r.value if value is None else value)
     return out
 
 
-def add_row(rows, label="新字段", sep=DEFAULT_SEP, value=""):
-    """在末尾追加一行水印；超过 MAX_ROWS 不再追加。"""
-    cur = normalize_rows(rows)
-    if len(cur) >= MAX_ROWS:
-        return cur
-    return normalize_rows(cur + [(label, sep, value)])
+def visible_lines(rows: list[Row]) -> list[str]:
+    """空行不画；其余按 clean 后拼成文字行。"""
+    return [r.clean().text() for r in rows if r.clean().label or r.clean().value]
 
 
-def remove_row(rows, index: int):
-    cur = normalize_rows(rows)
-    if 0 <= index < len(cur):
-        del cur[index]
-    return cur
+def watermark_text(rows: list[Row]) -> str:
+    return "\n".join(visible_lines(rows))
 
 
-def build_lines(rows) -> list[str]:
-    """行 -> 绘制文本（字段名 + 分隔符 + 内容，多行内容拆行）。"""
-    lines = []
-    for label, sep, value in normalize_rows(rows):
-        parts = value.split("\n")
-        lines.append(f"{label}{sep}{parts[0]}")
-        lines.extend(parts[1:])
-    return lines
+def date_value(src: str, exif_date: str = "") -> str:
+    """时间字段可改：优先 EXIF 拍摄时间，其次文件修改时间。"""
+    if exif_date:
+        return exif_date
+    p = Path(src)
+    ts = p.stat().st_mtime if p.exists() else datetime.now().timestamp()
+    return datetime.fromtimestamp(ts).strftime("%Y.%m.%d %H:%M:%S")
 
 
-def watermark_block_size(img_w: int, img_h: int, lines: list[str], scale: float) -> tuple[int, int]:
-    """按图片短边与字号倍率估算水印块尺寸（原版：越大越醒目）。"""
-    scale = max(SCALE_MIN, min(SCALE_MAX, float(scale)))
-    base = max(12, int(min(img_w, img_h) * 0.042 * scale))
-    line_h = int(base * 1.5)
-    max_chars = max((len(x) for x in lines), default=4)
-    w = int(base * (max_chars * 0.58 + 2.4))
-    h = int(line_h * len(lines) + base * 1.2)
-    return max(40, w), max(30, h)
+def fill_time(rows: list[Row], src: str, exif_date: str = "") -> list[Row]:
+    """把「时间」行内容填成该照片的拍摄/修改时间（内容本来也允许手改）。"""
+    out = list(rows)
+    for i, r in enumerate(out):
+        if r.label.strip() == "时间" and not r.value.strip():
+            out[i] = Row(r.label, r.colon, date_value(src, exif_date))
+    return out
 
 
-def anchor_rect(img_w: int, img_h: int, bw: int, bh: int,
-                anchor: str = DEFAULT_POSITION,
-                drag: tuple[float, float] | None = None) -> tuple[int, int, int, int]:
-    """4 角锚点；drag 为拖动后的归一化左上角 (0~1)，优先于 anchor。"""
-    margin = int(min(img_w, img_h) * MARGIN_RATIO)
-    if drag is not None:
-        x = float(drag[0]) * img_w - bw / 2
-        y = float(drag[1]) * img_h - bh / 2
-    else:
-        x = margin if anchor.endswith("left") or anchor.startswith("left") else img_w - bw - margin
-        y = margin if anchor.endswith("top") else img_h - bh - margin
-    x = max(0, min(img_w - bw, int(x)))
-    y = max(0, min(img_h - bh, int(y)))
-    return x, y, bw, bh
+# ---------------------------------------------------------------- 样式参数
+@dataclass
+class Style:
+    scale: float = 1.0          # 字号（越大越醒目），截图里 1.0x
+    shade: float = 0.60         # 水印底色（越深越遮光），截图里 60%
+    position: str = "右下"       # 水印位置下拉
+    drag: tuple[float, float] | None = None  # 预览里拖动后的归一化位置 (0~1)
+    badge: bool = True          # 「今日水印」标识
+    fmt: str = "JPG"
+    quality: int = 95
+
+    def validate(self) -> list[str]:
+        errs = []
+        if not 0.5 <= self.scale <= 3.0:
+            errs.append("字号倍率要在 0.5~3.0 之间")
+        if not 0.0 <= self.shade <= 1.0:
+            errs.append("底色深浅要在 0~100% 之间")
+        if self.position not in POSITIONS:
+            errs.append("位置只能是九宫格之一")
+        if self.fmt.upper() not in FORMATS:
+            errs.append("格式只支持 JPG / PNG / WEBP")
+        if not 1 <= self.quality <= 100:
+            errs.append("质量要在 1~100 之间")
+        if self.drag is not None:
+            x, y = self.drag
+            if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                errs.append("拖动位置超出预览范围")
+        return errs
+
+    def bg_alpha(self) -> int:
+        """遮光% → 8 位 alpha。60% → 153。"""
+        return int(round(max(0.0, min(1.0, self.shade)) * 255))
+
+    def font_size(self, w: int, h: int) -> int:
+        """基准字号按短边自适应，再乘界面上的倍率。"""
+        base = max(12, int(min(w, h) * 0.022))
+        return max(10, int(base * self.scale))
 
 
-def clamp_drag(x: float, y: float) -> tuple[float, float]:
-    """拖动落点归一化并限幅，避免水印块跑出画面。"""
-    return max(0.0, min(1.0, float(x))), max(0.0, min(1.0, float(y)))
+def block_size(lines: list[str], font_px: int, pad: int = 14,
+               line_gap: float = 1.45) -> tuple[int, int]:
+    """估算水印块宽高：最长行字符宽（中文按 1 字宽，ASCII 按 0.55）+ 内边距。"""
+    def text_w(s: str) -> float:
+        return sum(1.0 if ord(c) > 0x2e80 else 0.55 for c in s)
+
+    widest = max((text_w(s) for s in lines), default=0.0)
+    w = int(widest * font_px + pad * 2)
+    h = int(len(lines) * font_px * line_gap + pad * 2)
+    return max(w, pad * 2), max(h, pad * 2)
 
 
-def output_name(src: str | Path, fmt: str = "JPG") -> str:
-    """保留原文件名，只换扩展名。"""
-    stem = Path(src).stem
-    fmt = (fmt or "JPG").upper()
-    return f"{stem}.jpg" if fmt == "JPG" else f"{stem}.png"
+def anchor(style: Style, w: int, h: int, bw: int, bh: int,
+           margin: int = 16) -> tuple[int, int]:
+    """九宫格位置；若在预览里拖过水印块，拖动坐标优先。夹回画布内。"""
+    if style.drag is not None:
+        x = int(style.drag[0] * (w - bw))
+        y = int(style.drag[1] * (h - bh))
+        return (max(0, min(x, max(0, w - bw))), max(0, min(y, max(0, h - bh))))
+    grid = {"左上": (0, 0), "上中": (1, 0), "右上": (2, 0),
+            "左中": (0, 1), "中心": (1, 1), "右中": (2, 1),
+            "左下": (0, 2), "下中": (1, 2), "右下": (2, 2)}
+    c, r = grid.get(style.position, (2, 2))
+    usable_w, usable_h = max(0, w - bw - 2 * margin), max(0, h - bh - 2 * margin)
+    x = margin + c * usable_w // 2
+    y = margin + r * usable_h // 2
+    return (max(0, min(x, max(0, w - bw))), max(0, min(y, max(0, h - bh))))
 
 
-def should_skip(dst: str | Path) -> bool:
-    """已存在自动跳过。"""
-    return Path(dst).exists()
+def from_drag_px(px: int, py: int, w: int, h: int, bw: int, bh: int):
+    """预览里鼠标拖动水印块 → 归一化 (0~1)，供 anchor 复用。"""
+    dw, dh = max(1, w - bw), max(1, h - bh)
+    return (max(0.0, min(1.0, px / dw)), max(0.0, min(1.0, py / dh)))
 
 
+def badge_text(style: Style) -> str:
+    return "「今日水印」标识" if style.badge else ""
+
+
+# ---------------------------------------------------------------- 批量与输出
 def is_image(path: str | Path) -> bool:
     return Path(path).suffix.lower() in IMAGE_EXTS
 
 
-def collect_images(folder: str | Path) -> list[str]:
-    """添加文件夹：递归收集支持格式。"""
-    out = []
-    for root, _dirs, files in os.walk(str(folder)):
-        for f in files:
-            if is_image(f):
-                out.append(os.path.join(root, f))
-    return sorted(out)
+def output_ext(fmt: str) -> str:
+    f = fmt.upper()
+    return {"JPG": ".jpg", "JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}.get(f, ".jpg")
 
 
-def font_path() -> Path:
-    """内置字体路径：PyInstaller 解包目录优先，其次源码 assets。"""
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    return base / "fonts" / "msyh.ttc" if getattr(sys, "_MEIPASS", None) else base / "assets" / "fonts" / "msyh.ttc"
+def output_path(src: str | Path, out_dir: str | Path, style: Style) -> Path:
+    """截图规则「保留原文件名，已存在自动跳过」：输出名 = 原名 + 格式后缀。"""
+    p = Path(src)
+    return Path(out_dir) / (p.stem + output_ext(style.fmt))
 
 
-def font_bold_path() -> Path:
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    return base / "fonts" / "msyhbd.ttc" if getattr(sys, "_MEIPASS", None) else base / "assets" / "fonts" / "msyhbd.ttc"
+def clean_filename(name: str) -> str:
+    return ILLEGAL.sub("_", name) or "未命名"
 
 
-def font_exists() -> bool:
-    return font_path().exists() and font_bold_path().exists()
+def plan(files: list[str], out_dir: str, style: Style):
+    """返回 (待处理列表, 跳过列表)。已存在的输出直接跳过，绝不覆盖。"""
+    todo, skipped = [], []
+    seen = set()
+    for f in files:
+        if not is_image(f) or f in seen:
+            skipped.append(f)
+            continue
+        seen.add(f)
+        dst = output_path(f, out_dir, style)
+        key = str(dst).casefold()
+        if dst.exists() or key in seen:
+            skipped.append(f)
+            continue
+        seen.add(key)
+        todo.append((f, str(dst)))
+    return todo, skipped
 
 
-def selftest_log_path() -> Path:
-    return Path.cwd() / "wm_selftest.txt"
+def progress(done: int, total: int) -> int:
+    """底部 0%~100% 进度条。"""
+    return 0 if total <= 0 else min(100, int(done * 100 / total))
 
 
-def read_ui_font_size() -> int:
-    """读记忆的界面字号；文件坏/越界回退默认值。"""
-    import json
-    try:
-        v = int(json.loads(settings_path().read_text(encoding="utf-8")).get("ui_font_size"))
-        if UI_FS_MIN <= v <= UI_FS_MAX:
-            return v
-    except Exception:
-        pass
-    return UI_FS_DEFAULT
-
-
-def write_ui_font_size(v: int) -> int:
-    import json
-    v = max(UI_FS_MIN, min(UI_FS_MAX, int(v)))
-    try:
-        p = settings_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"ui_font_size": v}, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
-    return v
+def save_kwargs(style: Style) -> dict:
+    """Pillow 存盘参数：JPG/WEBP 带质量，PNG 不带（无质量概念）。"""
+    kw = {}
+    if style.fmt.upper() in ("JPG", "JPEG", "WEBP"):
+        kw["quality"] = style.quality
+        if style.fmt.upper() in ("JPG", "JPEG"):
+            kw["subsampling"] = 0
+    return kw
