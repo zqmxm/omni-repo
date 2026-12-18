@@ -81,6 +81,83 @@ class GuiSmokeTest(unittest.TestCase):
         self.assertTrue(window.act_undo.isEnabled(), "抠图后应可撤销")
         window.close()
 
+    def _drag_canvas(self, window, button, start, end) -> None:
+        """在画布上模拟一次鼠标拖动。"""
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+
+        canvas = window.canvas
+        pressed = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(*start),
+            button,
+            button,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        moved = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(*end),
+            Qt.MouseButton.NoButton,
+            button,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        released = QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            QPointF(*end),
+            button,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        canvas.mousePressEvent(pressed)
+        canvas.mouseMoveEvent(moved)
+        canvas.mouseReleaseEvent(released)
+
+    def test_hand_mode_pans_without_erasing(self) -> None:
+        """手掌模式左键拖动只移动视图，不擦掉任何像素。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage
+
+        from main import MainWindow
+
+        window = MainWindow()
+        image = QImage(60, 60, QImage.Format.Format_ARGB32)
+        image.fill(QColor("#ffffff"))
+        window.canvas.set_image(image)
+        self.assertTrue(window.act_hand.isCheckable())
+        window.act_hand.setChecked(True)
+        self.assertTrue(window.canvas.hand_mode)
+
+        old_x = window.canvas.image_rect().x()
+        self._drag_canvas(window, Qt.MouseButton.LeftButton, (100, 100), (125, 110))
+        self.assertEqual(window.canvas.offset.x(), 25)
+        self.assertEqual(window.canvas.offset.y(), 10)
+        self.assertAlmostEqual(window.canvas.image_rect().x() - old_x, 25)
+        self.assertEqual((window.canvas.image.pixel(10, 10) >> 24) & 0xFF, 255)
+        self.assertFalse(window.canvas._panning)
+        window.close()
+
+    def test_middle_button_pans_without_hand_mode(self) -> None:
+        """不开启手掌模式时，鼠标中键也能移动画面。"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage
+
+        from main import MainWindow
+
+        window = MainWindow()
+        image = QImage(60, 60, QImage.Format.Format_ARGB32)
+        image.fill(QColor("#336699"))
+        window.canvas.set_image(image)
+        window.act_hand.setChecked(False)
+        self._drag_canvas(window, Qt.MouseButton.MiddleButton, (80, 80), (60, 95))
+        self.assertEqual(window.canvas.offset.x(), -20)
+        self.assertEqual(window.canvas.offset.y(), 15)
+        self.assertEqual((window.canvas.image.pixel(5, 5) >> 24) & 0xFF, 255)
+        # 适应窗口后视图归位
+        window.fit_to_window()
+        self.assertEqual(window.canvas.offset.x(), 0)
+        self.assertEqual(window.canvas.offset.y(), 0)
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -74,11 +74,16 @@ class Canvas(QWidget):
         super().__init__(parent)
         self.image = QImage()
         self.zoom = 1.0
+        # 视图平移偏移（屏幕坐标）：手掌模式 / 鼠标中键拖动时改变，不影响像素
+        self.offset = QPointF(0, 0)
+        self.hand_mode = False
         self.brush_size = 48
         self.feather = 0.15
         self._drawing = False
         self._last: QPointF | None = None
         self._cursor: QPointF | None = None
+        self._panning = False
+        self._pan_last: QPointF | None = None
         self._checker = self._make_checker_brush()
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.BlankCursor)
@@ -98,7 +103,12 @@ class Canvas(QWidget):
     def image_rect(self) -> QRectF:
         w = self.image.width() * self.zoom
         h = self.image.height() * self.zoom
-        return QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+        return QRectF(
+            (self.width() - w) / 2 + self.offset.x(),
+            (self.height() - h) / 2 + self.offset.y(),
+            w,
+            h,
+        )
 
     def _to_image_pos(self, pos) -> QPointF:
         rect = self.image_rect()
@@ -107,7 +117,22 @@ class Canvas(QWidget):
     def set_image(self, image: QImage) -> None:
         self.image = image
         self.zoom = 1.0
+        self.offset = QPointF(0, 0)
         self.update()
+
+    def set_hand_mode(self, enabled: bool) -> None:
+        """切换手掌模式：左键拖动变成移动画面，不再擦除像素。"""
+        self.hand_mode = enabled
+        self._update_cursor()
+        self.update()
+
+    def _update_cursor(self) -> None:
+        if self._panning:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif self.hand_mode:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.BlankCursor)
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -127,7 +152,7 @@ class Canvas(QWidget):
         painter.setPen(QPen(QColor("#aeb4bf"), 1))
         painter.drawRect(rect)
 
-        if self._cursor is not None:
+        if self._cursor is not None and not self.hand_mode and not self._panning:
             radius = self.brush_size * self.zoom / 2
             pen = QPen(QColor("#e5484d"), 1.5)
             pen.setStyle(Qt.PenStyle.DashLine)
@@ -137,6 +162,16 @@ class Canvas(QWidget):
         painter.end()
 
     def mousePressEvent(self, event) -> None:
+        # 手掌模式左键 / 任意模式鼠标中键：拖动只移动视图，不改像素
+        if not self.image.isNull() and (
+            event.button() == Qt.MouseButton.MiddleButton
+            or (event.button() == Qt.MouseButton.LeftButton and self.hand_mode)
+        ):
+            self._panning = True
+            self._pan_last = QPointF(event.position())
+            self._update_cursor()
+            event.accept()
+            return
         if event.button() != Qt.MouseButton.LeftButton or self.image.isNull():
             return
         pos = self._to_image_pos(event.position())
@@ -149,6 +184,12 @@ class Canvas(QWidget):
     def mouseMoveEvent(self, event) -> None:
         pos = event.position()
         self._cursor = QPointF(pos.x(), pos.y())
+        if self._panning and self._pan_last is not None:
+            delta = QPointF(pos) - self._pan_last
+            self.offset += delta
+            self._pan_last = QPointF(pos)
+            self.update()
+            return
         if self._drawing and self._last is not None and not self.image.isNull():
             current = self._to_image_pos(pos)
             erase_line(
@@ -168,6 +209,15 @@ class Canvas(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._panning and event.button() in (
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.MiddleButton,
+        ):
+            self._panning = False
+            self._pan_last = None
+            self._update_cursor()
+            self.update()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             self._drawing = False
             self._last = None
@@ -222,6 +272,12 @@ class MainWindow(QMainWindow):
         self.act_exit = action("退出", "Ctrl+Q", self.close)
         self.act_erase_all = action("全部擦除", "", self.erase_all)
         self.act_auto_cut = action("一键抠图", "Ctrl+K", self.auto_cut_image)
+        # 手掌工具：勾选后左键拖动移动画面；不勾选也能用鼠标中键移动
+        self.act_hand = QAction("手掌移动", self)
+        self.act_hand.setCheckable(True)
+        self.act_hand.setShortcut(QKeySequence("H"))
+        self.act_hand.setToolTip("手掌移动：拖动图片（快捷键 H；鼠标中键随时可拖）")
+        self.act_hand.toggled.connect(self._on_hand_toggled)
 
         menu = self.menuBar().addMenu("文件")
         menu.addAction(self.act_open)
@@ -238,6 +294,8 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_fit)
         menu.addAction(self.act_zoom_in)
         menu.addAction(self.act_zoom_out)
+        menu.addSeparator()
+        menu.addAction(self.act_hand)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("工具栏", self)
@@ -285,6 +343,7 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         for act in (self.act_zoom_out, self.act_fit, self.act_zoom_in):
             toolbar.addAction(act)
+        toolbar.addAction(self.act_hand)
 
     def _build_statusbar(self) -> None:
         self.status = QStatusBar(self)
@@ -354,6 +413,14 @@ class MainWindow(QMainWindow):
 
     def brush_bigger(self) -> None:
         self._set_brush_size(self.canvas.brush_size + 1)
+
+    # ---------- 手掌移动 ----------
+    def _on_hand_toggled(self, enabled: bool) -> None:
+        self.canvas.set_hand_mode(enabled)
+        if enabled:
+            self.hint.setText("手掌模式：拖动鼠标左键移动图片；鼠标中键随时可移动")
+        else:
+            self.hint.setText("擦掉的区域会保存为透明（仅 PNG 保留透明）")
 
     # ---------- 一键抠图 ----------
     def _on_tolerance_changed(self, value: int) -> None:
@@ -502,6 +569,7 @@ class MainWindow(QMainWindow):
             0.05,
             min(12.0, min(w / self.canvas.image.width(), h / self.canvas.image.height())),
         )
+        self.canvas.offset = QPointF(0, 0)  # 适应窗口时回到居中
         self.canvas.update()
         self.update_status()
 
