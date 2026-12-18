@@ -181,10 +181,14 @@ class Assets(unittest.TestCase):
         """标识原件是透明 RGBA 叠加层，且资源路径同时覆盖源码与打包形态。"""
         p = core.badge_asset_path()
         self.assertTrue(p.exists(), f"缺标识原件：{p}")
-        from PIL import Image
-        with Image.open(p) as im:
-            self.assertEqual(im.mode, "RGBA")
-            self.assertGreaterEqual(im.width, 1000)
+        head = p.read_bytes()[:26]
+        self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n", "应为 PNG")
+        self.assertEqual(head[12:16], b"IHDR", "应有 IHDR")
+        import struct
+        w, h = struct.unpack(">II", head[16:24])
+        self.assertGreaterEqual(w, 1000)
+        self.assertGreaterEqual(h, 1000)
+        self.assertEqual(head[25], 6, "应为 RGBA（color type 6）")
         src = (Path(__file__).resolve().parents[1] / "src" / "main.py").read_text(encoding="utf-8")
         self.assertIn("_badge_layer", src)
         self.assertIn("Image.alpha_composite(overlay, layer)", src)
