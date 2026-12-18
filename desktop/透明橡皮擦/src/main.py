@@ -9,7 +9,7 @@ import math
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QThread
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -26,12 +26,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QSlider,
     QStatusBar,
     QToolBar,
     QWidget,
 )
 
+from autocut_core import DEFAULT_TOLERANCE, auto_cut, border_purity
 from eraser_core import erase_circle, erase_line, save_png, to_argb32
 
 APP_TITLE = "透明橡皮擦"
@@ -39,6 +41,28 @@ IMAGE_FILTER = "图片文件 (*.png *.jpg *.jpeg *.bmp *.webp);;所有文件 (*.
 MIN_BRUSH = 1
 MAX_BRUSH = 300
 SLIDER_STEPS = 1000
+# 抠图力度滑杆范围与安卓端保持一致（25~125），默认 70
+MIN_TOLERANCE = 25
+MAX_TOLERANCE = 125
+
+
+class AutoCutWorker(QThread):
+    """在后台线程跑抠图，避免大图卡住界面。"""
+
+    finished_ok = Signal(object)   # QImage
+    failed = Signal(str)
+
+    def __init__(self, image: QImage, tolerance: int, parent=None) -> None:
+        super().__init__(parent)
+        self._image = image
+        self._tolerance = tolerance
+
+    def run(self) -> None:
+        try:
+            result = auto_cut(self._image, self._tolerance)
+            self.finished_ok.emit(result)
+        except Exception as exc:  # noqa: BLE001 - 线程内必须兜住所有异常
+            self.failed.emit(str(exc))
 
 
 class Canvas(QWidget):
@@ -165,6 +189,10 @@ class MainWindow(QMainWindow):
         self._undo: list[QImage] = []
         self._redo: list[QImage] = []
         self._current_path: Path | None = None
+        self._auto_cutting = False
+        self._worker: AutoCutWorker | None = None
+        # 一键抠图的基准图：调力度重抠时从它重新计算，不叠加上一次的结果
+        self._autocut_base: QImage | None = None
 
         self.canvas = Canvas(self)
         self.setCentralWidget(self.canvas)
@@ -193,6 +221,7 @@ class MainWindow(QMainWindow):
         self.act_zoom_out = action("缩小", "Ctrl+-", self.zoom_out)
         self.act_exit = action("退出", "Ctrl+Q", self.close)
         self.act_erase_all = action("全部擦除", "", self.erase_all)
+        self.act_auto_cut = action("一键抠图", "Ctrl+K", self.auto_cut_image)
 
         menu = self.menuBar().addMenu("文件")
         menu.addAction(self.act_open)
@@ -203,6 +232,8 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_undo)
         menu.addAction(self.act_redo)
         menu.addAction(self.act_erase_all)
+        menu.addSeparator()
+        menu.addAction(self.act_auto_cut)
         menu = self.menuBar().addMenu("视图")
         menu.addAction(self.act_fit)
         menu.addAction(self.act_zoom_in)
@@ -215,6 +246,21 @@ class MainWindow(QMainWindow):
         for act in (self.act_open, self.act_save, self.act_undo, self.act_redo):
             toolbar.addAction(act)
         toolbar.addSeparator()
+
+        # 一键抠图：按钮 + 力度滑杆。力度越大擦得越多，改完再点一次即可重抠。
+        toolbar.addAction(self.act_auto_cut)
+        toolbar.addWidget(QLabel(" 力度 "))
+        self.tolerance_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.tolerance_slider.setRange(MIN_TOLERANCE, MAX_TOLERANCE)
+        self.tolerance_slider.setValue(DEFAULT_TOLERANCE)
+        self.tolerance_slider.setFixedWidth(90)
+        self.tolerance_slider.setToolTip("一键抠图力度：往右拉擦得更多（25~125）")
+        self.tolerance_label = QLabel(str(DEFAULT_TOLERANCE))
+        self.tolerance_slider.valueChanged.connect(self._on_tolerance_changed)
+        toolbar.addWidget(self.tolerance_slider)
+        toolbar.addWidget(self.tolerance_label)
+        toolbar.addSeparator()
+
         toolbar.addWidget(QLabel("笔刷大小 "))
         # 滑杆位置 0~1000 按指数映射到 1~300 px，小尺寸段也能精确选中
         self.slider = QSlider(Qt.Orientation.Horizontal, self)
@@ -245,8 +291,13 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status)
         self.hint = QLabel("擦掉的区域会保存为透明（仅 PNG 保留透明）")
         self.info = QLabel()
+        self.progress = QProgressBar(self)
+        self.progress.setRange(0, 0)  # 忙碌动画
+        self.progress.setFixedWidth(120)
+        self.progress.hide()
         self.status.addWidget(self.hint, 1)
         self.status.addPermanentWidget(self.info)
+        self.status.addPermanentWidget(self.progress)
         self.update_status()
 
     def update_status(self) -> None:
@@ -267,8 +318,11 @@ class MainWindow(QMainWindow):
         self.act_zoom_in.setEnabled(has_image)
         self.act_zoom_out.setEnabled(has_image)
         self.act_erase_all.setEnabled(has_image)
-        self.act_undo.setEnabled(bool(self._undo))
-        self.act_redo.setEnabled(bool(self._redo))
+        busy = getattr(self, "_auto_cutting", False)
+        self.act_auto_cut.setEnabled(has_image and not busy)
+        self.tolerance_slider.setEnabled(has_image and not busy)
+        self.act_undo.setEnabled(bool(self._undo) and not busy)
+        self.act_redo.setEnabled(bool(self._redo) and not busy)
 
     @staticmethod
     def _size_for_slider(value: int) -> int:
@@ -301,6 +355,66 @@ class MainWindow(QMainWindow):
     def brush_bigger(self) -> None:
         self._set_brush_size(self.canvas.brush_size + 1)
 
+    # ---------- 一键抠图 ----------
+    def _on_tolerance_changed(self, value: int) -> None:
+        self.tolerance_label.setText(str(value))
+
+    def auto_cut_image(self) -> None:
+        """一键把背景擦成透明；力度不够/过头就调滑杆再点一次。"""
+        if self._auto_cutting or self.canvas.image.isNull():
+            return
+
+        tolerance = self.tolerance_slider.value()
+        # 记住当前图作为基准：连续调力度重抠时都从它计算，结果可预期
+        if self._autocut_base is None:
+            self._autocut_base = self.canvas.image.copy()
+
+        # 复杂度 O(宽×高)，大图放后台线程跑，避免界面假死
+        self._auto_cutting = True
+        self.progress.show()
+        self.hint.setText("正在一键抠图，请稍候…")
+        self._update_actions()
+
+        self._worker = AutoCutWorker(self._autocut_base.copy(), tolerance, self)
+        self._worker.finished_ok.connect(self._on_auto_cut_done)
+        self._worker.failed.connect(self._on_auto_cut_failed)
+        self._worker.start()
+
+    def _on_auto_cut_done(self, result: QImage) -> None:
+        # 抠图前先存一份，方便 Ctrl+Z 撤销
+        self._undo.append(self.canvas.image.copy())
+        if len(self._undo) > 50:
+            self._undo.pop(0)
+        self._redo.clear()
+
+        self.canvas.image = result
+        self.canvas.update()
+        self.update_status()
+
+        purity = border_purity(result)
+        if purity < 35:
+            self.hint.setText(
+                f"一键抠图完成（力度 {self.tolerance_slider.value()}）。"
+                "边缘颜色较杂，建议用橡皮擦补擦细节。"
+            )
+        else:
+            self.hint.setText(
+                f"一键抠图完成（力度 {self.tolerance_slider.value()}）—— "
+                "不满意可调力度重抠，或按 Ctrl+Z 撤销"
+            )
+        self._finish_auto_cut()
+
+    def _on_auto_cut_failed(self, message: str) -> None:
+        QMessageBox.warning(self, APP_TITLE, f"一键抠图失败：\n{message}")
+        self.hint.setText("一键抠图失败，请换一张图片重试")
+        self._finish_auto_cut()
+
+    def _finish_auto_cut(self) -> None:
+        self._auto_cutting = False
+        self.progress.hide()
+        self._update_actions()
+        self._worker = None
+
     # ---------- 图像操作 ----------
     def open_image(self, path: str) -> None:
         try:
@@ -312,6 +426,7 @@ class MainWindow(QMainWindow):
         self._current_path = Path(path)
         self._undo.clear()
         self._redo.clear()
+        self._autocut_base = None
         self.fit_to_window()
         self.hint.setText(f"已打开：{Path(path).name} —— 按住鼠标左键擦除")
         self.update_status()
@@ -344,6 +459,7 @@ class MainWindow(QMainWindow):
         if len(self._undo) > 50:
             self._undo.pop(0)
         self._redo.clear()
+        self._autocut_base = None
         self._update_actions()
 
     def undo(self) -> None:
@@ -352,6 +468,7 @@ class MainWindow(QMainWindow):
         self._redo.append(self.canvas.image.copy())
         self.canvas.image = self._undo.pop()
         self.canvas.update()
+        self._autocut_base = None
         self.update_status()
 
     def redo(self) -> None:
@@ -360,6 +477,7 @@ class MainWindow(QMainWindow):
         self._undo.append(self.canvas.image.copy())
         self.canvas.image = self._redo.pop()
         self.canvas.update()
+        self._autocut_base = None
         self.update_status()
 
     def erase_all(self) -> None:
