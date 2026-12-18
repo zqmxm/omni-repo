@@ -302,7 +302,7 @@
       "ascii_name": "photo_watermark",
       "auto_build": false,
       "release_mode": "v2-唯一tag",
-      "build_hint": "由旧版 tool-20 迁移；按成品界面截图与原版归档常量对齐为 PyQt5 + Python 3.13 + 内置微软雅黑（msyh.ttc/msyhbd.ttc）；EXIF 方向修正、--selftest 自检；PyInstaller 出包见目录内 build.bat 与专用 workflow，成品已在历史 Release"
+      "build_hint": "由旧版 tool-20 迁移；按成品界面截图校正为打卡相机风格多行水印；PyInstaller 出包见目录内 build.bat，成品已在历史 Release"
     },
     {
       "name": "文件复制到平级文件夹",
@@ -358,6 +358,14 @@
       "auto_build": false,
       "release_mode": "v2-唯一tag",
       "build_hint": "PySide6 + PyMuPDF + python-docx；onefile 打包见 PDF转Word.spec / 一键打包.bat"
+    },
+    {
+      "name": "模拟定位",
+      "dir": "android/模拟定位",
+      "kind": "android",
+      "artifact": "模拟定位.apk",
+      "runner": "ubuntu-latest",
+      "ascii_name": "monidingwei"
     }
   ],
   "_备份规则": "v2 永不覆盖：每次 publish / 每次 push 触发 auto-backup 都生成全局唯一 tag，历史 Release 一律保留，不删不覆盖",

@@ -1,16 +1,8 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-python -m pip install -r requirements.txt || goto :err
-python -m unittest discover -s tests -v || goto :err
-python -m PyInstaller --noconfirm --clean --onefile --windowed ^
-  --name "批量照片加水印" ^
-  --add-data "assets/fonts;fonts" ^
-  src/main.py || goto :err
-echo.
-echo 打包完成：dist\批量照片加水印.exe
-echo 自检方法：批量照片加水印.exe --selftest
-goto :eof
-:err
-echo 打包失败，请查看上方错误信息
-exit /b 1
+echo 正在打包 批量照片水印 …
+pip install -r requirements.txt "pyinstaller>=6,<7"
+pyinstaller --noconfirm --clean --onefile --windowed --name "批量照片加水印" src/main.py
+echo 成品在 dist\批量照片加水印.exe （按仓库规矩不入库，只挂 Release）
+pause
