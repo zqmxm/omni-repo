@@ -101,6 +101,16 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(any(a[0] == "download_behavior" for a in cdp.actions))
             self.assertIn(("click", "#dl"), cdp.actions)
 
+    def test_failure_reports_step_and_error(self):
+        cdp = FakeCDP()
+        step = Step(action="click", name="下载按钮", locators=["#old"], retries=0)
+        stats = FlowRunner(cdp).run(Flow(steps=[step]))
+        self.assertEqual(stats["failed"], 1)
+        self.assertEqual(stats["last_failed_index"], 1)
+        self.assertEqual(stats["last_failed_step"], "下载按钮")
+        self.assertEqual(stats["last_failed_action"], "click")
+        self.assertIn("未找到元素", stats["last_error"])
+
     def test_key_focuses_locator(self):
         cdp = FakeCDP()
         flow = Flow(steps=[Step(action="key", name="回车", locators=["#kw"],

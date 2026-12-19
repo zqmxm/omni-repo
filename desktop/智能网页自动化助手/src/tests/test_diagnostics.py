@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from config import APP_VERSION
 from diagnostics import export_diagnostics, redact_url
 
 
@@ -50,12 +51,22 @@ class DiagnosticsTests(unittest.TestCase):
             with zipfile.ZipFile(target) as zf:
                 names = zf.namelist()
                 self.assertIn("manifest.json", names)
+                self.assertIn("运行日志.txt", names)
+                self.assertIn("错误日志.txt", names)
                 self.assertIn("诊断摘要.txt", names)
                 self.assertIn("logs/run_20261217.jsonl", names)
 
+                run_text = zf.read("运行日志.txt").decode("utf-8")
+                self.assertIn("app_start", run_text)
+                self.assertIn("step_failed", run_text)
+
+                error_text = zf.read("错误日志.txt").decode("utf-8")
+                self.assertIn("step_failed", error_text)
+                self.assertNotIn("app_start", error_text)
+
                 manifest = json.loads(zf.read("manifest.json"))
                 self.assertEqual(manifest["error_count"], 1)
-                self.assertEqual(manifest["version"], "1.0.2")
+                self.assertEqual(manifest["version"], APP_VERSION)
 
                 summary = zf.read("诊断摘要.txt").decode("utf-8")
                 self.assertIn("step_failed", summary)

@@ -9,8 +9,8 @@ android {
         applicationId 'com.zqmxm.videodl'
         minSdk 24
         targetSdk 34
-        versionCode 70
-        versionName '7.6'
+        versionCode 1
+        versionName '1.0'
     }
 
     // 命名铁律：安装包必须叫「一键视频下载.apk」

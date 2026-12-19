@@ -1,14 +1,6 @@
-# PDF / Word 互转工具 v1.1.2
+# PDF / Word 互转工具 v1.1.1
 
 单文件 Python 源码，图形界面（PySide6）+ 命令行两种模式，**纯本地转换，不联网**。
-
-## v1.1.2 修复
-
-- 修复崩溃日志链：`sys.excepthook` 里改用 `format_exception` 传入完整三元组，`main` 顶层导入 `QMessageBox`，崩溃时能看到真实堆栈并弹出提示（旧版日志只有 `NoneType: None` 且二次抛 NameError）。
-- 内置排版引擎补 VML(`v:imagedata`) 图片解析：WPS / 老版 Word 生成的 docx 图片不再被静默丢弃；表格单元格内图片同样保留，合并单元格去重。
-- `fit_page_size` 加零/负尺寸保护，畸形 PDF 不再除零崩溃。
-- 图片版 PDF 内存估算改用每页真实尺寸，不再固定按 A4，大幅面 PDF 自动降 dpi 生效。
-- GUI 拖目录时文件计数只统计真正加入的文件。
 
 ## 功能
 

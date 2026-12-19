@@ -186,7 +186,7 @@ class MainWindow(QMainWindow):
         self.run_log = QTextEdit()
         self.run_log.setReadOnly(True)
         actions = QHBoxLayout()
-        self.btn_export_logs = QPushButton("导出详细日志给我修改")
+        self.btn_export_logs = QPushButton("导出运行日志+错误日志给我修改")
         self.btn_open_logs = QPushButton("打开日志文件夹")
         self.btn_export_logs.clicked.connect(self.export_logs)
         self.btn_open_logs.clicked.connect(self.open_logs_folder)
@@ -509,7 +509,32 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 1)
         self.progress.setValue(1)
         self.append_run_log(json.dumps(stats, ensure_ascii=False))
-        QMessageBox.information(self, "运行完成", str(stats))
+
+        if stats.get("failed"):
+            index = stats.get("last_failed_index", 0)
+            name = stats.get("last_failed_step", "")
+            action = stats.get("last_failed_action", "")
+            error = stats.get("last_error", "未知错误")
+            detail = (
+                f"第 {index} 步失败：{name}\n"
+                f"动作：{action}\n"
+                f"原因：{error}\n\n"
+                f"成功 {stats.get('success', 0)} 步，自愈 {stats.get('healed', 0)} 次。\n"
+                "点下面的「立即导出日志」把诊断包发给我，我就能直接定位修改。"
+            )
+            self.append_run_log(f"运行失败：第 {index} 步 {name}（{action}）：{error}")
+            box = QMessageBox(QMessageBox.Warning, "运行失败", detail, QMessageBox.Ok, self)
+            export_button = box.addButton("立即导出日志", QMessageBox.ActionRole)
+            box.exec()
+            if box.clickedButton() is export_button:
+                self.export_logs()
+            return
+
+        QMessageBox.information(
+            self, "运行完成",
+            f"全部完成：成功 {stats.get('success', 0)} 步，"
+            f"失败 0 步，自愈 {stats.get('healed', 0)} 次。",
+        )
 
     def export_logs(self) -> None:
         """导出完整诊断包，用户可直接把这个 zip 发给我定位问题。"""

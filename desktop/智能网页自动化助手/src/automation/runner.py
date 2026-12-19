@@ -19,7 +19,11 @@ class FlowRunner:
 
     def run(self, flow: Flow, loop_count: int = 1, loop_start: int = 0,
             stop_event=None, progress=None) -> dict:
-        stats = {"loops": 0, "steps": 0, "success": 0, "failed": 0, "healed": 0}
+        stats = {
+            "loops": 0, "steps": 0, "success": 0, "failed": 0, "healed": 0,
+            "last_error": "", "last_failed_step": "", "last_failed_action": "",
+            "last_failed_index": 0,
+        }
         total_steps = len(flow.steps)
         for loop in range(max(1, int(loop_count))):
             if stop_event and stop_event.is_set():
@@ -48,8 +52,12 @@ class FlowRunner:
                     self._log("INFO", "step_success", step=step.name, action=step.action)
                 else:
                     stats["failed"] += 1
+                    stats["last_error"] = error
+                    stats["last_failed_step"] = step.name or step.action
+                    stats["last_failed_action"] = step.action
+                    stats["last_failed_index"] = index + 1
                     self._log("ERROR", "step_failed", step=step.name,
-                              action=step.action, error=error)
+                              action=step.action, error=error, index=index + 1)
                     break
                 index += 1
             stats["loops"] = loop + 1

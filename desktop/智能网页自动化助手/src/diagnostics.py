@@ -45,6 +45,45 @@ def _read_lines(path: Path) -> list[str]:
         return []
 
 
+def _format_record(record: dict) -> str:
+    data = json.dumps(record.get("data", {}), ensure_ascii=False)
+    return f"[{record.get('time', '')}] {str(record.get('level', '')).upper():5} {record.get('event', '')}: {data}"
+
+
+def _readable_logs(log_files: list[Path]) -> tuple[str, str]:
+    """生成两份人类可读日志：运行日志（全部）与错误日志（仅错误/警告）。"""
+    run_lines: list[str] = []
+    error_lines: list[str] = []
+    for path in log_files:
+        for line in _read_lines(path):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                run_lines.append(line)
+                continue
+            formatted = _format_record(record)
+            run_lines.append(formatted)
+            if str(record.get("level") or "").upper() in {"ERROR", "WARN"}:
+                error_lines.append(formatted)
+    header = (
+        f"{APP_NAME} 运行日志\n"
+        f"导出时间: {datetime.now().isoformat(timespec='seconds')}\n"
+        f"版本: {APP_VERSION}\n"
+        + "=" * 60 + "\n"
+    )
+    run_text = header + "\n".join(run_lines) + "\n"
+    error_text = (
+        f"{APP_NAME} 错误日志（仅 ERROR / WARN）\n"
+        f"导出时间: {datetime.now().isoformat(timespec='seconds')}\n"
+        f"版本: {APP_VERSION}\n"
+        + "=" * 60 + "\n"
+        + ("\n".join(error_lines) + "\n" if error_lines else "（无错误和警告）\n")
+    )
+    return run_text, error_text
+
+
 def _log_summary(log_files: list[Path]) -> tuple[str, int, int, int]:
     errors: list[str] = []
     warns: list[str] = []
@@ -101,6 +140,7 @@ def export_diagnostics(config: dict | None = None, flow=None,
     log_dir = root / "logs"
     log_files = sorted(log_dir.glob("run_*.jsonl")) if log_dir.exists() else []
     summary, error_count, warn_count, log_total = _log_summary(log_files)
+    run_log_text, error_log_text = _readable_logs(log_files)
 
     manifest = {
         "app": APP_NAME,
@@ -151,14 +191,20 @@ def export_diagnostics(config: dict | None = None, flow=None,
 
     entries: dict[str, bytes] = {
         "manifest.json": json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+        "运行日志.txt": run_log_text.encode("utf-8"),
+        "错误日志.txt": error_log_text.encode("utf-8"),
         "诊断摘要.txt": summary.encode("utf-8"),
         "config/user.json": json.dumps(config_data, ensure_ascii=False, indent=2).encode("utf-8"),
         "rules/errors.json": rules_data.encode("utf-8") if rules_data else b"{}",
         "flows/current_flow.json": flow_data.encode("utf-8"),
         "发送说明.txt": (
             "把这个 zip 原样发给开发者，就能直接定位问题。\n"
-            "里面包含：运行日志、当前流程、当前规则、脱敏后的配置、"
-            "版本和系统信息、错误摘要。\n"
+            "里面包含：\n"
+            "  - 运行日志.txt：全部操作记录（人类可读）\n"
+            "  - 错误日志.txt：只含失败和警告，方便快速定位\n"
+            "  - 诊断摘要.txt：错误/警告统计汇总\n"
+            "  - logs/*.jsonl：原始日志，供工具解析\n"
+            "  - 当前流程、当前规则、脱敏后的配置、版本和系统信息\n"
             "如果要保护隐私，可以删掉 flows/current_flow.json 后发送。\n"
         ).encode("utf-8"),
     }

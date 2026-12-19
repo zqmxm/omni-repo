@@ -1,13 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-PDF / Word 互转图形界面工具 —— v1.1.2 修复版
-
-v1.1.2 修复：
-  - 修复崩溃日志链：excepthook 里改用 format_exception 取真实堆栈；main 顶层导入 QMessageBox
-  - 内置排版引擎补 VML(v:imagedata) 图片解析，不再静默丢弃 WPS/老版 Word 的图片
-  - fit_page_size 加零/负尺寸保护，畸形 PDF 不再除零崩溃
-  - 图片版 PDF 内存估算改用每页真实尺寸，不再固定按 A4 计算
-  - GUI 拖目录时文件计数修正，只统计真正加入的文件
+PDF / Word 互转图形界面工具 —— v1.1.1 超大文件优化版
 
 v1.1.1 相对 v1.1.0 的改进：
   - 修复超大文件内存隐患：Word 转图片版 PDF 改用高质量 JPEG 生成，
@@ -91,9 +84,6 @@ def safe_dpi_for(total_pixels, dpi):
 
 
 def fit_page_size(w, h):
-    # 畸形 PDF 可能出现 0/负尺寸，先兜底为正值再计算，避免 ZeroDivisionError
-    w = abs(float(w or 0)) or 1.0
-    h = abs(float(h or 0)) or 1.0
     scale = min(1.0, WORD_MAX_SIDE_PT / w, WORD_MAX_SIDE_PT / h)
     return w * scale, h * scale, scale
 
@@ -326,9 +316,7 @@ def render_pdf_as_image_pdf(src_pdf, out_pdf, dpi, log=None, progress=None, name
         if total == 0:
             raise ValueError('版式 PDF 没有任何页面，无法转图片版')
 
-        # 用每页真实尺寸累加估算（A3/大幅面 PDF 不能按 A4 算），与 convert_one 保持一致
-        est = sum(int(p.rect.width) * int(p.rect.height) for p in src)
-        est = int(est * (dpi / 72.0) ** 2)
+        est = total * 595 * 842 * (dpi / 72.0) ** 2
         dpi, downgraded = safe_dpi_for(est, dpi)
         if downgraded:
             log('  提示：页数较多，清晰度已自动降到 {} dpi 以防崩溃'.format(dpi))
@@ -375,53 +363,6 @@ def render_pdf_as_image_pdf(src_pdf, out_pdf, dpi, log=None, progress=None, name
 # ---------------------------------------------------------------------------
 # 内置排版引擎（无 Word 时兜底，按真实顺序 + 保留格式）
 # ---------------------------------------------------------------------------
-def _vml_images_of(el, doc):
-    """提取 WPS / 老版 Word 常见的 VML(<w:pict><v:imagedata r:id=...>) 图片。
-
-    返回 [(image_bytes, width_pt, height_pt), ...]。
-    内置引擎原先只认 DrawingML(a:blip)，会静默丢弃这类图片。
-    """
-    out = []
-    try:
-        # python-docx 未注册 v: 前缀，直接用 Clark 表示法的命名空间 URI
-        nodes = el.xpath('.//*[local-name()="imagedata"]')
-    except Exception:
-        return out
-    for node in nodes:
-        try:
-            rid = node.get(qn('r:id')) or node.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id')
-            if not rid:
-                continue
-            part = doc.part.related_parts[rid]
-            blob = part.blob
-            # VML 尺寸在 <v:shape style="width:Xpt;height:Ypt"> 上
-            w_pt = h_pt = None
-            shape = node.getparent()
-            for _ in range(4):
-                if shape is None:
-                    break
-                style = shape.get('style', '') or ''
-                if style:
-                    import re
-                    mw = re.search(r'width\s*:\s*([\d.]+)pt', style, re.I)
-                    mh = re.search(r'height\s*:\s*([\d.]+)pt', style, re.I)
-                    if mw and mh:
-                        w_pt, h_pt = float(mw.group(1)), float(mh.group(1))
-                        break
-                shape = shape.getparent()
-            if not w_pt or not h_pt:
-                # 兜底：按图片原始像素 @96dpi 换算
-                try:
-                    px_w, px_h = fitz.Pixmap(blob).width, fitz.Pixmap(blob).height
-                    w_pt, h_pt = px_w * 72.0 / 96.0, px_h * 72.0 / 96.0
-                except Exception:
-                    w_pt, h_pt = 180.0, 140.0
-            out.append((blob, w_pt, h_pt))
-        except Exception:
-            continue
-    return out
-
-
 def _emu_to_pt(v):
     try:
         return float(v) / 12700.0
@@ -556,22 +497,6 @@ def _convert_docx_to_pdf_builtin(word_path, output_path, log=None, progress=None
                         y += ih + 8
                     except Exception:
                         continue
-                # VML 图片（WPS / 老版 Word）：补上 DrawingML 之外的另一大类
-                for blob, iw, ih in _vml_images_of(block._p, doc):
-                    try:
-                        if iw <= 0 or ih <= 0:
-                            iw, ih = 180.0, 140.0
-                        maxw = width - 2 * margin
-                        if iw > maxw:
-                            ih *= maxw / iw
-                            iw = maxw
-                        ensure(ih + 8)
-                        page.insert_image(
-                            fitz.Rect(margin, y + 4, margin + iw, y + 4 + ih),
-                            stream=blob, keep_proportion=True)
-                        y += ih + 8
-                    except Exception:
-                        continue
         elif isinstance(block, Table):
             rows = list(block.rows)
             if not rows:
@@ -597,20 +522,6 @@ def _convert_docx_to_pdf_builtin(word_path, output_path, log=None, progress=None
                     sub.append(cur)
                     lines.append(sub)
                 rh = max(18.0, 15.0 * max(len(s) for s in lines))
-                # 单元格内的 VML 图片也要算高度，避免盖住文字
-                cell_imgs = []
-                seen_cells = set()
-                for ci, cell in enumerate(cells[:ncols]):
-                    cell_id = id(cell._tc)
-                    if cell_id in seen_cells:
-                        continue
-                    seen_cells.add(cell_id)
-                    for blob, iw, ih in _vml_images_of(cell._tc, doc):
-                        if iw > colw - 8:
-                            ih *= (colw - 8) / iw
-                            iw = colw - 8
-                        cell_imgs.append((ci, blob, iw, ih))
-                        rh = max(rh, ih + 8)
                 ensure(rh + 4)
                 for c in range(ncols):
                     x0 = margin + c * colw
@@ -622,15 +533,6 @@ def _convert_docx_to_pdf_builtin(word_path, output_path, log=None, progress=None
                             page.insert_text((x0 + 4, ty), line,
                                              fontname='china-s', fontsize=8, color=(0, 0, 0))
                         ty += 12
-                    for ci, blob, iw, ih in cell_imgs:
-                        if ci != c:
-                            continue
-                        try:
-                            page.insert_image(
-                                fitz.Rect(x0 + 4, y + rh - ih - 2, x0 + 4 + iw, y + rh - 2),
-                                stream=blob, keep_proportion=True)
-                        except Exception:
-                            continue
                 y += rh
         progress(idx + 1, max(1, len(blocks)), name)
 
@@ -670,7 +572,7 @@ def convert_word_to_pdf(word_path, out_dir, log=None, progress=None, image_dpi=3
     os.makedirs(out_dir, exist_ok=True)
     output_path = unique_output_path(out_dir, word_path, '.pdf')
     name = os.path.basename(word_path)
-    log('正在处理：{}（输出为图片版 PDF）[v1.1.2]'.format(name))
+    log('正在处理：{}（输出为图片版 PDF）[v1.1.1]'.format(name))
 
     fd, layout_pdf = tempfile.mkstemp(prefix='.p2w_layout_', suffix='.pdf', dir=out_dir)
     os.close(fd)
@@ -757,7 +659,7 @@ def convert_word_to_pdf(word_path, out_dir, log=None, progress=None, image_dpi=3
         status, detail = 'err', 'Word 引擎无响应（已超时并终止其进程）'
 
     if status == 'ok':
-        log('  已用本机 Word 引擎排出准确版式 [v1.1.2]')
+        log('  已用本机 Word 引擎排出准确版式 [v1.1.1]')
     else:
         log('  本机 Word 引擎不可用，使用内置排版：{}'.format(detail))
         try:
@@ -847,7 +749,7 @@ def build_gui():
             super().__init__()
             self.queue = queue.Queue()
             self.files = []
-            self.setWindowTitle('PDF 转 Word  v1.1.2')
+            self.setWindowTitle('PDF 转 Word  v1.1.1')
             self.resize(WIN_MIN_W, WIN_MIN_H)
             self._build_ui()
             self.timer = QTimer(self)
@@ -962,15 +864,16 @@ def build_gui():
                 self.listw.addItem(path)
 
         def _add_paths(self, paths):
-            before = len(self.files)
+            n = 0
             for p in paths:
                 if os.path.isdir(p):
                     for root, _, fs in os.walk(p):
                         for f in fs:
                             self._append_path(os.path.join(root, f))
+                            n += 1
                 else:
                     self._append_path(p)
-            n = len(self.files) - before
+                    n += 1
             self._log('已加入 {} 个文件'.format(n))
 
         def _add_files(self):
@@ -1022,7 +925,7 @@ def build_gui():
             files = list(self.files)
             self.btn_start.setEnabled(False)
             self.btn_start.setText('转换中…')
-            self._log('开始转换，共 {} 个文件，方向：{} [v1.1.2]'.format(
+            self._log('开始转换，共 {} 个文件，方向：{} [v1.1.1]'.format(
                 len(files), 'Word 转 PDF（图片版）' if to_pdf else 'PDF 转 Word'))
 
             def worker():
@@ -1068,27 +971,16 @@ def build_gui():
     return App
 
 
-def write_crash_log(exc, exc_type=None, exc_tb=None):
-    """写崩溃日志。
-
-    必须显式传入 excepthook 的 (type, value, traceback)，
-    因为在 sys.excepthook 里 sys.exc_info() 已清空，format_exc() 只会得到 'NoneType: None'。
-    """
+def write_crash_log(exc):
     try:
-        if exc_tb is not None:
-            detail = ''.join(traceback.format_exception(exc_type, exc, exc_tb))
-        else:
-            detail = traceback.format_exc()
-            if not detail or detail.strip() in ('NoneType: None', ''):
-                detail = '{}: {}'.format(type(exc).__name__, exc)
         p = os.path.join(os.path.expanduser('~'), 'Desktop', 'PDF转Word_错误日志.txt')
         with open(p, 'w', encoding='utf-8') as f:
-            f.write('PDF 转 Word 工具崩溃日志 v1.1.2\n')
+            f.write('PDF 转 Word 工具崩溃日志 v1.1.1\n')
             f.write(datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S') + '\n\n')
-            f.write(detail)
+            f.write(traceback.format_exc())
         return p
     except Exception:
-        return '' ''
+        return ''
 
 
 def main():
@@ -1099,25 +991,17 @@ def main():
         rest = argv[1:] if argv[0] == '--cli' else argv
         return cli_main(rest)
 
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication
     from PySide6.QtGui import QFont
     app = QApplication(sys.argv)
     app.setFont(QFont('Microsoft YaHei', 10))
     window = build_gui()()
     window.show()
-
-    def _hook(t, v, tb):
-        # 传入完整三元组，日志才有真实堆栈；QMessageBox 已在本作用域导入
-        log_path = write_crash_log(v, t, tb)
-        try:
-            QMessageBox.critical(
-                None, '程序出错',
-                '发生错误，详情已保存到桌面：\nPDF转Word_错误日志.txt'
-                if log_path else '发生错误，但无法写入错误日志。')
-        except Exception:
-            pass
-
-    sys.excepthook = _hook
+    sys.excepthook = lambda t, v, tb: (
+        write_crash_log(v),
+        QMessageBox.critical(None, '程序出错',
+                             '发生错误，详情已保存到桌面：\nPDF转Word_错误日志.txt')
+    )
     sys.exit(app.exec())
 
 
