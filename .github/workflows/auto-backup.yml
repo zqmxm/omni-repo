@@ -154,7 +154,7 @@ jobs:
 
       - name: JDK 17（安卓构建需要）
         if: matrix.kind == 'android'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
