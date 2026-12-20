@@ -99,11 +99,17 @@ AUTO_SCRIPT = r"""
   };
   window.__autoDescribe=describe;
   window.__autoLocators=locators;
-  window.__autoEvents=[];
-  window.__autoRecording=false;
   function record(type,el,extra){
-    if(!window.__autoRecording || !el || el.nodeType!==1) return;
-    window.__autoEvents.push({type:type, detail:describe(el), locators:locators(el), extra:extra||{}, time:Date.now()});
+    if(!el || el.nodeType!==1) return;
+    var ev={type:type, detail:describe(el), locators:locators(el), extra:extra||{}, time:Date.now()};
+    // 双通道：CDP 通过 console 实时上报；sessionStorage 保证跳转/刷新后不丢
+    try{ console.log('__AUTO_EVENT__'+JSON.stringify(ev)); }catch(e){}
+    try{
+      var arr=JSON.parse(sessionStorage.getItem('__autoEv')||'[]');
+      arr.push(ev);
+      if(arr.length>1000) arr=arr.slice(-1000);
+      sessionStorage.setItem('__autoEv',JSON.stringify(arr));
+    }catch(e){}
   }
   document.addEventListener('click', function(e){
     var el=e.target.closest && e.target.closest('a,button,input,textarea,select,[role=button],div,span,li');
@@ -116,7 +122,7 @@ AUTO_SCRIPT = r"""
   }, true);
   document.addEventListener('input', function(e){
     var el=e.target;
-    if(!window.__autoRecording || !el || el.type==='file') return;
+    if(!el || el.type==='file') return;
     clearTimeout(window.__autoInputTimer);
     window.__autoInputTimer=setTimeout(function(){
       record('input', el, {value:(el && el.value != null) ? el.value : '', files:[]});
@@ -125,8 +131,13 @@ AUTO_SCRIPT = r"""
   document.addEventListener('keydown', function(e){
     if(e.key==='Enter') record('key', e.target, {key:'Enter'});
   }, true);
-  window.__autoStartRecord=function(){ window.__autoRecording=true; window.__autoEvents=[]; return true; };
-  window.__autoStopRecord=function(){ window.__autoRecording=false; return window.__autoEvents.slice(); };
+  window.__autoStartRecord=function(){
+    try{ sessionStorage.setItem('__autoEv','[]'); }catch(e){}
+    return true;
+  };
+  window.__autoStopRecord=function(){
+    try{ return JSON.parse(sessionStorage.getItem('__autoEv')||'[]'); }catch(e){ return []; }
+  };
   window.__autoClick=function(loc){
     var el=window.__autoFind(loc);
     if(!el) return '未找到元素: '+loc;
@@ -345,14 +356,78 @@ class CDPClient:
             "eventsEnabled": True,
         }, browser=True)
 
+    def _all_page_targets(self) -> list[dict]:
+        """列出所有可连接的页面标签页。"""
+        try:
+            base = f"http://127.0.0.1:{self.port}"
+            targets = requests.get(base + "/json/list", timeout=5).json()
+            return [t for t in targets
+                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl")
+                    and not str(t.get("url", "")).startswith("devtools://")]
+        except Exception:
+            return []
+
+    def _eval_on_target(self, target: dict, expression: str):
+        """在指定标签页临时连接执行一段 JS，读完即关。"""
+        ws = None
+        try:
+            ws = websocket.create_connection(
+                target["webSocketDebuggerUrl"], timeout=self.timeout, suppress_origin=True)
+            ws.send(json.dumps({
+                "id": 1, "method": "Runtime.evaluate",
+                "params": {"expression": expression, "returnByValue": True,
+                           "awaitPromise": True},
+            }, ensure_ascii=False))
+            while True:
+                raw = ws.recv()
+                if not raw:
+                    return None
+                msg = json.loads(raw)
+                if msg.get("id") == 1:
+                    if "exceptionDetails" in msg.get("result", {}):
+                        return None
+                    return msg.get("result", {}).get("result", {}).get("value")
+        except Exception:
+            return None
+        finally:
+            if ws:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
     def start_recording(self) -> None:
+        # 在所有标签页清空事件缓存并重新注入脚本
+        for target in self._all_page_targets():
+            self._eval_on_target(target, AUTO_SCRIPT + "\nwindow.__autoStartRecord();")
         self.evaluate("window.__autoStartRecord()")
 
     def stop_recording(self) -> list[dict]:
-        raw = self.evaluate("JSON.stringify(window.__autoStopRecord())")
-        if not raw:
-            return []
-        return json.loads(raw)
+        merged: dict[str, dict] = {}
+        # 每个标签页的 sessionStorage 都收集一遍
+        for target in self._all_page_targets():
+            raw = self._eval_on_target(target, "JSON.stringify(window.__autoStopRecord())")
+            if not raw:
+                continue
+            try:
+                for ev in json.loads(raw):
+                    key = (ev.get("time"), ev.get("type"),
+                           (ev.get("detail") or {}).get("tag", ""))
+                    merged[str(key)] = ev
+            except Exception:
+                continue
+        # 当前连接页兜底
+        try:
+            raw = self.evaluate("JSON.stringify(window.__autoStopRecord())")
+            if raw:
+                for ev in json.loads(raw):
+                    key = (ev.get("time"), ev.get("type"),
+                           (ev.get("detail") or {}).get("tag", ""))
+                    merged[str(key)] = ev
+        except Exception:
+            pass
+        events = sorted(merged.values(), key=lambda e: int(e.get("time") or 0))
+        return events
 
     def find(self, locator: str) -> bool:
         return bool(self.evaluate(f"!!window.__autoFind({js(locator)})"))
@@ -385,13 +460,34 @@ class CDPClient:
         paths = [str(Path(f).resolve()) for f in files if str(f).strip()]
         if not paths:
             raise RuntimeError("未指定要上传的文件")
-        result = self.call("Runtime.evaluate", {
-            "expression": f"window.__autoFind({js(locator)})",
-        })
+        self.call("DOM.enable")
+        # 定位到的元素本身、后代、祖先里找第一个 input[type=file]
+        # 很多网站点的是上传区域 div，真正收文件的是隐藏 input
+        finder = """(function(){
+          var el = window.__autoFind(%s);
+          if(!el) return null;
+          function isFile(e){ return e && e.tagName === 'INPUT' && (e.type||'').toLowerCase()==='file'; }
+          if(isFile(el)) return el;
+          var inner = el.querySelectorAll ? el.querySelectorAll('input[type=file]') : [];
+          if(inner && inner.length) return inner[0];
+          var all = document.querySelectorAll('input[type=file]');
+          if(el.contains){
+            for(var i=0;i<all.length;i++){ if(el.contains(all[i])) return all[i]; }
+          }
+          var p = el.parentElement;
+          var depth = 0;
+          while(p && depth < 6){
+            if(isFile(p)) return p;
+            var near = p.querySelectorAll ? p.querySelectorAll('input[type=file]') : [];
+            if(near && near.length) return near[0];
+            p = p.parentElement; depth++;
+          }
+          return all.length ? all[0] : null;
+        })()""" % js(locator)
+        result = self.call("Runtime.evaluate", {"expression": finder})
         object_id = (result.get("result") or {}).get("objectId")
         if not object_id:
             raise RuntimeError("未找到上传输入框: " + locator)
-        self.call("DOM.enable")
         self.call("DOM.setFileInputFiles", {"files": paths, "objectId": object_id})
 
     def scroll(self, locator: str) -> None:

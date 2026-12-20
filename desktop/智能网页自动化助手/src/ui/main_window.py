@@ -418,6 +418,10 @@ class MainWindow(QMainWindow):
                 bool(self.config.get("headless", False)),
             )
             self.cdp = CDPClient(int(self.config.get("debug_port", 9222))).connect(self.url_edit.text().strip())
+            try:
+                self.cdp.wait_ready(15)
+            except Exception:
+                pass
             QMessageBox.information(self, "已打开", "录制浏览器已启动并连接。")
         except Exception as exc:
             QMessageBox.critical(self, "失败", str(exc))
@@ -462,9 +466,22 @@ class MainWindow(QMainWindow):
             self.flow_to_table(flow)
             target = flows_dir() / "最近教学.json"
             flow.save(target)
-            self.statusBar().showMessage(
-                f"已学会 {len(new_steps)} 步，自动生成流程并保存到 {target}。"
-            )
+            if not new_steps:
+                QMessageBox.warning(
+                    self, "没有抓到操作",
+                    "这次没有记录到任何点击/输入/上传/下载。\n\n"
+                    "正确做法：\n"
+                    "1. 先点「① 一键开始教它」\n"
+                    "2. 等浏览器打开网页后，再点「开始录制」\n"
+                    "3. 在浏览器里正常操作（上传、点工具、下载）\n"
+                    "4. 最后点「③ 学会了，生成流程」\n\n"
+                    "如果仍然抓不到，说明该网页用了特殊框架，"
+                    "可以在表格里手动添加步骤，或导出日志发我。"
+                )
+            else:
+                self.statusBar().showMessage(
+                    f"已学会 {len(new_steps)} 步，自动生成流程并保存到 {target}。"
+                )
         except Exception as exc:
             QMessageBox.critical(self, "失败", str(exc))
 
