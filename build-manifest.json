@@ -116,6 +116,17 @@
       "auto_build": false,
       "release_mode": "v2-唯一tag",
       "build_hint": "PySide6 + PyMuPDF + OpenCV；在源码目录执行 build.bat，见 README.md"
+    },
+    {
+      "name": "步骤自动化助手",
+      "dir": "desktop/步骤自动化助手",
+      "kind": "python-exe",
+      "artifact": "步骤自动化助手.exe",
+      "runner": "windows-latest",
+      "ascii_name": "buzhou-zidonghua-zhushou",
+      "auto_build": true,
+      "release_mode": "v2-唯一tag",
+      "build_hint": "PyInstaller onefile；python build.py；依赖见 requirements.txt（官方 Python 3.11 自带 tkinter）"
     }
   ],
   "_备份规则": "v2 永不覆盖：每次 publish / 每次 push 触发 auto-backup 都生成全局唯一 tag，历史 Release 一律保留，不删不覆盖",
