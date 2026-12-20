@@ -1,0 +1,155 @@
+"""任务与步骤的数据模型。
+
+不再有「步骤类型」概念：每一步都是通用步骤，可同时配置
+打开网址 / 上传图片框选点击位置 / 输入文字 / 上传文件 / 按键 / 下载 / 等待，
+执行时按固定顺序依次执行，填了就执行、留空就跳过。
+
+任务 JSON 结构：
+{
+  "name": "我的任务",
+  "steps": [
+    {"type": "general", "url": "https://example.com",
+     "template": "templates/btn.png", "click_rx": 0.5, "click_ry": 0.5,
+     "text": "hello", "file_path": "C:/a.pdf", "button_template": "",
+     "key": "", "seconds": 0,
+     "confidence": 0.8, "retries": 3, "wait_after": 1, "clear_first": true}
+  ]
+}
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+# 通用步骤类型；旧类型是兼容老任务导入用的，界面不再出现
+STEP_TYPES = {
+    "general": "通用步骤",
+    "open_url": "打开网址",
+    "click_image": "点击图片",
+    "input_text": "输入文字",
+    "wait": "等待",
+    "upload_file": "上传文件",
+    "download": "下载",
+    "press_key": "按键",
+}
+
+ALL_TYPES = list(STEP_TYPES.keys())
+
+# 所有动作字段（每一步都拥有全部字段，用哪个填哪个）
+COMMON_DEFAULTS = {
+    "url": "",              # 打开网址
+    "template": "",         # 点击位置图片（上传图片框选的区域）
+    "click_rx": 0.5,        # 点击点相对框选区域的横向比例（0~1）
+    "click_ry": 0.5,        # 点击点相对框选区域的纵向比例（0~1）
+    "text": "",             # 输入内容
+    "clear_first": True,    # 输入前是否先清空
+    "file_path": "",        # 上传文件
+    "button_template": "",  # 下载按钮图片（上传图片框选的区域）
+    "key": "",              # 按键名（enter/tab/esc 等，留空跳过）
+    "seconds": 0,           # 等待秒数（0 表示不等待）
+    "confidence": 0.8,      # 图片匹配置信度
+    "retries": 3,           # 找不到图片时重试次数
+    "wait_after": 1,        # 点击后等待秒数
+}
+
+
+def new_step(step_type: str = "general") -> dict:
+    """创建一个新步骤（默认通用步骤，含全部动作字段）。"""
+    d = {"type": step_type}
+    d.update(COMMON_DEFAULTS)
+    return d
+
+
+def step_summary(step: dict) -> str:
+    """生成步骤列表里显示的一行摘要（把所有配置了的内容拼起来）。"""
+    parts = []
+    if str(step.get("url", "")).strip():
+        parts.append(f"打开:{str(step['url'])[:30]}")
+    if step.get("template"):
+        rx = float(step.get("click_rx", 0.5) or 0.5)
+        ry = float(step.get("click_ry", 0.5) or 0.5)
+        mark = "中心" if abs(rx - 0.5) < 0.02 and abs(ry - 0.5) < 0.02 else f"{int(rx*100)}%,{int(ry*100)}%"
+        parts.append(f"点:{Path(step['template']).name}({mark})")
+    if step.get("text"):
+        parts.append(f"输入:{str(step['text'])[:16]}")
+    if step.get("file_path"):
+        parts.append(f"上传:{Path(step['file_path']).name}")
+    if step.get("button_template"):
+        parts.append(f"下载:{Path(step['button_template']).name}")
+    if step.get("key"):
+        parts.append(f"按键:{step['key']}")
+    if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
+        parts.append(f"等待:{step['seconds']}秒")
+    return " ".join(parts) if parts else "空白步骤"
+
+
+def type_label(step_type: str) -> str:
+    """把步骤内部标识转成中文名称。"""
+    return STEP_TYPES.get(step_type, step_type)
+
+
+def has_action(step: dict) -> bool:
+    """判断一个步骤是否配置了至少一个动作。"""
+    return bool(
+        str(step.get("url", "")).strip() or step.get("template")
+        or step.get("text") or step.get("file_path")
+        or step.get("button_template") or step.get("key")
+        or (step.get("seconds") and float(step.get("seconds", 0) or 0) > 0)
+    )
+
+
+# 常见异常名的中文对照（让错误信息不出现英文）
+_ERROR_NAMES = {
+    "FileNotFoundError": "文件不存在",
+    "UnidentifiedImageError": "图片格式无法识别",
+    "ImageNotFoundException": "屏幕上未找到图片",
+    "PermissionError": "没有权限",
+    "TimeoutError": "操作超时",
+    "ConnectionError": "连接失败",
+    "OSError": "系统错误",
+    "ValueError": "数值或参数错误",
+    "TypeError": "数据类型错误",
+    "KeyError": "数据缺失",
+    "IndexError": "数据越界",
+    "RuntimeError": "运行错误",
+    "Exception": "未知错误",
+}
+
+
+def friendly_error(exc: Exception) -> str:
+    """把异常转成中文提示，避免界面出现英文错误名。"""
+    name = type(exc).__name__
+    cn = _ERROR_NAMES.get(name, "运行出错")
+    msg = str(exc).strip()
+    return f"{cn}（{msg}）" if msg else cn
+
+
+def new_task(name: str = "我的任务") -> dict:
+    return {"name": name, "steps": []}
+
+
+def validate_task(task: dict) -> tuple[bool, str]:
+    """校验任务结构（只校验结构，动作内容在执行时检查）。"""
+    if not isinstance(task, dict):
+        return False, "任务不是 JSON 对象"
+    if "steps" not in task or not isinstance(task["steps"], list):
+        return False, "缺少步骤列表（steps）"
+    for i, s in enumerate(task["steps"]):
+        if not isinstance(s, dict):
+            return False, f"第 {i+1} 步不是对象"
+        t = s.get("type", "general")
+        if t not in STEP_TYPES:
+            return False, f"第 {i+1} 步类型未知：{type_label(t)}"
+        if not has_action(s):
+            return False, f"第 {i+1} 步没有配置任何动作"
+    return True, ""
+
+
+def save_task(task: dict, path: str | Path) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(task, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_task(path: str | Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))

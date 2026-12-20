@@ -1,0 +1,312 @@
+"""图片模板捕获。
+
+两种来源：
+1. capture_template_from_image()：用户上传一张页面截图，在图片上框选目标区域，
+   框选区域保存为运行时要查找并点击的模板；可在框内单击指定精确点击点。
+2. capture_template()：旧版实时全屏截屏框选（保留兼容，界面默认已改用上传图片方式）。
+"""
+from __future__ import annotations
+
+import base64
+import io
+import time
+from pathlib import Path
+
+import tkinter as tk
+from tkinter import filedialog, messagebox
+from PIL import Image, ImageDraw, ImageGrab, ImageTk
+
+
+# ---------------------------------------------------------------------------
+# 新方式：上传图片 + 在图片上框选
+# ---------------------------------------------------------------------------
+def capture_template_from_image(
+    task_dir: Path,
+    suggested_name: str = "step",
+    image_path: str | None = None,
+) -> dict | None:
+    """上传图片并在图片上框选点击区域。
+
+    返回 {"path": Path, "rx": float, "ry": float}：
+      - path：保存的模板图片路径（框选区域裁剪图）
+      - rx / ry：点击点相对于框选区域的横向/纵向比例（0~1，0.5 表示中心）
+    取消返回 None。
+    """
+    task_dir = Path(task_dir)
+    templates_dir = task_dir / "templates"
+    templates_dir.mkdir(parents=True, exist_ok=True)
+
+    if not image_path:
+        image_path = filedialog.askopenfilename(
+            title="选择页面截图（上传图片）",
+            filetypes=[
+                ("图片文件", "*.png *.jpg *.jpeg *.bmp *.gif"),
+                ("所有文件", "*.*"),
+            ],
+        )
+    if not image_path or not Path(image_path).exists():
+        return None
+
+    try:
+        img = Image.open(image_path).convert("RGB")
+    except Exception as e:
+        messagebox.showerror("图片无法打开", f"无法打开该图片：{e}")
+        return None
+
+    iw, ih = img.size
+    top = tk.Toplevel()
+    top.title("上传图片并框选点击位置")
+    top.geometry("1160x780")
+    top.transient()
+    top.grab_set()
+
+    tip = tk.Label(
+        top,
+        text="① 拖拽框选鼠标要点击的按钮/区域　② 在框内单击可设置精确点击点（默认框中心）　③ 点「确认保存」",
+        font=("Microsoft YaHei", 10), fg="white", bg="#c0392b", pady=6,
+    )
+    tip.pack(fill=tk.X)
+
+    # 画布 + 滚动条（支持放大后拖动画布）
+    canvas_frame = tk.Frame(top)
+    canvas_frame.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+    canvas = tk.Canvas(canvas_frame, cursor="crosshair", bg="#dddddd")
+    vbar = tk.Scrollbar(canvas_frame, orient=tk.VERTICAL, command=canvas.yview)
+    hbar = tk.Scrollbar(canvas_frame, orient=tk.HORIZONTAL, command=canvas.xview)
+    canvas.config(yscrollcommand=vbar.set, xscrollcommand=hbar.set)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    vbar.grid(row=0, column=1, sticky="ns")
+    hbar.grid(row=1, column=0, sticky="ew")
+    canvas_frame.rowconfigure(0, weight=1)
+    canvas_frame.columnconfigure(0, weight=1)
+
+    state = {
+        "scale": min(1.0, 1100 / iw, 700 / ih),
+        "photo": None,
+        "press": None,        # 按下时的图片坐标
+        "moved": False,
+        "box": None,          # (x0, y0, x1, y1) 图片坐标
+        "click": None,        # (cx, cy) 图片坐标
+        "rect_id": None,
+        "mark_id": None,
+    }
+    result = {"value": None}
+
+    def to_canvas(ix: float, iy: float):
+        return ix * state["scale"], iy * state["scale"]
+
+    def to_image(cx: float, cy: float):
+        return cx / state["scale"], cy / state["scale"]
+
+    def redraw():
+        if state["rect_id"]:
+            canvas.delete(state["rect_id"])
+            state["rect_id"] = None
+        if state["mark_id"]:
+            canvas.delete(state["mark_id"])
+            state["mark_id"] = None
+        box = state["box"]
+        if box:
+            cx0, cy0 = to_canvas(box[0], box[1])
+            cx1, cy1 = to_canvas(box[2], box[3])
+            state["rect_id"] = canvas.create_rectangle(
+                cx0, cy0, cx1, cy1, outline="#ff0033", width=3)
+        click = state["click"]
+        if click:
+            mx, my = to_canvas(click[0], click[1])
+            state["mark_id"] = canvas.create_oval(
+                mx - 6, my - 6, mx + 6, my + 6, outline="#ffcc00", width=3, fill="#ffcc00")
+        info = "尚未框选"
+        if box:
+            rx = 0.5 if click is None else min(1.0, max(0.0, (click[0] - box[0]) / max(1, box[2] - box[0])))
+            ry = 0.5 if click is None else min(1.0, max(0.0, (click[1] - box[1]) / max(1, box[3] - box[1])))
+            info = f"框选区域 {int(box[2]-box[0])}×{int(box[3]-box[1])} 像素｜点击点 横向{int(rx*100)}% 纵向{int(ry*100)}%"
+        info_var.set(info)
+
+    def render_image():
+        scale = state["scale"]
+        dw, dh = max(1, int(iw * scale)), max(1, int(ih * scale))
+        photo = ImageTk.PhotoImage(img.resize((dw, dh), Image.Resampling.LANCZOS))
+        state["photo"] = photo  # 保持引用，防止被回收
+        canvas.delete("all")
+        state["rect_id"] = None
+        state["mark_id"] = None
+        canvas.create_image(0, 0, image=photo, anchor="nw")
+        canvas.config(scrollregion=(0, 0, dw, dh))
+
+    def zoom(delta: float):
+        state["scale"] = min(3.0, max(0.15, state["scale"] * delta))
+        render_image()
+        redraw()
+
+    def on_press(e):
+        ix, iy = to_image(canvas.canvasx(e.x), canvas.canvasy(e.y))
+        state["press"] = (ix, iy)
+        state["moved"] = False
+        # 临时框
+        if state["rect_id"]:
+            canvas.delete(state["rect_id"])
+        cx, cy = to_canvas(ix, iy)
+        state["rect_id"] = canvas.create_rectangle(cx, cy, cx, cy, outline="#ff0033", width=3)
+
+    def on_drag(e):
+        if not state["press"]:
+            return
+        ix, iy = to_image(canvas.canvasx(e.x), canvas.canvasy(e.y))
+        px, py = state["press"]
+        if abs(ix - px) + abs(iy - py) > 3 / state["scale"]:
+            state["moved"] = True
+        cx, cy = to_canvas(ix, iy)
+        sx, sy = to_canvas(px, py)
+        if state["rect_id"]:
+            canvas.coords(state["rect_id"], sx, sy, cx, cy)
+
+    def on_release(e):
+        if not state["press"]:
+            return
+        ix, iy = to_image(canvas.canvasx(e.x), canvas.canvasy(e.y))
+        px, py = state["press"]
+        state["press"] = None
+        if state["moved"]:
+            x0, x1 = min(px, ix), max(px, ix)
+            y0, y1 = min(py, iy), max(py, iy)
+            if x1 - x0 < 5 or y1 - y0 < 5:
+                state["box"] = None
+                state["click"] = None
+            else:
+                state["box"] = (x0, y0, x1, y1)
+                state["click"] = ((x0 + x1) / 2, (y0 + y1) / 2)
+        else:
+            # 未拖动：若点在已有框内，则更新精确点击点
+            box = state["box"]
+            if box and box[0] <= ix <= box[2] and box[1] <= iy <= box[3]:
+                state["click"] = (ix, iy)
+        redraw()
+
+    def confirm():
+        box = state["box"]
+        if not box:
+            messagebox.showwarning("尚未框选", "请先在图片上拖拽框选一个区域")
+            return
+        x0, y0, x1, y1 = box
+        crop = img.crop((int(x0), int(y0), int(x1), int(y1)))
+        out = templates_dir / f"{suggested_name}_{int(time.time())}.png"
+        crop.save(out)
+        click = state["click"] or ((x0 + x1) / 2, (y0 + y1) / 2)
+        rx = min(1.0, max(0.0, (click[0] - x0) / max(1, x1 - x0)))
+        ry = min(1.0, max(0.0, (click[1] - y0) / max(1, y1 - y0)))
+        result["value"] = {"path": out, "rx": rx, "ry": ry}
+        top.destroy()
+
+    def cancel():
+        result["value"] = None
+        top.destroy()
+
+    info_var = tk.StringVar(value="尚未框选")
+    info_lbl = tk.Label(top, textvariable=info_var, font=("Microsoft YaHei", 9),
+                        fg="#2c3e50", anchor="w")
+    info_lbl.pack(fill=tk.X, padx=10)
+
+    btn_bar = tk.Frame(top)
+    btn_bar.pack(fill=tk.X, padx=10, pady=8)
+    tk.Button(btn_bar, text="＋ 放大", command=lambda: zoom(1.25),
+              font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=3)
+    tk.Button(btn_bar, text="－ 缩小", command=lambda: zoom(0.8),
+              font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=3)
+    tk.Button(btn_bar, text="重置框选", command=lambda: (
+        state.update(box=None, click=None), redraw()),
+              font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=3)
+    tk.Button(btn_bar, text="取消", command=cancel,
+              font=("Microsoft YaHei", 9)).pack(side=tk.RIGHT, padx=3)
+    tk.Button(btn_bar, text="确认保存", command=confirm, fg="white", bg="#27ae60",
+              font=("Microsoft YaHei", 10, "bold")).pack(side=tk.RIGHT, padx=3)
+
+    canvas.bind("<ButtonPress-1>", on_press)
+    canvas.bind("<B1-Motion>", on_drag)
+    canvas.bind("<ButtonRelease-1>", on_release)
+    top.bind("<Escape>", lambda e: cancel())
+
+    render_image()
+    top.wait_window()
+    return result["value"]
+
+
+# ---------------------------------------------------------------------------
+# 旧方式：实时全屏截屏框选（保留兼容）
+# ---------------------------------------------------------------------------
+def grab_fullscreen() -> "Image.Image":  # type: ignore[name-defined]
+    return ImageGrab.grab(all_screens=True)
+
+
+def capture_template(task_dir: Path, suggested_name: str = "step") -> Path | None:
+    """弹出全屏半透明遮罩，让用户拖拽框选按钮区域，保存为模板图。"""
+    task_dir = Path(task_dir)
+    templates_dir = task_dir / "templates"
+    templates_dir.mkdir(parents=True, exist_ok=True)
+
+    screen = ImageGrab.grab(all_screens=True)
+    sw, sh = screen.size
+
+    root = tk.Toplevel()
+    root.attributes("-fullscreen", True)
+    root.attributes("-topmost", True)
+    root.configure(cursor="crosshair")
+    canvas = tk.Canvas(root, highlightthickness=0)
+    canvas.pack(fill="both", expand=True)
+    bg = tk.PhotoImage(data=_make_bg(sw, sh))
+    canvas.create_image(0, 0, image=bg, anchor="nw")
+
+    tip = tk.Label(
+        root,
+        text="拖拽框选要匹配的按钮本身（不要截整块区域）｜松开鼠标完成｜Esc 取消",
+        font=("Microsoft YaHei", 14), fg="white", bg="#c0392b", pady=8,
+    )
+    tip.place(x=0, y=0, relwidth=1)
+
+    state = {"x0": 0, "y0": 0, "rect": None}
+
+    def on_press(e):
+        state["x0"], state["y0"] = e.x, e.y
+        if state["rect"]:
+            canvas.delete(state["rect"])
+        state["rect"] = canvas.create_rectangle(e.x, e.y, e.x, e.y, outline="red", width=2)
+
+    def on_drag(e):
+        if state["rect"]:
+            canvas.coords(state["rect"], state["x0"], state["y0"], e.x, e.y)
+
+    def on_release(e):
+        x1, y1 = min(state["x0"], e.x), min(state["y0"], e.y)
+        x2, y2 = max(state["x0"], e.x), max(state["y0"], e.y)
+        root.destroy()
+        if x2 - x1 < 5 or y2 - y1 < 5:
+            return None
+        crop = screen.crop((x1, y1, x2, y2))
+        out = templates_dir / f"{suggested_name}_{int(time.time())}.png"
+        crop.save(out)
+        return out
+
+    result = {"path": None}
+
+    def release_wrapper(e):
+        result["path"] = on_release(e)
+
+    def on_esc(e):
+        root.destroy()
+
+    canvas.bind("<ButtonPress-1>", on_press)
+    canvas.bind("<B1-Motion>", on_drag)
+    canvas.bind("<ButtonRelease-1>", release_wrapper)
+    root.bind("<Escape>", on_esc)
+
+    root.grab_set()
+    root.wait_window()
+    return result["path"]
+
+
+def _make_bg(w: int, h: int) -> str:
+    """生成半透明遮罩的 base64 PNG（tk 用 PhotoImage data 显示）。"""
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 120))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")

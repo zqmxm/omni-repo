@@ -1,0 +1,527 @@
+"""tkinter 主界面：步骤列表 + 步骤编辑 + 操作栏 + 日志区。
+
+每一步都是通用步骤：打开网址 / 上传图片框选点击 / 输入文字 / 上传文件 /
+按键 / 下载 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
+没有「步骤类型」选择。
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+from tkinter import (
+    Tk, Frame, Listbox, Label, Entry, Button, Text, Scrollbar, StringVar,
+    IntVar, DoubleVar, BooleanVar, END, messagebox,
+    filedialog, ttk, SINGLE, N, S, E, W, LEFT, RIGHT, BOTH, X, Y, DISABLED, NORMAL,
+)
+
+from model import (
+    new_step, new_task, step_summary,
+    save_task, load_task, validate_task, friendly_error,
+)
+from executor import Executor
+from capture import capture_template_from_image
+from taskio import export_task, import_task
+
+APP_TITLE = "步骤自动化助手 v1.0"
+TIPS = (
+    "使用提示：\n"
+    "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
+    "2. 图片点击：点「上传图片并框选点击位置」→ 选一张页面截图 → 拖拽框选要点击的按钮；框内单击可指定精确点击点。\n"
+    "3. 运行时软件会在屏幕上找到框选区域并点击；上传的图片分辨率最好与运行时的屏幕一致。\n"
+    "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
+)
+
+
+class App:
+    def __init__(self, root: Tk):
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.geometry("1150x800")
+        self.task = new_task("我的任务")
+        # 打包后 __file__ 指向临时解压目录，任务/截图必须放到 exe 同级目录
+        if getattr(sys, "frozen", False):
+            base = Path(sys.executable).resolve().parent
+        else:
+            base = Path(__file__).resolve().parent.parent
+        self.task_dir = base / "tasks"
+        self.task_dir.mkdir(parents=True, exist_ok=True)
+        self.current_index: int | None = None
+        self.running = False
+        self.stop_flag = False
+        self._editor_vars: dict = {}
+
+        self._build_ui()
+        self._refresh_list()
+        self._show_editor(None)
+        self._log("INFO", "软件已启动。点「＋ 添加步骤」开始配置。")
+
+    # ---------- 界面构建 ----------
+    def _build_ui(self):
+        tip_lbl = Label(self.root, text=TIPS, justify=LEFT, anchor=W,
+                        bg="#fff3cd", fg="#856404", padx=10, pady=6, font=("Microsoft YaHei", 9))
+        tip_lbl.pack(fill=X)
+
+        name_frame = Frame(self.root)
+        name_frame.pack(fill=X, padx=10, pady=6)
+        Label(name_frame, text="任务名称：", font=("Microsoft YaHei", 10)).pack(side=LEFT)
+        self.var_name = StringVar(value=self.task["name"])
+        Entry(name_frame, textvariable=self.var_name, width=24, font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=4)
+        self.var_loops = IntVar(value=1)
+        Label(name_frame, text="循环次数：", font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=(20, 0))
+        ttk.Spinbox(name_frame, from_=1, to=999, textvariable=self.var_loops, width=6).pack(side=LEFT)
+
+        mid = Frame(self.root)
+        mid.pack(fill=BOTH, expand=True, padx=10, pady=4)
+
+        left = Frame(mid, width=430)
+        left.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 6))
+        Label(left, text="步骤列表（按顺序执行）", font=("Microsoft YaHei", 10, "bold")).pack(anchor=W)
+
+        list_frame = Frame(left)
+        list_frame.pack(fill=BOTH, expand=True, pady=4)
+        self.listbox = Listbox(list_frame, selectmode=SINGLE, font=("Microsoft YaHei", 10))
+        self.listbox.pack(side=LEFT, fill=BOTH, expand=True)
+        sb = Scrollbar(list_frame)
+        sb.pack(side=RIGHT, fill=Y)
+        self.listbox.config(yscrollcommand=sb.set)
+        sb.config(command=self.listbox.yview)
+        self.listbox.bind("<<ListboxSelect>>", self.on_select)
+
+        ops1 = Frame(left)
+        ops1.pack(fill=X, pady=2)
+        for text, cmd in [("↑ 上移", self.move_up), ("↓ 下移", self.move_down), ("删除", self.delete_step)]:
+            Button(ops1, text=text, command=cmd, font=("Microsoft YaHei", 9)).pack(side=LEFT, padx=2)
+
+        ops2 = Frame(left)
+        ops2.pack(fill=X, pady=4)
+        self.btn_add = Button(ops2, text="＋ 添加步骤", command=self.add_step,
+                              fg="white", bg="#27ae60", font=("Microsoft YaHei", 10, "bold"))
+        self.btn_add.pack(side=LEFT, padx=2)
+
+        # 右：步骤编辑
+        right = Frame(mid, width=600)
+        right.pack(side=LEFT, fill=BOTH, expand=True, padx=(6, 0))
+        Label(right, text="步骤编辑（按下方顺序执行，留空即跳过）",
+              font=("Microsoft YaHei", 10, "bold")).pack(anchor=W)
+        self.editor_canvas = None  # 稍后设置滚动
+        self.editor = Frame(right, relief="groove", bd=1)
+        self.editor.pack(fill=BOTH, expand=True, pady=4)
+
+        bottom = Frame(self.root)
+        bottom.pack(fill=BOTH, padx=10, pady=6)
+        ops = Frame(bottom)
+        ops.pack(fill=X, pady=4)
+        for text, cmd in [
+            ("保存任务", self.save_task), ("导出任务(zip)", self.export_task),
+            ("导入任务", self.import_task), ("运行", self.run_task), ("停止", self.stop_task),
+        ]:
+            color = "#27ae60" if text == "运行" else ("#c0392b" if text == "停止" else "#3498db")
+            Button(ops, text=text, command=cmd, fg="white", bg=color,
+                   font=("Microsoft YaHei", 10), padx=10).pack(side=LEFT, padx=4)
+
+        Label(bottom, text="日志", font=("Microsoft YaHei", 10, "bold")).pack(anchor=W)
+        log_frame = Frame(bottom)
+        log_frame.pack(fill=BOTH, expand=True)
+        self.log_text = Text(log_frame, height=7, font=("Consolas", 9))
+        self.log_text.pack(side=LEFT, fill=BOTH, expand=True)
+        log_sb = Scrollbar(log_frame)
+        log_sb.pack(side=RIGHT, fill=Y)
+        self.log_text.config(yscrollcommand=log_sb.set)
+        log_sb.config(command=self.log_text.yview)
+
+    # ---------- 步骤列表 ----------
+    def _refresh_list(self):
+        self.listbox.delete(0, END)
+        for i, step in enumerate(self.task["steps"], start=1):
+            self.listbox.insert(END, f"{i}. {step_summary(step)}")
+
+    def on_select(self, event):
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        self.current_index = sel[0]
+        self._show_editor(self.task["steps"][self.current_index])
+
+    def add_step(self):
+        step = new_step("general")
+        self.task["steps"].append(step)
+        self._refresh_list()
+        idx = len(self.task["steps"]) - 1
+        self.listbox.selection_clear(0, END)
+        self.listbox.selection_set(idx)
+        self.listbox.see(idx)
+        self.current_index = idx
+        self._show_editor(step)
+        self._log("INFO", f"已添加第 {idx + 1} 步（通用步骤）")
+
+    def delete_step(self):
+        if self.current_index is None:
+            messagebox.showinfo("提示", "请先选中一个步骤")
+            return
+        step = self.task["steps"][self.current_index]
+        if messagebox.askyesno("确认", f"删除步骤「{step_summary(step)}」？"):
+            del self.task["steps"][self.current_index]
+            self.current_index = None
+            self._refresh_list()
+            self._show_editor(None)
+            self._log("INFO", "已删除步骤")
+
+    def move_up(self):
+        i = self.current_index
+        if i is None or i <= 0:
+            return
+        steps = self.task["steps"]
+        steps[i - 1], steps[i] = steps[i], steps[i - 1]
+        self.current_index = i - 1
+        self._refresh_list()
+        self.listbox.selection_set(self.current_index)
+        self._log("INFO", "步骤已上移")
+
+    def move_down(self):
+        i = self.current_index
+        if i is None or i >= len(self.task["steps"]) - 1:
+            return
+        steps = self.task["steps"]
+        steps[i + 1], steps[i] = steps[i], steps[i + 1]
+        self.current_index = i + 1
+        self._refresh_list()
+        self.listbox.selection_set(self.current_index)
+        self._log("INFO", "步骤已下移")
+
+    # ---------- 步骤编辑区 ----------
+    def _clear_editor(self):
+        for w in list(self.editor.winfo_children()):
+            w.destroy()
+        self._editor_vars = {}
+
+    def _row(self, label, widget, parent=None):
+        """把标签和控件放在同一行框架内。
+
+        widget 可以是控件实例，也可以是接收 parent 的工厂函数（推荐）。
+        控件必须以 f 为父级创建，否则会跑到整个编辑区导致错位。
+        """
+        f = Frame(parent or self.editor)
+        f.pack(fill=X, padx=10, pady=3)
+        Label(f, text=label, width=16, anchor=W, font=("Microsoft YaHei", 9)).pack(side=LEFT)
+        if callable(widget):
+            widget = widget(f)
+        widget.pack(side=LEFT, fill=X, expand=True)
+        return widget
+
+    def _section(self, text):
+        Label(self.editor, text=text, font=("Microsoft YaHei", 10, "bold"),
+              fg="#2980b9").pack(anchor=W, padx=10, pady=(8, 2))
+
+    def _show_editor(self, step: dict | None):
+        self._clear_editor()
+        if step is None:
+            Label(self.editor, text="请先在左侧点「＋ 添加步骤」",
+                  fg="#999", font=("Microsoft YaHei", 10)).pack(pady=30)
+            return
+
+        # ===== 1. 打开网址 =====
+        self._section("① 打开网址（填了才打开）")
+        v = StringVar(value=step.get("url", ""))
+        self._row("网址：", lambda p: Entry(p, textvariable=v, font=("Microsoft YaHei", 10)))
+        self._editor_vars["url"] = v
+
+        # ===== 2. 上传图片框选点击位置 =====
+        self._section("② 鼠标点击位置（上传图片框选，填了才点击）")
+        tpl = StringVar(value=step.get("template", ""))
+        self._row("点击位置图片：", lambda p: Entry(p, textvariable=tpl, font=("Microsoft YaHei", 9)))
+        Button(self.editor, text="🖼 上传图片并框选点击位置（框选处＝鼠标点击处）",
+               command=lambda: self._upload_and_select("template", tpl),
+               fg="white", bg="#8e44ad", font=("Microsoft YaHei", 9)).pack(padx=16, pady=2, anchor=W)
+        self._editor_vars["template"] = tpl
+
+        # 点击点提示（在图片上框内单击可调整）
+        self._editor_vars["click_rx"] = DoubleVar(value=float(step.get("click_rx", 0.5) or 0.5))
+        self._editor_vars["click_ry"] = DoubleVar(value=float(step.get("click_ry", 0.5) or 0.5))
+        pv = StringVar(value="")
+        self._editor_vars["click_point_label"] = pv
+        lbl = Label(self.editor, textvariable=pv, font=("Microsoft YaHei", 9), fg="#7f8c8d")
+        lbl.pack(padx=16, pady=2, anchor=W)
+        Button(self.editor, text="重置为框中心", command=self._reset_click_point,
+               font=("Microsoft YaHei", 8)).pack(padx=16, pady=1, anchor=W)
+        self._update_click_point_label()
+
+        # ===== 3. 输入文字 =====
+        self._section("③ 输入文字（填了才输入）")
+        txt = StringVar(value=step.get("text", ""))
+        self._row("输入内容：", lambda p: Entry(p, textvariable=txt, font=("Microsoft YaHei", 9)))
+        self._editor_vars["text"] = txt
+        clear = BooleanVar(value=bool(step.get("clear_first", True)))
+        self._row("输入前先清空：", lambda p: ttk.Checkbutton(p, variable=clear))
+        self._editor_vars["clear_first"] = clear
+
+        # ===== 4. 上传文件 =====
+        self._section("④ 上传文件（填了才上传）")
+        fp = StringVar(value=step.get("file_path", ""))
+        self._row("上传文件：", lambda p: Entry(p, textvariable=fp, font=("Microsoft YaHei", 9)))
+        Button(self.editor, text="📂 浏览选择要上传的文件",
+               command=lambda: self._browse_file(fp),
+               fg="white", bg="#16a085", font=("Microsoft YaHei", 9)).pack(padx=16, pady=2, anchor=W)
+        self._editor_vars["file_path"] = fp
+
+        # ===== 5. 按键 =====
+        self._section("⑤ 按键（选了才按）")
+        kv = StringVar(value=step.get("key", ""))
+        keys = ["", "enter", "tab", "esc", "space", "backspace", "delete",
+                "up", "down", "left", "right", "home", "end",
+                "pageup", "pagedown", "f5", "f11", "ctrl", "alt", "shift"]
+        self._row("按键名：", lambda p: ttk.Combobox(p, textvariable=kv, values=keys,
+                                                font=("Microsoft YaHei", 10)))
+        self._editor_vars["key"] = kv
+
+        # ===== 6. 下载按钮 =====
+        self._section("⑥ 下载按钮（上传图片框选，填了才点击并等待下载）")
+        bv = StringVar(value=step.get("button_template", ""))
+        self._row("下载按钮图片：", lambda p: Entry(p, textvariable=bv, font=("Microsoft YaHei", 9)))
+        Button(self.editor, text="🖼 上传图片并框选下载按钮",
+               command=lambda: self._upload_and_select("button_template", bv),
+               fg="white", bg="#8e44ad", font=("Microsoft YaHei", 9)).pack(padx=16, pady=2, anchor=W)
+        self._editor_vars["button_template"] = bv
+
+        # ===== 7. 等待 =====
+        self._section("⑦ 等待（大于 0 才等待）")
+        sv = DoubleVar(value=float(step.get("seconds", 0) or 0))
+        self._row("等待秒数：", lambda p: ttk.Spinbox(p, from_=0, to=300, increment=0.5,
+                                                textvariable=sv, width=8))
+        self._editor_vars["seconds"] = sv
+
+        # 通用参数
+        self._section("图片匹配与等待参数")
+        conf = DoubleVar(value=float(step.get("confidence", 0.8) or 0.8))
+        self._row("置信度(0.5-1)：", lambda p: ttk.Scale(p, from_=0.5, to=1.0, variable=conf))
+        self._editor_vars["confidence"] = conf
+
+        retries = IntVar(value=int(step.get("retries", 3) or 3))
+        self._row("找不到时重试：", lambda p: ttk.Spinbox(p, from_=0, to=10, textvariable=retries, width=6))
+        self._editor_vars["retries"] = retries
+
+        wait_after = DoubleVar(value=float(step.get("wait_after", 1) or 0))
+        self._row("点击后等待(秒)：", lambda p: ttk.Spinbox(p, from_=0, to=60, increment=0.5,
+                                                      textvariable=wait_after, width=6))
+        self._editor_vars["wait_after"] = wait_after
+
+        Button(self.editor, text="保存此步骤修改", command=self._commit_editor,
+               fg="white", bg="#2980b9", font=("Microsoft YaHei", 10)).pack(padx=10, pady=12, anchor=W)
+
+    def _update_click_point_label(self):
+        """刷新界面上显示的点击点位置。"""
+        if "click_point_label" not in self._editor_vars:
+            return
+        rx = float(self._editor_vars["click_rx"].get())
+        ry = float(self._editor_vars["click_ry"].get())
+        if abs(rx - 0.5) < 0.02 and abs(ry - 0.5) < 0.02:
+            text = "鼠标点击点：框内中心"
+        else:
+            text = f"鼠标点击点：框内 横向{int(rx*100)}% / 纵向{int(ry*100)}%"
+        self._editor_vars["click_point_label"].set(text)
+
+    def _reset_click_point(self):
+        self._editor_vars["click_rx"].set(0.5)
+        self._editor_vars["click_ry"].set(0.5)
+        self._update_click_point_label()
+        self._log("INFO", "鼠标点击点已重置为框选区域中心")
+
+    def _upload_and_select(self, key: str, var: StringVar):
+        """上传一张图片，在图片上框选目标区域，保存为运行时要找的模板。"""
+        try:
+            result = capture_template_from_image(self.task_dir, key)
+        except Exception as e:
+            self._log("ERROR", f"上传图片框选失败：{friendly_error(e)}")
+            return
+        if not result:
+            return
+        path = result["path"]
+        rel = str(path.relative_to(self.task_dir)).replace("\\", "/")
+        var.set(rel)
+        if key == "template":
+            self._editor_vars["click_rx"].set(result["rx"])
+            self._editor_vars["click_ry"].set(result["ry"])
+            self._update_click_point_label()
+        self._commit_editor()
+        self._log("OK", f"已上传图片并框选：{rel}")
+
+    def _browse_file(self, var: StringVar):
+        path = filedialog.askopenfilename(title="选择要上传的文件")
+        if path:
+            var.set(path.replace("\\", "/"))
+            self._commit_editor()
+            self._log("OK", f"已选择上传文件：{path}")
+
+    def _commit_editor(self):
+        if self.current_index is None:
+            return
+        step = self.task["steps"][self.current_index]
+        try:
+            # 所有动作字段统一保存
+            step["url"] = self._editor_vars["url"].get().strip()
+            step["template"] = self._editor_vars["template"].get().strip()
+            step["click_rx"] = float(self._editor_vars["click_rx"].get())
+            step["click_ry"] = float(self._editor_vars["click_ry"].get())
+            step["text"] = self._editor_vars["text"].get()
+            step["clear_first"] = bool(self._editor_vars["clear_first"].get())
+            step["file_path"] = self._editor_vars["file_path"].get().strip()
+            step["key"] = self._editor_vars["key"].get().strip().lower()
+            step["button_template"] = self._editor_vars["button_template"].get().strip()
+            step["seconds"] = float(self._editor_vars["seconds"].get())
+            step["confidence"] = float(self._editor_vars["confidence"].get())
+            step["retries"] = int(self._editor_vars["retries"].get())
+            step["wait_after"] = float(self._editor_vars["wait_after"].get())
+            self._update_click_point_label()
+        except Exception as e:
+            messagebox.showwarning("输入错误", friendly_error(e))
+            return
+        self._refresh_list()
+        if self.current_index is not None:
+            self.listbox.selection_set(self.current_index)
+        self._log("INFO", "步骤修改已保存")
+
+    # ---------- 任务操作 ----------
+    def save_task(self):
+        self.task["name"] = self.var_name.get().strip() or "我的任务"
+        if not self.task["steps"]:
+            messagebox.showinfo("提示", "任务还没有步骤")
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".json", initialdir=self.task_dir,
+            filetypes=[("JSON 任务文件", "*.json")], title="保存任务")
+        if not path:
+            return
+        save_task(self.task, path)
+        self._log("OK", f"任务已保存：{path}")
+
+    def export_task(self):
+        if not self.task["steps"]:
+            messagebox.showinfo("提示", "任务还没有步骤")
+            return
+        self.task["name"] = self.var_name.get().strip() or "我的任务"
+        path = filedialog.asksaveasfilename(
+            defaultextension=".zip", initialdir=self.task_dir,
+            filetypes=[("任务压缩包", "*.zip")], title="导出任务")
+        if not path:
+            return
+        export_task(self.task, self.task_dir, path)
+        self._log("OK", f"任务已导出：{path}")
+
+    def import_task(self):
+        path = filedialog.askopenfilename(
+            initialdir=self.task_dir,
+            filetypes=[("任务文件", "*.zip *.json"), ("所有文件", "*.*")], title="导入任务")
+        if not path:
+            return
+        try:
+            self.task = import_task(path, self.task_dir)
+            self.var_name.set(self.task.get("name", "导入的任务"))
+            self.current_index = None
+            self._refresh_list()
+            self._show_editor(None)
+            self._log("OK", f"任务已导入：{path}（{len(self.task['steps'])} 步）")
+        except Exception as e:
+            messagebox.showerror("导入失败", friendly_error(e))
+            self._log("ERROR", f"导入失败：{friendly_error(e)}")
+
+    # ---------- 运行控制 ----------
+    def run_task(self):
+        if self.running:
+            messagebox.showinfo("提示", "任务正在运行")
+            return
+        if not self.task["steps"]:
+            messagebox.showinfo("提示", "任务还没有步骤")
+            return
+        ok, err = validate_task(self.task)
+        if not ok:
+            messagebox.showwarning("任务无效", err)
+            return
+        if not messagebox.askyesno(
+            "运行前确认",
+            "请确认：\n"
+            "1. 目标窗口已打开且未被遮挡；\n"
+            "2. 上传图片与当前屏幕分辨率一致。\n\n"
+            "准备好后点「是」开始，跑 3 秒后您可以切到目标窗口。",
+        ):
+            return
+
+        self.task["name"] = self.var_name.get().strip() or "我的任务"
+        self.running = True
+        self.stop_flag = False
+        self._set_buttons_running(True)
+
+        def on_failure(idx, step, error):
+            result = {"choice": "stop"}
+            event = threading.Event()
+
+            def ask():
+                result["choice"] = "skip" if messagebox.askyesno(
+                    "第 %d 步失败" % idx,
+                    f"第 {idx} 步执行失败：\n{error}\n\n"
+                    "点「是」跳过此步继续执行；点「否」停止任务。",
+                ) else "stop"
+                event.set()
+
+            self.root.after(0, ask)
+            event.wait()
+            return result["choice"]
+
+        exec_obj = Executor(
+            self.task_dir,
+            log_cb=lambda level, msg: self.root.after(0, lambda: self._log(level, msg)),
+            stop_cb=lambda: self.stop_flag,
+            on_failure=on_failure,
+        )
+
+        def worker():
+            try:
+                stats = exec_obj.run(self.task, loops=int(self.var_loops.get()))
+                self.root.after(0, lambda: self._on_run_done(stats))
+            except Exception as e:
+                self.root.after(0, lambda: self._log("ERROR", f"运行异常：{friendly_error(e)}"))
+                self.root.after(0, self._on_run_done_failed)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def stop_task(self):
+        if not self.running:
+            return
+        self.stop_flag = True
+        self._log("WARN", "已请求停止，等待当前步骤结束…")
+
+    def _on_run_done(self, stats):
+        self.running = False
+        self._set_buttons_running(False)
+        summary = (
+            f"运行完成：共执行 {stats.get('loops', 0)} 轮、"
+            f"{stats.get('steps', 0)} 步，"
+            f"成功 {stats.get('ok', 0)} 步、"
+            f"失败 {stats.get('failed', 0)} 步、"
+            f"跳过 {stats.get('skipped', 0)} 步"
+        )
+        self._log("OK", summary)
+
+    def _on_run_done_failed(self):
+        self.running = False
+        self._set_buttons_running(False)
+
+    def _set_buttons_running(self, running: bool):
+        self.btn_add.config(state=DISABLED if running else NORMAL)
+
+    # ---------- 日志 ----------
+    def _log(self, level: str, msg: str):
+        ts = time.strftime("%H:%M:%S")
+        tag = {"OK": "[成功]", "ERROR": "[错误]", "WARN": "[警告]", "INFO": "[信息]"}.get(level, "[信息]")
+        self.log_text.insert(END, f"{ts} {tag} {msg}\n")
+        self.log_text.see(END)
+
+
+def main():
+    root = Tk()
+    app = App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
