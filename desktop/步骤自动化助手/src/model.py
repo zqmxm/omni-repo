@@ -1,7 +1,7 @@
 """任务与步骤的数据模型。
 
 不再有「步骤类型」概念：每一步都是通用步骤，可同时配置
-打开网址 / 上传图片框选点击位置 / 输入文字 / 上传文件 / 按键 / 下载 / 等待，
+打开网址 / 粘贴截图框选点击位置 / 输入文字 / 上传文件 / 按键 / 下载 / 等待，
 执行时按固定顺序依次执行，填了就执行、留空就跳过。
 
 任务 JSON 结构：
@@ -10,7 +10,7 @@
   "steps": [
     {"type": "general", "url": "https://example.com",
      "template": "templates/btn.png", "click_rx": 0.5, "click_ry": 0.5,
-     "text": "hello", "file_path": "C:/a.pdf", "button_template": "",
+     "text": "hello", "file_path": "C:/a.pdf",
      "key": "", "seconds": 0,
      "confidence": 0.8, "retries": 3, "wait_after": 1, "clear_first": true}
   ]
@@ -38,13 +38,12 @@ ALL_TYPES = list(STEP_TYPES.keys())
 # 所有动作字段（每一步都拥有全部字段，用哪个填哪个）
 COMMON_DEFAULTS = {
     "url": "",              # 打开网址
-    "template": "",         # 点击位置图片（上传图片框选的区域）
+    "template": "",         # 点击位置图片（粘贴截图框选的区域）
     "click_rx": 0.5,        # 点击点相对框选区域的横向比例（0~1）
     "click_ry": 0.5,        # 点击点相对框选区域的纵向比例（0~1）
     "text": "",             # 输入内容
     "clear_first": True,    # 输入前是否先清空
     "file_path": "",        # 上传文件
-    "button_template": "",  # 下载按钮图片（上传图片框选的区域）
     "key": "",              # 按键名（enter/tab/esc 等，留空跳过）
     "seconds": 0,           # 等待秒数（0 表示不等待）
     "confidence": 0.8,      # 图片匹配置信度
@@ -74,8 +73,6 @@ def step_summary(step: dict) -> str:
         parts.append(f"输入:{str(step['text'])[:16]}")
     if step.get("file_path"):
         parts.append(f"上传:{Path(step['file_path']).name}")
-    if step.get("button_template"):
-        parts.append(f"下载:{Path(step['button_template']).name}")
     if step.get("key"):
         parts.append(f"按键:{step['key']}")
     if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
@@ -93,7 +90,7 @@ def has_action(step: dict) -> bool:
     return bool(
         str(step.get("url", "")).strip() or step.get("template")
         or step.get("text") or step.get("file_path")
-        or step.get("button_template") or step.get("key")
+        or step.get("key")
         or (step.get("seconds") and float(step.get("seconds", 0) or 0) > 0)
     )
 

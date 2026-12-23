@@ -1,6 +1,6 @@
 """tkinter 主界面：步骤列表 + 步骤编辑 + 操作栏 + 日志区。
 
-每一步都是通用步骤：打开网址 / 上传图片框选点击 / 输入文字 / 上传文件 /
+每一步都是通用步骤：打开网址 / 粘贴截图框选点击 / 输入文字 / 上传文件 /
 按键 / 下载 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
 没有「步骤类型」选择。
 """
@@ -21,15 +21,16 @@ from model import (
     save_task, load_task, validate_task, friendly_error,
 )
 from executor import Executor
-from capture import capture_template_from_image
+from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 
 APP_TITLE = "步骤自动化助手 v1.0"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
-    "2. 图片点击：点「上传图片并框选点击位置」→ 选一张页面截图 → 拖拽框选要点击的按钮；框内单击可指定精确点击点。\n"
-    "3. 运行时软件会在屏幕上找到框选区域并点击；上传的图片分辨率最好与运行时的屏幕一致。\n"
+    "2. 图片点击：先截图（Win+Shift+S 或微信截图），再点「点击位置图片」输入框按 Ctrl+V 粘贴，"
+    "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点。\n"
+    "3. 运行时软件会在屏幕上找到框选区域并点击；支持自动适配不同分辨率/DPI 缩放。\n"
     "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
 )
 
@@ -51,6 +52,8 @@ class App:
         self.running = False
         self.stop_flag = False
         self._editor_vars: dict = {}
+        self._selecting = False
+        self.root.bind_all("<Control-v>", self._on_paste)
 
         self._build_ui()
         self._refresh_list()
@@ -227,13 +230,12 @@ class App:
         self._row("网址：", lambda p: Entry(p, textvariable=v, font=("Microsoft YaHei", 10)))
         self._editor_vars["url"] = v
 
-        # ===== 2. 上传图片框选点击位置 =====
-        self._section("② 鼠标点击位置（上传图片框选，填了才点击）")
+        # ===== 2. 粘贴截图框选点击位置 =====
+        self._section("② 鼠标点击位置（截图后按 Ctrl+V 粘贴，填了才点击）")
         tpl = StringVar(value=step.get("template", ""))
         self._row("点击位置图片：", lambda p: Entry(p, textvariable=tpl, font=("Microsoft YaHei", 9)))
-        Button(self.editor, text="🖼 上传图片并框选点击位置（框选处＝鼠标点击处）",
-               command=lambda: self._upload_and_select("template", tpl),
-               fg="white", bg="#8e44ad", font=("Microsoft YaHei", 9)).pack(padx=16, pady=2, anchor=W)
+        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选要点击的位置",
+              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["template"] = tpl
 
         # 点击点提示（在图片上框内单击可调整）
@@ -275,17 +277,8 @@ class App:
                                                 font=("Microsoft YaHei", 10)))
         self._editor_vars["key"] = kv
 
-        # ===== 6. 下载按钮 =====
-        self._section("⑥ 下载按钮（上传图片框选，填了才点击并等待下载）")
-        bv = StringVar(value=step.get("button_template", ""))
-        self._row("下载按钮图片：", lambda p: Entry(p, textvariable=bv, font=("Microsoft YaHei", 9)))
-        Button(self.editor, text="🖼 上传图片并框选下载按钮",
-               command=lambda: self._upload_and_select("button_template", bv),
-               fg="white", bg="#8e44ad", font=("Microsoft YaHei", 9)).pack(padx=16, pady=2, anchor=W)
-        self._editor_vars["button_template"] = bv
-
-        # ===== 7. 等待 =====
-        self._section("⑦ 等待（大于 0 才等待）")
+        # ===== 6. 等待 =====
+        self._section("⑥ 等待（大于 0 才等待）")
         sv = DoubleVar(value=float(step.get("seconds", 0) or 0))
         self._row("等待秒数：", lambda p: ttk.Spinbox(p, from_=0, to=300, increment=0.5,
                                                 textvariable=sv, width=8))
@@ -327,13 +320,29 @@ class App:
         self._update_click_point_label()
         self._log("INFO", "鼠标点击点已重置为框选区域中心")
 
-    def _upload_and_select(self, key: str, var: StringVar):
-        """上传一张图片，在图片上框选目标区域，保存为运行时要找的模板。"""
+    def _on_paste(self, event=None):
+        """全局 Ctrl+V：剪贴板是图片时，自动弹出框选窗口，不再走上传文件。"""
+        if self._selecting:
+            return "break"
+        img = _clipboard_image()
+        if img is None:
+            return  # 普通文字，放行默认粘贴
+        if self.current_index is None:
+            return "break"
+        self._paste_and_select("template", self._editor_vars["template"], img=img)
+        return "break"  # 阻止把图片路径当文字粘贴进输入框
+
+    def _paste_and_select(self, key: str, var: StringVar, img=None):
+        """把粘贴的截图弹出框选，框选区域保存为运行时要找的模板。"""
+        title = "粘贴截图并框选点击位置"
+        self._selecting = True
         try:
-            result = capture_template_from_image(self.task_dir, key)
+            result = capture_template_from_clipboard(self.task_dir, key, title=title, img=img)
         except Exception as e:
-            self._log("ERROR", f"上传图片框选失败：{friendly_error(e)}")
+            self._log("ERROR", f"粘贴截图框选失败：{friendly_error(e)}")
             return
+        finally:
+            self._selecting = False
         if not result:
             return
         path = result["path"]
@@ -344,7 +353,7 @@ class App:
             self._editor_vars["click_ry"].set(result["ry"])
             self._update_click_point_label()
         self._commit_editor()
-        self._log("OK", f"已上传图片并框选：{rel}")
+        self._log("OK", f"已粘贴截图并框选：{rel}")
 
     def _browse_file(self, var: StringVar):
         path = filedialog.askopenfilename(title="选择要上传的文件")
@@ -367,7 +376,6 @@ class App:
             step["clear_first"] = bool(self._editor_vars["clear_first"].get())
             step["file_path"] = self._editor_vars["file_path"].get().strip()
             step["key"] = self._editor_vars["key"].get().strip().lower()
-            step["button_template"] = self._editor_vars["button_template"].get().strip()
             step["seconds"] = float(self._editor_vars["seconds"].get())
             step["confidence"] = float(self._editor_vars["confidence"].get())
             step["retries"] = int(self._editor_vars["retries"].get())
@@ -441,8 +449,8 @@ class App:
             "运行前确认",
             "请确认：\n"
             "1. 目标窗口已打开且未被遮挡；\n"
-            "2. 上传图片与当前屏幕分辨率一致。\n\n"
-            "准备好后点「是」开始，跑 3 秒后您可以切到目标窗口。",
+            "2. 粘贴截图框选的目标按钮仍在原位。\n\n"
+            "准备好后点「是」开始，软件会自动在屏幕上找到框选区域并点击。",
         ):
             return
 

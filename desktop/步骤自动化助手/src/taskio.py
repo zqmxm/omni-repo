@@ -66,7 +66,7 @@ def import_task(source: str | Path, target_dir: Path) -> dict:
 
     # 重新定位模板路径：无论原来是什么路径，都指向当前任务目录的 templates/
     for step in task.get("steps", []):
-        for key in ("template", "button_template"):
+        for key in ("template",):
             rel = step.get(key)
             if rel:
                 step[key] = f"templates/{Path(rel).name}"

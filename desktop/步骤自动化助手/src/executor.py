@@ -92,7 +92,7 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 2) 点击上传图片框选的位置
+            # 2) 点击粘贴截图框选的位置
             if str(step.get("template", "")).strip():
                 r = self._click_image(step)
                 if not r.ok:
@@ -120,14 +120,7 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 6) 下载（点击下载按钮，下载按钮也是上传图片框选）
-            if str(step.get("button_template", "")).strip():
-                r = self._click_download(step)
-                if not r.ok:
-                    return r
-                done.append(r.message)
-
-            # 7) 等待（填了秒数才等）
+            # 6) 等待（填了秒数才等）
             if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
                 r = self._wait(step)
                 if not r.ok:
@@ -156,7 +149,7 @@ class Executor:
     def _find_template(self, tpl_path: Path, confidence: float):
         """在屏幕上查找模板，返回 (cx, cy, scale) 或 None。
 
-        支持跨分辨率：用户上传的截图（如 1920x1200）与实际屏幕
+        支持跨分辨率：用户粘贴的截图（如 1920x1200）与实际屏幕
         （如 2880x1800）存在 DPI 缩放时，按多个比例缩放模板再匹配，
         命中后把坐标换算回屏幕实际像素坐标。
         """
@@ -264,19 +257,3 @@ class Executor:
         time.sleep(max(0, seconds))
         return StepResult(True, f"等待 {seconds} 秒完成")
 
-    def _click_download(self, step: dict) -> StepResult:
-        wait_after = float(step.get("wait_after", 2) or 0)
-        # 复用点击逻辑，但不带自身等待
-        r = self._click_image({
-            "template": step.get("button_template", ""),
-            "click_rx": step.get("click_rx", 0.5),
-            "click_ry": step.get("click_ry", 0.5),
-            "confidence": step.get("confidence", 0.8),
-            "retries": step.get("retries", 3),
-            "wait_after": 0,
-        })
-        if not r.ok:
-            return r
-        if wait_after > 0:
-            time.sleep(min(wait_after, 300))
-        return StepResult(True, f"已点击下载按钮并等待 {wait_after} 秒")

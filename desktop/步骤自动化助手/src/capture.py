@@ -1,9 +1,10 @@
 """图片模板捕获。
 
-两种来源：
-1. capture_template_from_image()：用户上传一张页面截图，在图片上框选目标区域，
-   框选区域保存为运行时要查找并点击的模板；可在框内单击指定精确点击点。
-2. capture_template()：旧版实时全屏截屏框选（保留兼容，界面默认已改用上传图片方式）。
+主方式：截图后按 Ctrl+V 粘贴到输入框，自动弹出框选窗口，
+在图片上框选的区域保存为运行时要查找并点击的模板；
+框内单击可指定精确点击点（默认框中心）。
+
+保留 capture_template()：实时全屏截屏框选（兼容旧调用）。
 """
 from __future__ import annotations
 
@@ -13,19 +14,68 @@ import time
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 from PIL import Image, ImageDraw, ImageGrab, ImageTk
 
 
-# ---------------------------------------------------------------------------
-# 新方式：上传图片 + 在图片上框选
-# ---------------------------------------------------------------------------
+def _clipboard_image() -> Image.Image | None:
+    """读取剪贴板中的图片；没有图片返回 None。"""
+    try:
+        clip = ImageGrab.grabclipboard()
+    except Exception:
+        return None
+    if isinstance(clip, Image.Image):
+        return clip.convert("RGB")
+    if isinstance(clip, (list, tuple)) and clip:
+        p = Path(clip[0])
+        if p.exists() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp", ".gif"):
+            try:
+                return Image.open(p).convert("RGB")
+            except Exception:
+                return None
+    return None
+
+
+def capture_template_from_clipboard(
+    task_dir: Path,
+    suggested_name: str = "step",
+    title: str = "粘贴截图并框选点击位置",
+    img: Image.Image | None = None,
+) -> dict | None:
+    """从剪贴板读取截图并弹出框选窗口。
+
+    返回 {"path": Path, "rx": float, "ry": float}；没有图片或取消返回 None。
+    """
+    if img is None:
+        img = _clipboard_image()
+    if img is None:
+        messagebox.showinfo(
+            "剪贴板里没有图片",
+            "请先截图（例如 Win + Shift + S 或微信截图），再点输入框按 Ctrl+V 粘贴。",
+        )
+        return None
+    return _select_from_image(task_dir, suggested_name, img, title)
+
+
 def capture_template_from_image(
     task_dir: Path,
     suggested_name: str = "step",
     image_path: str | None = None,
 ) -> dict | None:
-    """上传图片并在图片上框选点击区域。
+    """兼容旧接口：从指定图片文件框选（未传路径时读剪贴板）。"""
+    if image_path and Path(image_path).exists():
+        img = Image.open(image_path).convert("RGB")
+        return _select_from_image(task_dir, suggested_name, img, "粘贴截图并框选点击位置")
+    return capture_template_from_clipboard(task_dir, suggested_name)
+
+
+def _select_from_image(
+    task_dir: Path,
+    suggested_name: str,
+    img: Image.Image,
+    title: str,
+) -> dict | None:
+    """在给定图片上框选点击区域。
 
     返回 {"path": Path, "rx": float, "ry": float}：
       - path：保存的模板图片路径（框选区域裁剪图）
@@ -36,26 +86,9 @@ def capture_template_from_image(
     templates_dir = task_dir / "templates"
     templates_dir.mkdir(parents=True, exist_ok=True)
 
-    if not image_path:
-        image_path = filedialog.askopenfilename(
-            title="选择页面截图（上传图片）",
-            filetypes=[
-                ("图片文件", "*.png *.jpg *.jpeg *.bmp *.gif"),
-                ("所有文件", "*.*"),
-            ],
-        )
-    if not image_path or not Path(image_path).exists():
-        return None
-
-    try:
-        img = Image.open(image_path).convert("RGB")
-    except Exception as e:
-        messagebox.showerror("图片无法打开", f"无法打开该图片：{e}")
-        return None
-
     iw, ih = img.size
     top = tk.Toplevel()
-    top.title("上传图片并框选点击位置")
+    top.title(title)
     top.geometry("1160x780")
     top.transient()
     top.grab_set()
