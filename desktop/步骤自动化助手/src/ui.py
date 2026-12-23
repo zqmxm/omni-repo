@@ -15,7 +15,8 @@ from pathlib import Path
 from tkinter import (
     Tk, Frame, Listbox, Label, Entry, Button, Text, Scrollbar, StringVar,
     IntVar, DoubleVar, BooleanVar, END, messagebox,
-    filedialog, ttk, SINGLE, N, S, E, W, LEFT, RIGHT, BOTH, X, Y, DISABLED, NORMAL,
+    filedialog, ttk, SINGLE, N, S, E, W, NW, LEFT, RIGHT, TOP, BOTTOM, BOTH, X, Y,
+    DISABLED, NORMAL, Canvas, VERTICAL,
 )
 
 from model import (
@@ -28,7 +29,7 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.7"
+APP_TITLE = "步骤自动化助手 v1.0.8"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
@@ -43,7 +44,21 @@ class App:
     def __init__(self, root: Tk):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("1150x800")
+        # 按屏幕工作区 + Windows DPI 缩放自适应窗口：
+        # Tk 用物理像素，200% 缩放下固定 1150x800 实际只有 575x400 逻辑像素，
+        # 字体按点放大后会把底部操作栏和编辑区下半截挤出窗口。
+        try:
+            dpi_scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        except Exception:
+            dpi_scale = 1.0
+        self.dpi_scale = dpi_scale
+        sw = root.winfo_screenwidth()
+        sh = root.winfo_screenheight()
+        win_w = min(int(1180 * dpi_scale), sw - int(40 * dpi_scale))
+        win_h = min(int(820 * dpi_scale), sh - int(120 * dpi_scale))
+        self.root.geometry(f"{max(int(900 * dpi_scale), win_w)}x{max(int(560 * dpi_scale), win_h)}")
+        self.root.minsize(int(900 * dpi_scale), int(560 * dpi_scale))
+        self.tips_expanded = False
         self.task = new_task("我的任务")
         # 打包后 __file__ 指向临时解压目录，任务/截图必须放到 exe 同级目录
         if getattr(sys, "frozen", False):
@@ -69,12 +84,20 @@ class App:
 
     # ---------- 界面构建 ----------
     def _build_ui(self):
-        tip_lbl = Label(self.root, text=TIPS, justify=LEFT, anchor=W, wraplength=1130,
-                        bg="#fff3cd", fg="#856404", padx=10, pady=4, font=("Microsoft YaHei", 8))
-        tip_lbl.pack(fill=X)
+        # 顶部提示默认折叠成一行，点开才显示完整说明，给操作区腾出高度
+        tips_bar = Frame(self.root, bg="#fff3cd")
+        tips_bar.pack(side=TOP, fill=X)
+        self.tip_btn = Button(tips_bar, text="▸ 使用提示（点击展开）", command=self._toggle_tips,
+                              bg="#fff3cd", fg="#856404", relief="flat",
+                              font=("Microsoft YaHei", 9), padx=8, pady=2)
+        self.tip_btn.pack(side=LEFT)
+        self.tip_lbl = Label(tips_bar, text=TIPS, justify=LEFT, anchor=W,
+                             wraplength=int(1400 * self.dpi_scale),
+                             bg="#fff3cd", fg="#856404", padx=10, pady=4,
+                             font=("Microsoft YaHei", 8))
 
         name_frame = Frame(self.root)
-        name_frame.pack(fill=X, padx=10, pady=6)
+        name_frame.pack(side=TOP, fill=X, padx=10, pady=6)
         Label(name_frame, text="任务名称：", font=("Microsoft YaHei", 10)).pack(side=LEFT)
         self.var_name = StringVar(value=self.task["name"])
         Entry(name_frame, textvariable=self.var_name, width=24, font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=4)
@@ -82,8 +105,39 @@ class App:
         Label(name_frame, text="循环次数(0=无限)：", font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=(20, 0))
         ttk.Spinbox(name_frame, from_=0, to=999, textvariable=self.var_loops, width=6).pack(side=LEFT)
 
+        # 底部操作栏 + 日志区：先于中间区 pack，任何窗口高度下都固定可见
+        bottom = Frame(self.root)
+        bottom.pack(side=BOTTOM, fill=X, padx=10, pady=6)
+        ops = Frame(bottom)
+        ops.pack(fill=X, pady=4)
+        for text, cmd in [
+            ("保存任务", self.save_task), ("导出任务(zip)", self.export_task),
+            ("导入任务", self.import_task), ("运行", self.run_task), ("停止", self.stop_task),
+        ]:
+            color = "#27ae60" if text == "运行" else ("#c0392b" if text == "停止" else "#3498db")
+            Button(ops, text=text, command=cmd, fg="white", bg=color,
+                   font=("Microsoft YaHei", 10), padx=10).pack(side=LEFT, padx=4)
+
+        log_header = Frame(bottom)
+        log_header.pack(fill=X, pady=(2, 0))
+        Label(log_header, text="日志（自动保存在 exe 同级 logs 目录）",
+              font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
+        Button(log_header, text="打开日志文件夹", command=self.open_log_folder,
+               font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
+        Button(log_header, text="导出日志/排查包", command=self.export_diagnostic_bundle,
+               fg="white", bg="#e67e22", font=("Microsoft YaHei", 9, "bold")).pack(side=RIGHT, padx=2)
+
+        log_frame = Frame(bottom)
+        log_frame.pack(fill=X)
+        self.log_text = Text(log_frame, height=5, font=("Consolas", 9))
+        self.log_text.pack(side=LEFT, fill=BOTH, expand=True)
+        log_sb = Scrollbar(log_frame)
+        log_sb.pack(side=RIGHT, fill=Y)
+        self.log_text.config(yscrollcommand=log_sb.set)
+        log_sb.config(command=self.log_text.yview)
+
         mid = Frame(self.root)
-        mid.pack(fill=BOTH, expand=True, padx=10, pady=4)
+        mid.pack(side=TOP, fill=BOTH, expand=True, padx=10, pady=4)
 
         left = Frame(mid, width=430)
         left.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 6))
@@ -110,44 +164,52 @@ class App:
                               fg="white", bg="#27ae60", font=("Microsoft YaHei", 10, "bold"))
         self.btn_add.pack(side=LEFT, padx=2)
 
-        # 右：步骤编辑
+        # 右：步骤编辑（Canvas + 滚动条，内容再长也能上下滚动到，不再被窗口裁掉）
         right = Frame(mid, width=600)
         right.pack(side=LEFT, fill=BOTH, expand=True, padx=(6, 0))
-        Label(right, text="步骤编辑（按下方顺序执行，留空即跳过）",
+        Label(right, text="步骤编辑（按下方顺序执行，留空即跳过；可上下滚动）",
               font=("Microsoft YaHei", 10, "bold")).pack(anchor=W)
-        self.editor_canvas = None  # 稍后设置滚动
-        self.editor = Frame(right, relief="groove", bd=1)
-        self.editor.pack(fill=BOTH, expand=True, pady=4)
+        ed_box = Frame(right, relief="groove", bd=1)
+        ed_box.pack(fill=BOTH, expand=True, pady=4)
+        self.editor_canvas = Canvas(ed_box, highlightthickness=0, bd=0)
+        ed_sb = Scrollbar(ed_box, orient=VERTICAL, command=self.editor_canvas.yview)
+        ed_sb.pack(side=RIGHT, fill=Y)
+        self.editor_canvas.pack(side=LEFT, fill=BOTH, expand=True)
+        self.editor_canvas.config(yscrollcommand=ed_sb.set)
+        self.editor = Frame(self.editor_canvas)
+        self._editor_win = self.editor_canvas.create_window((0, 0), window=self.editor, anchor=NW)
+        self.editor.bind("<Configure>", lambda e: self._sync_editor_scroll())
+        self.editor_canvas.bind("<Configure>", self._on_editor_canvas_configure)
 
-        bottom = Frame(self.root)
-        bottom.pack(fill=BOTH, padx=10, pady=6)
-        ops = Frame(bottom)
-        ops.pack(fill=X, pady=4)
-        for text, cmd in [
-            ("保存任务", self.save_task), ("导出任务(zip)", self.export_task),
-            ("导入任务", self.import_task), ("运行", self.run_task), ("停止", self.stop_task),
-        ]:
-            color = "#27ae60" if text == "运行" else ("#c0392b" if text == "停止" else "#3498db")
-            Button(ops, text=text, command=cmd, fg="white", bg=color,
-                   font=("Microsoft YaHei", 10), padx=10).pack(side=LEFT, padx=4)
+    # ---------- 自适应与滚动辅助 ----------
+    def _toggle_tips(self):
+        self.tips_expanded = not self.tips_expanded
+        if self.tips_expanded:
+            self.tip_lbl.pack(fill=X)
+            self.tip_btn.config(text="▾ 收起使用提示")
+        else:
+            self.tip_lbl.pack_forget()
+            self.tip_btn.config(text="▸ 使用提示（点击展开）")
 
-        log_header = Frame(bottom)
-        log_header.pack(fill=X, pady=(2, 0))
-        Label(log_header, text="日志（自动保存在 exe 同级 logs 目录）",
-              font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
-        Button(log_header, text="打开日志文件夹", command=self.open_log_folder,
-               font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
-        Button(log_header, text="导出日志/排查包", command=self.export_diagnostic_bundle,
-               fg="white", bg="#e67e22", font=("Microsoft YaHei", 9, "bold")).pack(side=RIGHT, padx=2)
+    def _on_editor_canvas_configure(self, event):
+        self.editor_canvas.itemconfig(self._editor_win, width=event.width)
+        self._sync_editor_scroll()
 
-        log_frame = Frame(bottom)
-        log_frame.pack(fill=BOTH, expand=True)
-        self.log_text = Text(log_frame, height=7, font=("Consolas", 9))
-        self.log_text.pack(side=LEFT, fill=BOTH, expand=True)
-        log_sb = Scrollbar(log_frame)
-        log_sb.pack(side=RIGHT, fill=Y)
-        self.log_text.config(yscrollcommand=log_sb.set)
-        log_sb.config(command=self.log_text.yview)
+    def _sync_editor_scroll(self):
+        canvas = getattr(self, "editor_canvas", None)
+        if canvas is None:
+            return
+        canvas.configure(scrollregion=canvas.bbox("all"))
+        self._bind_mousewheel(self.editor)
+
+    def _bind_mousewheel(self, widget):
+        widget.bind("<MouseWheel>", self._on_editor_wheel)
+        for child in widget.winfo_children():
+            self._bind_mousewheel(child)
+
+    def _on_editor_wheel(self, event):
+        steps = -1 if event.delta > 0 else 1
+        self.editor_canvas.yview_scroll(steps * 3, "units")
 
     # ---------- 步骤列表 ----------
     def _refresh_list(self):
@@ -218,6 +280,8 @@ class App:
         for w in list(self.editor.winfo_children()):
             w.destroy()
         self._editor_vars = {}
+        self._sync_editor_scroll()
+        self.editor_canvas.yview_moveto(0)
 
     def _row(self, label, widget, parent=None):
         """把标签和控件放在同一行框架内。
@@ -242,6 +306,7 @@ class App:
         if step is None:
             Label(self.editor, text="请先在左侧点「＋ 添加步骤」",
                   fg="#999", font=("Microsoft YaHei", 10)).pack(pady=30)
+            self._sync_editor_scroll()
             return
 
         # ===== 1. 打开网址 =====
@@ -344,6 +409,8 @@ class App:
 
         Button(self.editor, text="保存此步骤修改", command=self._commit_editor,
                fg="white", bg="#2980b9", font=("Microsoft YaHei", 10)).pack(padx=10, pady=12, anchor=W)
+        self._sync_editor_scroll()
+        self.editor_canvas.yview_moveto(0)
 
     def _update_click_point_label(self):
         """刷新界面上显示的点击点位置。"""
