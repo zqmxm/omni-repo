@@ -26,13 +26,14 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.1"
+APP_TITLE = "步骤自动化助手 v1.0.2"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
     "2. 图片点击：先截图（Win+Shift+S 或微信截图），再点「点击位置图片」输入框按 Ctrl+V 粘贴，"
     "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点。\n"
-    "3. 运行时软件会在屏幕上找到框选区域并点击；支持自动适配不同分辨率/DPI 缩放。\n"
+    "3. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
+    "支持自动适配不同分辨率/DPI 缩放。\n"
     "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
     "5. 运行日志自动保存在 exe 同级 logs/ 目录；出问题点「导出排查包」把 zip 发给助手即可定位原因。\n"
 )
@@ -463,27 +464,37 @@ class App:
         if not messagebox.askyesno(
             "运行前确认",
             "请确认：\n"
-            "1. 目标窗口已打开且未被遮挡；\n"
+            "1. 目标窗口/桌面图标已打开且未被其他窗口遮挡；\n"
             "2. 粘贴截图框选的目标按钮仍在原位。\n\n"
-            "准备好后点「是」开始，软件会自动在屏幕上找到框选区域并点击。",
+            "点「是」后本软件会自动最小化，避免挡住要点击的目标，\n"
+            "然后按步骤在屏幕上找到框选区域并点击。",
         ):
             return
 
         self.task["name"] = self.var_name.get().strip() or "我的任务"
+        loops = int(self.var_loops.get())  # 必须在主线程读取，避免工作线程访问 tkinter 变量
         self.running = True
         self.stop_flag = False
         self._set_buttons_running(True)
+        # 关键：运行时最小化自身窗口，避免遮住桌面图标/目标窗口导致图片匹配失败
+        self.root.iconify()
+        self._log("INFO", "已自动最小化软件窗口，避免遮挡目标；运行结束后自动恢复。")
 
         def on_failure(idx, step, error):
             result = {"choice": "stop"}
             event = threading.Event()
 
             def ask():
+                self.root.deiconify()
+                self.root.lift()
                 result["choice"] = "skip" if messagebox.askyesno(
                     "第 %d 步失败" % idx,
                     f"第 {idx} 步执行失败：\n{error}\n\n"
-                    "点「是」跳过此步继续执行；点「否」停止任务。",
+                    "常见原因：目标被别的窗口遮挡、页面还没加载或已改版。\n"
+                    "点「是」跳过此步继续执行（会再次最小化本窗口）；点「否」停止任务。",
                 ) else "stop"
+                if result["choice"] == "skip":
+                    self.root.iconify()
                 event.set()
 
             self.root.after(0, ask)
@@ -493,7 +504,7 @@ class App:
         exec_obj = Executor(
             self.task_dir,
             log_cb=lambda level, msg, detail=None: self.root.after(
-                0, lambda: self._log(level, msg, detail)),
+                0, lambda: self._log_ui(level, msg, detail)),
             stop_cb=lambda: self.stop_flag,
             on_failure=on_failure,
             logger=self.runlog,
@@ -501,7 +512,7 @@ class App:
 
         def worker():
             try:
-                stats = exec_obj.run(self.task, loops=int(self.var_loops.get()))
+                stats = exec_obj.run(self.task, loops=loops)
                 self.root.after(0, lambda: self._on_run_done(stats))
             except Exception as e:
                 detail = traceback.format_exc()
@@ -517,9 +528,14 @@ class App:
         self.stop_flag = True
         self._log("WARN", "已请求停止，等待当前步骤结束…")
 
+    def _restore_window(self):
+        self.root.deiconify()
+        self.root.lift()
+
     def _on_run_done(self, stats):
         self.running = False
         self._set_buttons_running(False)
+        self._restore_window()
         summary = (
             f"运行完成：共执行 {stats.get('loops', 0)} 轮、"
             f"{stats.get('steps', 0)} 步，"
@@ -532,12 +548,14 @@ class App:
     def _on_run_done_failed(self):
         self.running = False
         self._set_buttons_running(False)
+        self._restore_window()
 
     def _set_buttons_running(self, running: bool):
         self.btn_add.config(state=DISABLED if running else NORMAL)
 
     # ---------- 日志与排查包 ----------
-    def _log(self, level: str, msg: str, detail: str | None = None):
+    def _log_ui(self, level: str, msg: str, detail: str | None = None):
+        """只更新界面日志区（执行引擎的日志由 Executor 的 logger 写文件，避免重复）。"""
         ts = time.strftime("%H:%M:%S")
         tag = {"OK": "[成功]", "ERROR": "[错误]", "WARN": "[警告]",
                "INFO": "[信息]", "DEBUG": "[明细]"}.get(level, "[信息]")
@@ -546,6 +564,10 @@ class App:
             for line in str(detail).rstrip().splitlines():
                 self.log_text.insert(END, f"    {line}\n")
         self.log_text.see(END)
+
+    def _log(self, level: str, msg: str, detail: str | None = None):
+        """界面操作日志：同时写界面和日志文件。"""
+        self._log_ui(level, msg, detail)
         logger = getattr(self, "runlog", None)
         if logger is not None:
             logger.write(level, msg, detail)
