@@ -41,10 +41,12 @@ def capture_template_from_clipboard(
     suggested_name: str = "step",
     title: str = "粘贴截图并框选点击位置",
     img: Image.Image | None = None,
+    evidence_cb=None,
 ) -> dict | None:
     """从剪贴板读取截图并弹出框选窗口。
 
-    返回 {"path": Path, "rx": float, "ry": float}；没有图片或取消返回 None。
+    返回 {"path": Path, "rx": float, "ry": float, "box": tuple, "image_size": tuple}；
+    没有图片或取消返回 None。evidence_cb 在确认框选时回调，用于保存原始截图证据。
     """
     if img is None:
         img = _clipboard_image()
@@ -54,7 +56,7 @@ def capture_template_from_clipboard(
             "请先截图（例如 Win + Shift + S 或微信截图），再点输入框按 Ctrl+V 粘贴。",
         )
         return None
-    return _select_from_image(task_dir, suggested_name, img, title)
+    return _select_from_image(task_dir, suggested_name, img, title, evidence_cb=evidence_cb)
 
 
 def capture_template_from_image(
@@ -74,6 +76,7 @@ def _select_from_image(
     suggested_name: str,
     img: Image.Image,
     title: str,
+    evidence_cb=None,
 ) -> dict | None:
     """在给定图片上框选点击区域。
 
@@ -228,7 +231,15 @@ def _select_from_image(
         click = state["click"] or ((x0 + x1) / 2, (y0 + y1) / 2)
         rx = min(1.0, max(0.0, (click[0] - x0) / max(1, x1 - x0)))
         ry = min(1.0, max(0.0, (click[1] - y0) / max(1, y1 - y0)))
-        result["value"] = {"path": out, "rx": rx, "ry": ry}
+        result["value"] = {
+            "path": out, "rx": rx, "ry": ry,
+            "box": (int(x0), int(y0), int(x1), int(y1)), "image_size": (iw, ih),
+        }
+        if evidence_cb is not None:
+            try:
+                evidence_cb(img, result["value"]["box"], click)
+            except Exception:
+                pass
         top.destroy()
 
     def cancel():

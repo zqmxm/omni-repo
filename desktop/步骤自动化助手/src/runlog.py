@@ -1,9 +1,14 @@
-"""运行日志与排查包导出。
+"""运行日志、完整事件时间线与排查包导出。
 
-- 每次启动软件生成一份日志文件，放在 exe 同级 logs/ 目录（不依赖临时解压目录）。
-- 记录环境信息、任务配置、每一步的动作明细、图片匹配得分、异常堆栈、运行结果。
-- 可导出纯文本日志，或导出「排查包 zip」（日志 + 任务 JSON + 截图模板），
-  直接发给助手即可对照截图和日志定位「为什么不执行 / 为什么点不准」。
+每次启动软件在 exe 同级 logs/ 生成：
+  - 运行日志_时间.txt   详细文字日志（环境、配置、动作明细、匹配得分、异常堆栈）
+  - 事件时间线.txt      按时间顺序的所有发生事项（界面操作 + 每一步动作 + 截图引用）
+  - events.jsonl        结构化事件流（便于程序复盘）
+  - 截图/*.jpg          原始粘贴截图、框选标注、运行前屏幕、点击落点、失败现场等
+
+导出「日志/排查包」zip 时把以上全部打进去，发给助手即可完整还原：
+用户上传了什么截图、框选了哪里、输入了什么文字、点了哪里、当时屏幕上是什么、
+为什么没点中。
 """
 from __future__ import annotations
 
@@ -17,7 +22,7 @@ import traceback
 import zipfile
 from pathlib import Path
 
-APP_VERSION = "1.0.3"  # 与界面标题一致
+APP_VERSION = "1.0.4"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -82,14 +87,23 @@ def format_traceback(exc: BaseException | None = None) -> str:
     return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)).rstrip()
 
 
+def _unique_stamp() -> str:
+    return time.strftime("%Y%m%d_%H%M%S") + f"_{int(time.time() * 1000) % 1000:03d}"
+
+
 class RunLogger:
     def __init__(self, base_dir: Path | None = None):
         self.dir = Path(base_dir) / "logs" if base_dir else logs_dir()
         self.dir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d_%H%M%S")
+        self.shots_dir = self.dir / "截图"
+        self.shots_dir.mkdir(parents=True, exist_ok=True)
+        stamp = _unique_stamp()
         self.session_file = self.dir / f"运行日志_{stamp}.txt"
+        self.timeline_file = self.dir / "事件时间线.txt"
+        self.events_file = self.dir / "events.jsonl"
         self._fp = self.session_file.open("a", encoding="utf-8")
         self._write_header()
+        self.event("session_start", f"软件已启动，日志文件：{self.session_file.name}")
 
     def _line(self, text: str) -> None:
         self._fp.write(text + "\n")
@@ -104,46 +118,101 @@ class RunLogger:
         self._line("=" * 72)
 
     def write(self, level: str, msg: str, detail: str | None = None) -> None:
-        """写一条日志；detail 会缩进附在下方（可放堆栈、匹配明细）。"""
+        """写一条详细日志；detail 会缩进附在下方（可放堆栈、匹配明细）。"""
         tag = LEVEL_TAG.get(level, "[信息]")
         self._line(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {tag} {msg}")
         if detail:
             for line in str(detail).rstrip().splitlines():
                 self._line(f"    {line}")
 
+    def event(self, kind: str, detail: str, extra: dict | None = None,
+              screenshot: str | None = None) -> None:
+        """记录一条结构化事件，同时进入时间线、events.jsonl 和详细日志。"""
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        rec = {"time": ts, "kind": kind, "detail": detail}
+        if extra:
+            rec["extra"] = extra
+        if screenshot:
+            rec["screenshot"] = screenshot
+        with self.events_file.open("a", encoding="utf-8") as ef:
+            ef.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        shot_note = f"  [截图: {screenshot}]" if screenshot else ""
+        with self.timeline_file.open("a", encoding="utf-8") as tf:
+            tf.write(f"{ts} [{kind}] {detail}{shot_note}\n")
+        self._line(f"{ts} [事件] [{kind}] {detail}{shot_note}")
+        if extra:
+            self._line(f"    详情：{json.dumps(extra, ensure_ascii=False)}")
+
+    # ---------- 截图证据 ----------
+    def save_screen(self, tag: str, mark_xy: tuple[float, float] | None = None,
+                    max_width: int = 1440) -> str | None:
+        """截取当前屏幕（可标注点击坐标），保存为证据图，返回相对路径 截图/xxx.jpg。"""
+        try:
+            import pyautogui
+            from PIL import Image, ImageDraw
+            img = pyautogui.screenshot().convert("RGB")
+            sw, sh = img.size
+            scale = 1.0
+            if img.width > max_width:
+                scale = max_width / img.width
+                img = img.resize((max_width, int(img.height * scale)), Image.Resampling.LANCZOS)
+            if mark_xy is not None:
+                x, y = mark_xy[0] * scale, mark_xy[1] * scale
+                d = ImageDraw.Draw(img)
+                d.ellipse((x - 18, y - 18, x + 18, y + 18), outline=(255, 0, 0), width=5)
+                d.line((x - 32, y, x + 32, y), fill=(255, 0, 0), width=3)
+                d.line((x, y - 32, x, y + 32), fill=(255, 0, 0), width=3)
+            name = f"{time.strftime('%H%M%S')}_{tag}_{int(time.time() * 1000) % 1000:03d}.jpg"
+            img.save(self.shots_dir / name, "JPEG", quality=75)
+            return f"截图/{name}"
+        except Exception as e:
+            self.write("WARN", f"保存屏幕证据失败：{e}")
+            return None
+
+    def save_pasted_image(self, img, box: tuple[float, float, float, float],
+                          click: tuple[float, float]) -> tuple[str | None, str | None]:
+        """保存用户粘贴的原始截图与框选标注图，返回 (原图相对路径, 标注图相对路径)。"""
+        try:
+            from PIL import ImageDraw
+            src = img.convert("RGB")
+            iw, ih = src.size
+            scale = 1.0
+            if iw > 1600:
+                scale = 1600 / iw
+                src = src.resize((1600, int(ih * scale)), Image.Resampling.LANCZOS)
+            uid = _unique_stamp()
+            orig_name = f"{uid}_原始粘贴截图.jpg"
+            src.save(self.shots_dir / orig_name, "JPEG", quality=80)
+
+            marked = src.copy()
+            d = ImageDraw.Draw(marked)
+            x0, y0, x1, y1 = [v * scale for v in box]
+            cx, cy = click[0] * scale, click[1] * scale
+            d.rectangle((x0, y0, x1, y1), outline=(255, 0, 0), width=4)
+            d.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), outline=(255, 200, 0), width=4, fill=(255, 200, 0))
+            marked_name = f"{uid}_框选标注.jpg"
+            marked.save(self.shots_dir / marked_name, "JPEG", quality=80)
+            return f"截图/{orig_name}", f"截图/{marked_name}"
+        except Exception as e:
+            self.write("WARN", f"保存粘贴截图证据失败：{e}")
+            return None, None
+
     def start_run(self, task: dict, loops: int) -> None:
-        self._line("")
-        self._line("-" * 72)
-        self._line(f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(task.get('steps', []))}｜循环次数：{loops}")
+        shot = self.save_screen("运行前屏幕")
+        self.event("run_start",
+                   f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(task.get('steps', []))}｜循环次数：{loops}",
+                   extra={"task": task, "loops": loops}, screenshot=shot)
         for i, s in enumerate(task.get("steps", []), start=1):
-            self._line(f"  第 {i} 步配置：")
-            for key, label in (
-                ("url", "打开网址"),
-                ("template", "点击位置图片"),
-                ("click_rx", "点击点横向比例"),
-                ("click_ry", "点击点纵向比例"),
-                ("text", "输入文字"),
-                ("clear_first", "输入前清空"),
-                ("file_path", "上传文件"),
-                ("key", "按键"),
-                ("seconds", "等待秒数"),
-                ("confidence", "置信度"),
-                ("retries", "重试次数"),
-                ("wait_after", "点击后等待"),
-            ):
-                val = s.get(key, "")
-                if val not in ("", None, 0, 0.0, False):
-                    self._line(f"    {label}：{val}")
-        self._line("-" * 72)
+            self.write("DEBUG", f"  第 {i} 步配置：{json.dumps(s, ensure_ascii=False)}")
 
     def finish_run(self, stats: dict) -> None:
-        self._line("-" * 72)
-        self.write(
-            "OK" if stats.get("failed", 0) == 0 else "ERROR",
-            f"运行结束：共 {stats.get('loops', 0)} 轮、{stats.get('steps', 0)} 步，"
-            f"成功 {stats.get('ok', 0)} 步、失败 {stats.get('failed', 0)} 步、"
-            f"跳过 {stats.get('skipped', 0)} 步",
-        )
+        shot = self.save_screen("运行结束屏幕")
+        level = "OK" if stats.get("failed", 0) == 0 else "ERROR"
+        msg = (f"运行结束：共 {stats.get('loops', 0)} 轮、{stats.get('steps', 0)} 步，"
+               f"成功 {stats.get('ok', 0)} 步、失败 {stats.get('failed', 0)} 步、"
+               f"跳过 {stats.get('skipped', 0)} 步")
+        self.event("run_end", msg, extra=stats, screenshot=shot)
+        self.write(level, msg)
         self._line("-" * 72)
 
     def close(self) -> None:
@@ -157,6 +226,11 @@ class RunLogger:
         files = sorted(self.dir.glob("运行日志_*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
         return files[:limit]
 
+    def shot_files(self, limit: int = 60) -> list[Path]:
+        """按时间倒序返回截图证据（控制导出包体积）。"""
+        files = [p for p in self.shots_dir.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".png")]
+        return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+
     def export_txt(self, path: str | Path) -> Path:
         """导出当前会话日志为 txt。"""
         p = Path(path)
@@ -166,28 +240,38 @@ class RunLogger:
         return p
 
     def export_bundle(self, task: dict, task_dir: Path, zip_path: str | Path,
-                      max_logs: int = 10) -> Path:
-        """导出排查包 zip：日志 + 当前任务 JSON + 相关截图模板 + 环境信息。"""
+                      max_logs: int = 10, max_shots: int = 60) -> Path:
+        """导出排查包 zip：日志 + 完整事件时间线 + 截图证据 + 任务 JSON + 模板。"""
         zip_path = Path(zip_path)
         zip_path.parent.mkdir(parents=True, exist_ok=True)
         task_dir = Path(task_dir)
 
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("README_排查说明.txt", (
-                "步骤自动化助手 · 问题排查包\n"
-                "============================\n"
-                "把整个 zip 文件发给助手，即可根据日志、任务配置和截图模板排查\n"
-                "「为什么没执行 / 为什么点不到 / 为什么输入不对」等问题。\n\n"
+                "步骤自动化助手 · 日志与问题排查包\n"
+                "================================\n"
+                "把整个 zip 发给助手，即可按时间顺序完整还原做了什么、当时屏幕上是什么。\n\n"
                 "包含内容：\n"
-                "  logs/        最近若干次运行日志（含环境信息、每步明细、匹配得分、异常堆栈）\n"
-                "  task.json    当前任务配置（可能包含您输入的文字或文件路径，发送前请确认）\n"
-                "  templates/   任务用到的截图模板\n"
-                "  environment.txt  当前电脑环境与分辨率信息\n"
+                "  logs/事件时间线.txt   按时间顺序的所有事项（界面操作、打开网址、点击、输入、\n"
+                "                        上传、按键、等待、匹配得分、失败原因、截图文件名）\n"
+                "  logs/events.jsonl     结构化事件流（同样内容，便于程序分析）\n"
+                "  logs/run_log_*.txt    详细运行日志（环境、每步配置、异常堆栈、排查建议）\n"
+                "  logs/截图/            原始粘贴截图、框选标注、运行前屏幕、点击落点红圈、失败现场\n"
+                "  task.json             当前任务配置（含每步所有参数）\n"
+                "  templates/            框选出的图片模板\n"
+                "  environment.txt       电脑环境与分辨率信息\n\n"
+                "隐私提示：任务配置与截图中可能包含输入的文字、文件路径或屏幕内容，请确认后再发送。\n"
             ))
             zf.writestr("environment.txt",
                         "\n".join(x.replace("{LOG_FILE}", str(self.session_file))
                                   for x in environment_lines()) + "\n")
             zf.writestr("task.json", json.dumps(task, ensure_ascii=False, indent=2))
+
+            # 完整事件时间线 + 结构化事件流（每次会话追加，导的是累积全量）
+            for src, arc in ((self.timeline_file, "logs/事件时间线.txt"),
+                             (self.events_file, "logs/events.jsonl")):
+                if src.exists():
+                    zf.write(src, arc)
 
             # 日志（当前会话 + 最近历史）
             files = self.log_files(max_logs)
@@ -196,6 +280,10 @@ class RunLogger:
             for i, f in enumerate(files):
                 if f.exists():
                     zf.write(f, f"logs/run_log_{i + 1:02d}_{f.stem}.txt")
+
+            # 截图证据
+            for f in self.shot_files(max_shots):
+                zf.write(f, f"logs/截图/{f.name}")
 
             # 截图模板：任务里引用的 + templates 目录里的
             added = set()

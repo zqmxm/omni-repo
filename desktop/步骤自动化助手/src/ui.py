@@ -26,7 +26,7 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.3"
+APP_TITLE = "步骤自动化助手 v1.0.4"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
@@ -35,7 +35,8 @@ TIPS = (
     "3. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
     "支持自动适配不同分辨率/DPI 缩放。\n"
     "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
-    "5. 运行日志自动保存在 exe 同级 logs/ 目录；点「导出日志/排查包」可一次导出日志与任务截图，发给助手即可定位原因。\n"
+    "5. 全过程自动记录：粘贴的原图、框选位置、输入文字、点击落点与运行截图；"
+    "点「导出日志/排查包」一次导出，发给助手即可复盘排查。\n"
 )
 
 
@@ -57,6 +58,7 @@ class App:
         self.stop_flag = False
         self._editor_vars: dict = {}
         self._selecting = False
+        self._capture_evidence = None
         self.runlog = RunLogger()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind_all("<Control-v>", self._on_paste)
@@ -64,7 +66,7 @@ class App:
         self._build_ui()
         self._refresh_list()
         self._show_editor(None)
-        self._log("INFO", f"软件已启动。点「＋ 添加步骤」开始配置。日志文件：{self.runlog.session_file.name}")
+        self._log_ui("INFO", f"软件已启动。点「＋ 添加步骤」开始配置。日志文件：{self.runlog.session_file.name}")
 
     # ---------- 界面构建 ----------
     def _build_ui(self):
@@ -171,7 +173,7 @@ class App:
         self.listbox.see(idx)
         self.current_index = idx
         self._show_editor(step)
-        self._log("INFO", f"已添加第 {idx + 1} 步（通用步骤）")
+        self._event("ui_add_step", f"已添加第 {idx + 1} 步（通用步骤）", extra={"step": idx + 1})
 
     def delete_step(self):
         if self.current_index is None:
@@ -183,7 +185,7 @@ class App:
             self.current_index = None
             self._refresh_list()
             self._show_editor(None)
-            self._log("INFO", "已删除步骤")
+            self._event("ui_delete_step", f"已删除步骤：{step_summary(step)}")
 
     def move_up(self):
         i = self.current_index
@@ -194,7 +196,7 @@ class App:
         self.current_index = i - 1
         self._refresh_list()
         self.listbox.selection_set(self.current_index)
-        self._log("INFO", "步骤已上移")
+        self._event("ui_move_step", f"第 {i + 1} 步已上移到第 {i} 步")
 
     def move_down(self):
         i = self.current_index
@@ -205,7 +207,7 @@ class App:
         self.current_index = i + 1
         self._refresh_list()
         self.listbox.selection_set(self.current_index)
-        self._log("INFO", "步骤已下移")
+        self._event("ui_move_step", f"第 {i + 1} 步已下移到第 {i + 2} 步")
 
     # ---------- 步骤编辑区 ----------
     def _clear_editor(self):
@@ -346,12 +348,25 @@ class App:
         self._paste_and_select("template", self._editor_vars["template"], img=img)
         return "break"  # 阻止把图片路径当文字粘贴进输入框
 
+    def _on_capture_evidence(self, img, box, click):
+        """框选确认时保存原始粘贴截图与框选标注图，供排查包复盘。"""
+        orig, marked = self.runlog.save_pasted_image(img, box, click)
+        self._capture_evidence = {
+            "orig": orig, "marked": marked, "box": box,
+            "click": [round(float(click[0]), 1), round(float(click[1]), 1)],
+            "image_size": list(img.size),
+        }
+
     def _paste_and_select(self, key: str, var: StringVar, img=None):
         """把粘贴的截图弹出框选，框选区域保存为运行时要找的模板。"""
         title = "粘贴截图并框选点击位置"
+        self._capture_evidence = None
         self._selecting = True
         try:
-            result = capture_template_from_clipboard(self.task_dir, key, title=title, img=img)
+            result = capture_template_from_clipboard(
+                self.task_dir, key, title=title, img=img,
+                evidence_cb=self._on_capture_evidence,
+            )
         except Exception as e:
             self._log("ERROR", f"粘贴截图框选失败：{friendly_error(e)}")
             return
@@ -367,14 +382,23 @@ class App:
             self._editor_vars["click_ry"].set(result["ry"])
             self._update_click_point_label()
         self._commit_editor()
-        self._log("OK", f"已粘贴截图并框选：{rel}")
+        ev = self._capture_evidence or {}
+        self._event(
+            "ui_paste_capture",
+            f"粘贴截图并框选：{rel}，原图 {result.get('image_size')}，"
+            f"框选区域 {result.get('box')}，点击点比例 ({result['rx']:.2f}, {result['ry']:.2f})",
+            extra={"template": rel, "rx": result["rx"], "ry": result["ry"],
+                   "box": result.get("box"), "image_size": result.get("image_size"),
+                   "click_in_image": ev.get("click"), "original_screenshot": ev.get("orig")},
+            screenshot=ev.get("marked"), level="OK",
+        )
 
     def _browse_file(self, var: StringVar):
         path = filedialog.askopenfilename(title="选择要上传的文件")
         if path:
             var.set(path.replace("\\", "/"))
             self._commit_editor()
-            self._log("OK", f"已选择上传文件：{path}")
+            self._event("ui_choose_file", f"已选择上传文件：{path}", extra={"file_path": path}, level="OK")
 
     def _commit_editor(self):
         if self.current_index is None:
@@ -401,7 +425,8 @@ class App:
         self._refresh_list()
         if self.current_index is not None:
             self.listbox.selection_set(self.current_index)
-        self._log("INFO", "步骤修改已保存")
+        self._event("ui_save_step", f"第 {self.current_index + 1} 步配置已保存：{step_summary(step)}",
+                    extra={"step": self.current_index + 1, "config": dict(step)})
 
     # ---------- 任务操作 ----------
     def save_task(self):
@@ -415,7 +440,7 @@ class App:
         if not path:
             return
         save_task(self.task, path)
-        self._log("OK", f"任务已保存：{path}")
+        self._event("ui_save_task", f"任务已保存：{path}", extra={"path": path}, level="OK")
 
     def export_task(self):
         if not self.task["steps"]:
@@ -428,7 +453,7 @@ class App:
         if not path:
             return
         export_task(self.task, self.task_dir, path)
-        self._log("OK", f"任务已导出：{path}")
+        self._event("ui_export_task", f"任务已导出：{path}", extra={"path": path}, level="OK")
 
     def import_task(self):
         path = filedialog.askopenfilename(
@@ -442,7 +467,8 @@ class App:
             self.current_index = None
             self._refresh_list()
             self._show_editor(None)
-            self._log("OK", f"任务已导入：{path}（{len(self.task['steps'])} 步）")
+            self._event("ui_import_task", f"任务已导入：{path}（{len(self.task['steps'])} 步）",
+                        extra={"path": path, "task": self.task}, level="OK")
         except Exception as e:
             messagebox.showerror("导入失败", friendly_error(e))
             self._log("ERROR", f"导入失败：{friendly_error(e)}")
@@ -476,7 +502,9 @@ class App:
         self._set_buttons_running(True)
         # 关键：运行时最小化自身窗口，避免遮住桌面图标/目标窗口导致图片匹配失败
         self.root.iconify()
-        self._log("INFO", "已自动最小化软件窗口，避免遮挡目标；运行结束后自动恢复。")
+        self._event("ui_run_click",
+                    f"用户点击「运行」（{len(self.task['steps'])} 步，循环 {loops} 次），已自动最小化窗口避免遮挡",
+                    extra={"loops": loops, "steps": len(self.task["steps"]), "task": self.task})
 
         def on_failure(idx, step, error):
             result = {"choice": "stop"}
@@ -491,6 +519,10 @@ class App:
                     "常见原因：目标被别的窗口遮挡、页面还没加载或已改版。\n"
                     "点「是」跳过此步继续执行（会再次最小化本窗口）；点「否」停止任务。",
                 ) else "stop"
+                self._event("ui_failure_choice",
+                            f"第 {idx} 步失败，用户选择「{'跳过继续' if result['choice'] == 'skip' else '停止任务'}」",
+                            extra={"step": idx, "choice": result["choice"], "error": error},
+                            level="WARN")
                 if result["choice"] == "skip":
                     self.root.iconify()
                 event.set()
@@ -524,7 +556,7 @@ class App:
         if not self.running:
             return
         self.stop_flag = True
-        self._log("WARN", "已请求停止，等待当前步骤结束…")
+        self._event("ui_stop_click", "用户点击「停止」，等待当前步骤结束…", level="WARN")
 
     def _restore_window(self):
         self.root.deiconify()
@@ -564,23 +596,34 @@ class App:
         self.log_text.see(END)
 
     def _log(self, level: str, msg: str, detail: str | None = None):
-        """界面操作日志：同时写界面和日志文件。"""
+        """界面操作日志：写界面 + 详细日志 + 事件时间线。"""
         self._log_ui(level, msg, detail)
         logger = getattr(self, "runlog", None)
         if logger is not None:
-            logger.write(level, msg, detail)
+            logger.event("ui_info", msg, extra={"level": level} if level != "INFO" else None)
+            if detail:
+                logger.write(level, detail)
+
+    def _event(self, kind: str, msg: str, extra: dict | None = None,
+               screenshot: str | None = None, level: str = "INFO"):
+        """记录带语义的事件（写入时间线、events.jsonl、详细日志，并显示在界面）。"""
+        self._log_ui(level, msg)
+        logger = getattr(self, "runlog", None)
+        if logger is not None:
+            logger.event(kind, msg, extra=extra, screenshot=screenshot)
 
     def export_diagnostic_bundle(self):
-        """统一导出：一个 zip 同时包含运行日志 txt + 当前任务配置 + 截图模板。"""
+        """统一导出：一个 zip 包含完整事件时间线、运行日志、截图证据、任务配置与模板。"""
         self._commit_editor()
         self.task["name"] = self.var_name.get().strip() or "我的任务"
         if not messagebox.askyesno(
             "导出日志/排查包",
-            "将打包最近的运行日志（txt）、当前任务配置和截图模板为一个 zip。\n"
-            "· 自己看日志：解压后打开 logs/ 里的 .txt 文件；\n"
-            "· 找助手排查：把整个 zip 发给助手即可。\n\n"
-            "注意：任务配置中可能包含您输入的文字或本地文件路径，\n"
-            "发给别人前请确认不涉及隐私信息。\n\n"
+            "将打包以下内容为一个 zip：\n"
+            "· 完整事件时间线（粘贴的原图、框选位置、输入文字、点击落点、每步动作与结果）\n"
+            "· 详细运行日志与失败现场截图\n"
+            "· 当前任务配置与截图模板\n\n"
+            "助手拿到后可完整复盘「做了什么、当时屏幕上是什么、为什么不行」。\n"
+            "注意：可能包含输入的文字、文件路径或屏幕内容，发送前请确认不涉及隐私。\n\n"
             "确定导出吗？",
         ):
             return
@@ -592,11 +635,13 @@ class App:
             return
         try:
             self.runlog.export_bundle(self.task, self.task_dir, path)
-            self._log("OK", f"日志/排查包已导出：{path}（内含运行日志 txt、任务配置与截图模板）")
+            self._event("ui_export_bundle",
+                        f"日志/排查包已导出：{path}（含完整事件时间线、截图证据、任务配置与模板）",
+                        extra={"path": path}, level="OK")
             messagebox.showinfo("导出成功",
                                 f"已导出：\n{path}\n\n"
-                                "压缩包内含运行日志（logs/*.txt）、任务配置和截图模板。\n"
-                                "自己查日志可解压看 txt；找助手排查请发整个 zip。")
+                                "压缩包内含完整事件时间线、运行日志、屏幕截图证据、任务配置和模板。\n"
+                                "自己看日志可解压看 logs/事件时间线.txt；找助手排查请发整个 zip。")
         except Exception as e:
             messagebox.showerror("导出失败", friendly_error(e))
             self._log("ERROR", f"导出日志/排查包失败：{friendly_error(e)}", detail=traceback.format_exc())
@@ -607,7 +652,7 @@ class App:
 
     def _on_close(self):
         try:
-            self.runlog.write("INFO", "软件已关闭")
+            self.runlog.event("session_end", "软件已关闭")
             self.runlog.close()
         finally:
             self.root.destroy()

@@ -3,7 +3,9 @@
 每一步都是「动作组合」，按固定顺序执行：
   打开网址 → 点击截图位置 → 输入文字 → 上传文件 → 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
-全过程输出详细日志，便于排查「为什么没点到 / 为什么没执行」。
+
+全过程输出详细日志、结构化事件与屏幕截图证据，便于完整复盘「做了什么、
+输入了什么、点了哪里、当时屏幕上是什么、为什么没点中」。
 """
 from __future__ import annotations
 
@@ -38,6 +40,8 @@ class Executor:
         self.stop_cb = stop_cb or (lambda: False)
         self.on_failure = on_failure or (lambda idx, step, err: "stop")
         self.logger = logger
+        self.loop_i = 0
+        self.step_idx = 0
 
     def _log(self, level: str, msg: str, detail: str | None = None) -> None:
         try:
@@ -46,6 +50,18 @@ class Executor:
             self.log_cb(level, msg)
         if self.logger is not None:
             self.logger.write(level, msg, detail)
+
+    def _event(self, kind: str, detail: str, extra: dict | None = None,
+               screenshot: str | None = None) -> None:
+        if self.logger is not None and hasattr(self.logger, "event"):
+            self.logger.event(kind, detail, extra=extra, screenshot=screenshot)
+        else:
+            self._log("DEBUG", detail)
+
+    def _shot(self, tag, mark_xy=None):
+        if self.logger is not None and hasattr(self.logger, "save_screen"):
+            return self.logger.save_screen(tag, mark_xy=mark_xy)
+        return None
 
     def resolve_template(self, rel: str) -> Path:
         """把模板相对路径解析为实际路径。"""
@@ -60,37 +76,53 @@ class Executor:
         steps = task.get("steps", [])
         if self.logger is not None:
             self.logger.start_run(task, loops)
+        else:
+            self._log("INFO", f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(steps)}｜循环次数：{loops}")
         try:
             for loop_i in range(loops):
                 if self.stop_cb():
                     break
+                self.loop_i = loop_i + 1
                 stats["loops"] += 1
                 self._log("INFO", f"第 {loop_i+1}/{loops} 轮开始，共 {len(steps)} 步")
                 for idx, step in enumerate(steps, start=1):
                     if self.stop_cb():
                         self._log("WARN", "用户请求停止")
+                        self._event("run_stop", "用户请求停止，等待当前步骤结束")
                         return stats
+                    self.step_idx = idx
                     stats["steps"] += 1
-                    self._log("DEBUG", f"第 {idx} 步开始执行")
+                    self._event("step_start", f"第 {loop_i+1} 轮 · 第 {idx} 步开始",
+                                extra={"loop": loop_i + 1, "step": idx, "config": step})
                     t0 = time.perf_counter()
                     result = self._execute_one(idx, step)
                     cost = time.perf_counter() - t0
                     if result.ok:
                         stats["ok"] += 1
+                        shot = self._shot(f"第{idx}步完成")
+                        self._event("step_ok", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}",
+                                    extra={"loop": loop_i + 1, "step": idx, "cost": round(cost, 2)},
+                                    screenshot=shot)
                         self._log("OK", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}")
                     else:
                         choice = self.on_failure(idx, step, result.message)
                         if choice == "skip":
                             stats["skipped"] += 1
+                            self._event("step_skip", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}",
+                                        extra={"loop": loop_i + 1, "step": idx, "choice": "skip"})
                             self._log("WARN", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}")
                             continue
                         else:
                             stats["failed"] += 1
+                            self._event("step_fail", f"第 {idx} 步失败并停止（耗时 {cost:.1f} 秒）：{result.message}",
+                                        extra={"loop": loop_i + 1, "step": idx, "choice": "stop"})
                             self._log("ERROR", f"第 {idx} 步失败并停止（耗时 {cost:.1f} 秒）：{result.message}")
                             return stats
             return stats
         except Exception as e:
             self._log("ERROR", f"任务执行出现未捕获异常：{friendly_error(e)}", detail=traceback.format_exc())
+            self._event("run_exception", f"未捕获异常：{friendly_error(e)}",
+                        extra={"traceback": traceback.format_exc()})
             raise
         finally:
             if self.logger is not None:
@@ -154,8 +186,10 @@ class Executor:
             return StepResult(True, "；".join(done))
 
         except Exception as e:
-            self._log("ERROR", f"第 {idx} 步执行异常：{friendly_error(e)}",
-                      detail=traceback.format_exc())
+            tb = traceback.format_exc()
+            self._log("ERROR", f"第 {idx} 步执行异常：{friendly_error(e)}", detail=tb)
+            self._event("step_exception", f"第 {idx} 步执行异常：{friendly_error(e)}",
+                        extra={"traceback": tb})
             return StepResult(False, friendly_error(e), need_choice=True)
 
     # ---------- 各动作实现 ----------
@@ -169,6 +203,8 @@ class Executor:
             self._log("WARN", f"默认浏览器打开失败，改用系统打开：{friendly_error(e)}")
             os.startfile(url)
         time.sleep(1.5)
+        shot = self._shot("打开网址后")
+        self._event("action_url", f"打开网址：{url}", extra={"url": url}, screenshot=shot)
         return StepResult(True, f"已打开网址 {url}")
 
     def _find_template(self, tpl_path: Path, confidence: float, diag: list | None = None):
@@ -224,12 +260,14 @@ class Executor:
             msg = f"图片模板不存在：{tpl}"
             self._log("ERROR", f"第 {idx} 步 · {msg}",
                       detail="排查建议：重新截图后 Ctrl+V 粘贴框选，或检查任务是否导出了 templates/ 图片")
+            self._event("action_click_fail", msg, extra={"template": rel})
             return StepResult(False, msg, need_choice=True)
 
         tpl_img = cv2.imread(str(tpl))
         if tpl_img is None:
             msg = f"图片模板无法读取（可能已损坏或格式不支持）：{tpl}"
             self._log("ERROR", f"第 {idx} 步 · {msg}")
+            self._event("action_click_fail", msg, extra={"template": rel})
             return StepResult(False, msg, need_choice=True)
 
         th, tw = tpl_img.shape[:2]
@@ -247,6 +285,10 @@ class Executor:
             f"点击点比例=({rx:.2f}, {ry:.2f})，点击后等待={wait_after}秒"
         )
         self._log("DEBUG", header)
+        self._event("action_click_start", f"第 {idx} 步 · 准备按截图点击：{rel}",
+                    extra={"template": rel, "template_size": [tw, th], "screen_size": [sw, sh],
+                           "confidence": confidence, "retries": retries,
+                           "click_ratio": [rx, ry], "wait_after": wait_after})
         if tw > sw or th > sh:
             self._log("WARN", "第 %d 步 · 模板比屏幕还大，请重新框选更小的按钮区域" % idx)
 
@@ -265,18 +307,30 @@ class Executor:
                               f"第 {idx} 步 · 第 {attempt} 次匹配成功：相似度={score:.3f}，"
                               f"缩放={scale:.3f}，命中中心=({int(cx)},{int(cy)})，"
                               f"实际点击坐标=({int(px)},{int(py)})")
+                    self._event("match_ok", f"第 {idx} 步 · 第 {attempt} 次匹配成功：相似度 {score:.3f}，缩放 {scale:.3f}，点击 ({int(px)},{int(py)})",
+                                extra={"attempt": attempt, "score": round(score, 4),
+                                       "scale": round(scale, 3), "center": [int(cx), int(cy)],
+                                       "click_xy": [int(px), int(py)], "click_ratio": [rx, ry]})
                     pyautogui.click(px, py)
                     if wait_after > 0:
                         time.sleep(wait_after)
+                    shot = self._shot(f"第{idx}步点击落点", mark_xy=(px, py))
+                    self._event("action_click_ok",
+                                f"第 {idx} 步 · 已点击屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {wait_after} 秒）",
+                                extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
+                                       "scale": round(scale, 3), "wait_after": wait_after},
+                                screenshot=shot)
                     return StepResult(
                         True,
                         f"找到并点击框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
                         f"相似度 {score:.2f}，缩放 {scale:.2f}）",
                     )
-                # 未命中：列出得分最高的几个比例，便于判断是缩放还是置信度/遮挡问题
                 ranked = sorted([d for d in diag if d[1] >= 0], key=lambda x: x[1], reverse=True)[:5]
                 top_text = "；".join(f"比例{r} 得分{s:.3f}({sz})" for r, s, sz in ranked) or "无有效比例"
                 last_err = f"屏幕上未找到该截图（最高相似度低于 {confidence}）：{top_text}"
+                self._event("match_attempt",
+                            f"第 {idx} 步 · 第 {attempt}/{retries} 次匹配未命中：{top_text}",
+                            extra={"attempt": attempt, "confidence": confidence, "top_scores": ranked})
             except Exception as e:
                 last_err = friendly_error(e)
                 self._log("ERROR", f"第 {idx} 步 · 匹配过程异常：{last_err}", detail=traceback.format_exc())
@@ -290,6 +344,11 @@ class Executor:
             "④若最高相似度接近但低于置信度，可把「置信度」调低到 0.6~0.7。"
         )
         self._log("ERROR", f"第 {idx} 步 · 图片匹配失败（重试 {retries} 次）：{last_err}\n{advice}")
+        shot = self._shot(f"第{idx}步匹配失败现场")
+        self._event("action_click_fail",
+                    f"第 {idx} 步 · 未点击！图片匹配失败（重试 {retries} 次）：{last_err}。{advice}",
+                    extra={"template": rel, "confidence": confidence, "retries": retries},
+                    screenshot=shot)
         return StepResult(False, f"未找到图片模板（重试 {retries} 次）：{last_err}", need_choice=True)
 
     def _input_text(self, step: dict) -> StepResult:
@@ -299,6 +358,9 @@ class Executor:
         if clear:
             pyautogui.hotkey("ctrl", "a")
         pyautogui.write(text, interval=0.02)
+        shot = self._shot("输入文字后")
+        self._event("action_input", f"输入文字：{text!r}（长度 {len(text)}，输入前清空={clear}）",
+                    extra={"text": text, "clear_first": clear}, screenshot=shot)
         return StepResult(True, f"已输入「{text[:20]}」")
 
     def _upload_file(self, step: dict) -> StepResult:
@@ -307,22 +369,28 @@ class Executor:
         if not Path(file_path).exists():
             msg = f"文件不存在：{file_path}"
             self._log("ERROR", f"上传失败：{msg}")
+            self._event("action_upload_fail", msg, extra={"file_path": file_path})
             return StepResult(False, msg, need_choice=True)
         self._log("DEBUG", f"上传文件：{file_path}（先粘贴路径再回车）")
         pyperclip.copy(str(Path(file_path).resolve()))
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.3)
         pyautogui.press("enter")
+        shot = self._shot("上传文件后")
+        self._event("action_upload", f"上传文件：{file_path}（粘贴路径并回车）",
+                    extra={"file_path": file_path}, screenshot=shot)
         return StepResult(True, f"已上传文件 {Path(file_path).name}")
 
     def _press_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "enter")).lower()
         self._log("DEBUG", f"按下按键：{key}")
         pyautogui.press(key)
+        self._event("action_key", f"按下按键：{key}", extra={"key": key})
         return StepResult(True, f"已按键 {key}")
 
     def _wait(self, step: dict) -> StepResult:
         seconds = float(step.get("seconds", 2) or 0)
         self._log("DEBUG", f"等待 {seconds} 秒…")
         time.sleep(max(0, seconds))
+        self._event("action_wait", f"等待 {seconds} 秒完成", extra={"seconds": seconds})
         return StepResult(True, f"等待 {seconds} 秒完成")
