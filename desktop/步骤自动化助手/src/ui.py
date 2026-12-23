@@ -29,14 +29,14 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.8"
+APP_TITLE = "步骤自动化助手 v1.0.9"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
     "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
-    "3. 上传文件夹：按序每轮传 1 个（传完回到第 1 个）；勾「一次上传全部」1 轮全传完；循环次数 0 = 无限循环。\n"
-    "4. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放。\n"
-    "5. 失败弹窗可选「停止」或「跳过继续」；全过程自动记录，点「导出日志/排查包」一次导出。\n"
+    "3. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
+    "4. 上传文件夹：按序每轮传 1 个（传完回到第 1 个）；勾「一次上传全部」1 轮全传完；循环次数 0 = 无限循环。\n"
+    "5. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；失败弹窗可选「停止」或「跳过继续」，全过程自动记录并可一键导出排查包。\n"
 )
 
 
@@ -353,6 +353,8 @@ class App:
         self._section("③ 输入文字（填了才输入）")
         txt = StringVar(value=step.get("text", ""))
         self._row("输入内容：", lambda p: Entry(p, textvariable=txt, font=("Microsoft YaHei", 9)))
+        Label(self.editor, text="　直接粘贴到当前光标处（剪贴板 Ctrl+V，非模拟键盘），支持中文、符号、换行",
+              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["text"] = txt
         clear = BooleanVar(value=bool(step.get("clear_first", True)))
         self._row("输入前先清空：", lambda p: ttk.Checkbutton(p, variable=clear))

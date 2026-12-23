@@ -410,16 +410,40 @@ class Executor:
         return StepResult(False, f"未找到图片模板（重试 {retries} 次）：{last_err}", need_choice=True)
 
     def _input_text(self, step: dict) -> StepResult:
+        """把配置内容直接粘贴到当前焦点输入框（剪贴板 Ctrl+V，不模拟键盘逐字输入）。
+
+        直接粘贴可完整支持中文、表情、特殊符号和换行，也避免 pyautogui.write
+        对非 ASCII 字符输入为空的问题；仅在「输入前先清空」勾选时先按 Ctrl+A。
+        """
+        import pyperclip
+
         text = str(step.get("text", ""))
         clear = bool(step.get("clear_first", True))
-        self._log("DEBUG", f"输入文字：{text!r}（长度 {len(text)}，输入前清空={clear}）")
+        self._log("DEBUG", f"输入文字（直接粘贴，非模拟键盘）：{text!r}（长度 {len(text)}，输入前清空={clear}）")
+        try:
+            pyperclip.copy(text)
+            time.sleep(0.08)
+            actual = pyperclip.paste()
+        except Exception as e:
+            msg = f"写入剪贴板失败：{friendly_error(e)}"
+            self._log("ERROR", f"输入文字失败：{msg}")
+            self._event("action_input_fail", msg, extra={"text": text})
+            return StepResult(False, msg, need_choice=True)
+        verified = (actual == text)
+        if not verified:
+            self._log("WARN", "剪贴板回读内容与配置不一致，仍按当前剪贴板执行粘贴")
         if clear:
             pyautogui.hotkey("ctrl", "a")
-        pyautogui.write(text, interval=0.02)
+            time.sleep(0.1)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.35)
         shot = self._shot("输入文字后")
-        self._event("action_input", f"输入文字：{text!r}（长度 {len(text)}，输入前清空={clear}）",
-                    extra={"text": text, "clear_first": clear}, screenshot=shot)
-        return StepResult(True, f"已输入「{text[:20]}」")
+        self._event("action_input",
+                    f"直接粘贴文字（剪贴板 Ctrl+V，非模拟键盘）：{text!r}（长度 {len(text)}，输入前清空={clear}）",
+                    extra={"text": text, "text_length": len(text), "clear_first": clear,
+                           "input_method": "clipboard_paste", "clipboard_verified": verified},
+                    screenshot=shot)
+        return StepResult(True, f"已直接粘贴「{text[:20]}」")
 
     @staticmethod
     def _folder_files(folder: Path) -> list[Path]:

@@ -22,7 +22,7 @@ import traceback
 import zipfile
 from pathlib import Path
 
-APP_VERSION = "1.0.8"  # 与界面标题一致
+APP_VERSION = "1.0.9"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
