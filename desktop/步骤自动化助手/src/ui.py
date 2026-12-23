@@ -26,7 +26,7 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.2"
+APP_TITLE = "步骤自动化助手 v1.0.3"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
@@ -35,7 +35,7 @@ TIPS = (
     "3. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
     "支持自动适配不同分辨率/DPI 缩放。\n"
     "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
-    "5. 运行日志自动保存在 exe 同级 logs/ 目录；出问题点「导出排查包」把 zip 发给助手即可定位原因。\n"
+    "5. 运行日志自动保存在 exe 同级 logs/ 目录；点「导出日志/排查包」可一次导出日志与任务截图，发给助手即可定位原因。\n"
 )
 
 
@@ -134,11 +134,9 @@ class App:
         log_header.pack(fill=X, pady=(2, 0))
         Label(log_header, text="日志（自动保存在 exe 同级 logs 目录）",
               font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
-        Button(log_header, text="导出日志(txt)", command=self.export_log_txt,
-               font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
         Button(log_header, text="打开日志文件夹", command=self.open_log_folder,
                font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
-        Button(log_header, text="导出排查包(发给助手)", command=self.export_diagnostic_bundle,
+        Button(log_header, text="导出日志/排查包", command=self.export_diagnostic_bundle,
                fg="white", bg="#e67e22", font=("Microsoft YaHei", 9, "bold")).pack(side=RIGHT, padx=2)
 
         log_frame = Frame(bottom)
@@ -572,28 +570,15 @@ class App:
         if logger is not None:
             logger.write(level, msg, detail)
 
-    def export_log_txt(self):
-        """导出当前会话日志为 txt。"""
-        path = filedialog.asksaveasfilename(
-            defaultextension=".txt", initialdir=self.task_dir,
-            initialfile=f"运行日志_{time.strftime('%Y%m%d_%H%M%S')}.txt",
-            filetypes=[("文本文件", "*.txt")], title="导出运行日志")
-        if not path:
-            return
-        try:
-            self.runlog.export_txt(path)
-            self._log("OK", f"运行日志已导出：{path}")
-        except Exception as e:
-            messagebox.showerror("导出失败", friendly_error(e))
-            self._log("ERROR", f"导出日志失败：{friendly_error(e)}")
-
     def export_diagnostic_bundle(self):
-        """导出排查包 zip：日志 + 当前任务配置 + 截图模板，发给助手定位问题。"""
+        """统一导出：一个 zip 同时包含运行日志 txt + 当前任务配置 + 截图模板。"""
         self._commit_editor()
         self.task["name"] = self.var_name.get().strip() or "我的任务"
         if not messagebox.askyesno(
-            "导出排查包",
-            "将打包最近的运行日志、当前任务配置和截图模板，方便助手排查问题。\n\n"
+            "导出日志/排查包",
+            "将打包最近的运行日志（txt）、当前任务配置和截图模板为一个 zip。\n"
+            "· 自己看日志：解压后打开 logs/ 里的 .txt 文件；\n"
+            "· 找助手排查：把整个 zip 发给助手即可。\n\n"
             "注意：任务配置中可能包含您输入的文字或本地文件路径，\n"
             "发给别人前请确认不涉及隐私信息。\n\n"
             "确定导出吗？",
@@ -602,16 +587,19 @@ class App:
         path = filedialog.asksaveasfilename(
             defaultextension=".zip", initialdir=self.task_dir,
             initialfile=f"排查包_{time.strftime('%Y%m%d_%H%M%S')}.zip",
-            filetypes=[("排查包 zip", "*.zip")], title="导出问题排查包")
+            filetypes=[("日志与排查包 zip", "*.zip")], title="导出日志/排查包")
         if not path:
             return
         try:
             self.runlog.export_bundle(self.task, self.task_dir, path)
-            self._log("OK", f"排查包已导出：{path}（把整个 zip 发给助手即可排查）")
-            messagebox.showinfo("导出成功", f"排查包已导出：\n{path}\n\n把整个 zip 发给助手即可对照日志与截图排查。")
+            self._log("OK", f"日志/排查包已导出：{path}（内含运行日志 txt、任务配置与截图模板）")
+            messagebox.showinfo("导出成功",
+                                f"已导出：\n{path}\n\n"
+                                "压缩包内含运行日志（logs/*.txt）、任务配置和截图模板。\n"
+                                "自己查日志可解压看 txt；找助手排查请发整个 zip。")
         except Exception as e:
             messagebox.showerror("导出失败", friendly_error(e))
-            self._log("ERROR", f"导出排查包失败：{friendly_error(e)}", detail=traceback.format_exc())
+            self._log("ERROR", f"导出日志/排查包失败：{friendly_error(e)}", detail=traceback.format_exc())
 
     def open_log_folder(self):
         open_logs_dir()
