@@ -20,7 +20,7 @@ import pyautogui
 import cv2
 import numpy as np
 
-from model import friendly_error, get_click_action, CLICK_ACTIONS, CLICK_ACTION_SHORT
+from model import friendly_error, get_click_action, CLICK_ACTIONS, CLICK_ACTION_SHORT, context_pad
 
 # 关闭 pyautogui 的“移动到角落紧急停止”保护
 pyautogui.FAILSAFE = False
@@ -38,6 +38,76 @@ def _foreground_window() -> tuple[int, str]:
         return hwnd, buf.value
     except Exception:
         return 0, ""
+
+
+def _safe_crop(bgr: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
+    """从图中取指定大小区域，越界部分用边缘复制补齐，保证返回 (h, w, 3)。"""
+    sh, sw = bgr.shape[:2]
+    if w <= 0 or h <= 0:
+        return np.zeros((1, 1, 3), dtype=np.uint8)
+    x0, y0 = int(x), int(y)
+    x1, y1 = x0 + w, y0 + h
+    if x0 >= 0 and y0 >= 0 and x1 <= sw and y1 <= sh:
+        return bgr[y0:y1, x0:x1]
+    sx0, sy0 = max(0, x0), max(0, y0)
+    sx1, sy1 = min(sw, x1), min(sh, y1)
+    sub = bgr[sy0:sy1, sx0:sx1] if sx1 > sx0 and sy1 > sy0 else bgr[0:1, 0:1]
+    return cv2.copyMakeBorder(sub, sy0 - y0, y1 - sy1, sx0 - x0, x1 - sx1,
+                              cv2.BORDER_REPLICATE)
+
+
+def _corr(a: np.ndarray, b: np.ndarray) -> float | None:
+    """同尺寸图像的归一化相关系数；纯色无信息时返回 None。"""
+    if a is None or b is None or a.shape != b.shape or a.shape[0] < 4 or a.shape[1] < 4:
+        return None
+    if float(a.std()) < 1.0 or float(b.std()) < 1.0:
+        return None
+    return float(cv2.matchTemplate(b, a, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+
+def _ring_stats(ctx_a: np.ndarray, ctx_b: np.ndarray, pad_s: int,
+                nw: int, nh: int, ring: int) -> tuple[float, float] | None:
+    """只比对紧贴框选区域四周的一圈像素（排除模板自身），返回 (相关系数, 明显差异像素占比)。
+
+    相邻图标/文字的颜色差异往往只占外圈一小块，单看相关系数容易被大片相同背景稀释，
+    因此同时统计「单通道差值 > 45」的像素比例，精准识别紧邻目标不同。
+    """
+    ch, cw = ctx_a.shape[:2]
+    if pad_s < 2 or ring < 2 or cw < nw + 2 * ring or ch < nh + 2 * ring:
+        return None
+    sa, sb = [], []
+    for sl in (
+        (slice(pad_s - ring, pad_s), slice(pad_s, pad_s + nw)),
+        (slice(pad_s + nh, pad_s + nh + ring), slice(pad_s, pad_s + nw)),
+        (slice(pad_s, pad_s + nh), slice(pad_s - ring, pad_s)),
+        (slice(pad_s, pad_s + nh), slice(pad_s + nw, pad_s + nw + ring)),
+    ):
+        sa.append(sl)
+        sb.append(sl)
+    diff = np.concatenate([np.abs(ctx_a[sl].astype(np.int16) - ctx_b[sl].astype(np.int16)).reshape(-1, 3)
+                           for sl in sa], axis=0)
+    a = np.concatenate([ctx_a[sl].ravel() for sl in sa]).astype(np.float32)
+    b = np.concatenate([ctx_b[sl].ravel() for sl in sb]).astype(np.float32)
+    if len(a) < 16 or a.std() < 1.0 or b.std() < 1.0:
+        return None
+    corr = float(np.corrcoef(a, b)[0, 1])
+    bad_ratio = float(np.mean(diff.max(axis=1) > 45))
+    return corr, bad_ratio
+
+
+def _orb_similarity(a: np.ndarray, b: np.ndarray) -> float | None:
+    """ORB 局部特征点匹配比例，作为「是不是同一个物体」的独立图像证据。"""
+    try:
+        orb = cv2.ORB_create(nfeatures=250)
+        ka, da = orb.detectAndCompute(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), None)
+        kb, db = orb.detectAndCompute(cv2.cvtColor(b, cv2.COLOR_BGR2GRAY), None)
+        if da is None or db is None or len(ka) < 4 or len(kb) < 4:
+            return None
+        matches = cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(da, db, k=2)
+        good = [m for m, n in matches if m.distance < 0.75 * n.distance]
+        return min(1.0, len(good) / max(1, min(len(ka), len(kb))))
+    except Exception:
+        return None
 
 
 class StepResult:
@@ -226,21 +296,17 @@ class Executor:
         self._event("action_url", f"打开网址：{url}", extra={"url": url}, screenshot=shot)
         return StepResult(True, f"已打开网址 {url}")
 
-    def _find_template(self, tpl_path: Path, confidence: float, diag: list | None = None):
-        """在屏幕上查找模板，返回 (cx, cy, scale, score) 或 None。
+    def _find_candidates(self, tpl: np.ndarray, screen: np.ndarray, confidence: float,
+                         diag: list | None = None, max_per_scale: int = 4,
+                         max_total: int = 14) -> list[dict]:
+        """多尺度搜索所有可能的候选位置（不再只取单个最高分，避免相似邻居抢赢）。
 
-        支持跨分辨率：用户粘贴的截图（如 1920x1200）与实际屏幕
-        （如 2880x1800）存在 DPI 缩放时，按多个比例缩放模板再匹配，
-        命中后把坐标换算回屏幕实际像素坐标。diag 用于记录每个比例的得分。
+        每个尺度用非极大值抑制取前 max_per_scale 个 >= confidence 的峰值，
+        跨尺度去重后按匹配分排序返回。每个候选用左上角 + 缩放尺寸表示，
+        便于后续对「框选区域 + 周围上下文」做识图复核。
         """
-        screen = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]  # RGB->BGR
-        tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
-        if tpl is None:
-            return None
         th, tw = tpl.shape[:2]
         sh, sw = screen.shape[:2]
-
-        # 候选缩放比例：1.0 + 屏幕/常见截图比例 + 一组常用比例
         ratios = [1.0]
         for base_w in (1920, 1366, 1280, 1600, 1440):
             r = sw / base_w
@@ -248,7 +314,7 @@ class Executor:
                 ratios.append(r)
         ratios += [1.25, 1.5, 1.75, 2.0, 0.8, 0.75, 0.5]
         seen = set()
-        best = None  # (score, cx, cy, scale)
+        all_cands: list[dict] = []
         for r in ratios:
             key = round(r, 3)
             if key in seen:
@@ -261,16 +327,141 @@ class Executor:
                 continue
             scaled = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC)
             res = cv2.matchTemplate(screen, scaled, cv2.TM_CCOEFF_NORMED)
-            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            _, max_val, _, _ = cv2.minMaxLoc(res)
             if diag is not None:
                 diag.append((round(r, 3), round(float(max_val), 4), f"{nw}x{nh}"))
-            if max_val >= confidence and (best is None or max_val > best[0]):
-                cx = max_loc[0] + nw / 2.0
-                cy = max_loc[1] + nh / 2.0
-                best = (float(max_val), cx, cy, r)
-        if best:
-            return best[1], best[2], best[3], best[0]
-        return None
+            for _ in range(max_per_scale):
+                _, val, _, loc = cv2.minMaxLoc(res)
+                if val < confidence:
+                    break
+                x, y = loc
+                all_cands.append({
+                    "score": float(val), "scale": r, "left": int(x), "top": int(y),
+                    "nw": nw, "nh": nh, "cx": x + nw / 2.0, "cy": y + nh / 2.0,
+                })
+                # 抑制该峰值附近区域，继续找下一个不同位置
+                rx = max(6, nw // 3)
+                ry = max(6, nh // 3)
+                res[max(0, y - ry):min(res.shape[0], y + ry + 1),
+                    max(0, x - rx):min(res.shape[1], x + rx + 1)] = -1.0
+
+        all_cands.sort(key=lambda c: c["score"], reverse=True)
+        chosen: list[dict] = []
+        for c in all_cands:
+            # 跨尺度合并位置非常接近的重复候选
+            dup = False
+            for k in chosen:
+                if abs(c["cx"] - k["cx"]) <= max(10, min(c["nw"], k["nw"]) / 4) and \
+                   abs(c["cy"] - k["cy"]) <= max(10, min(c["nh"], k["nh"]) / 4):
+                    dup = True
+                    break
+            if not dup:
+                chosen.append(c)
+            if len(chosen) >= max_total:
+                break
+        return chosen
+
+    def _find_template(self, tpl_path: Path, confidence: float, diag: list | None = None):
+        """兼容旧接口：返回得分最高的 (cx, cy, scale, score) 或 None。"""
+        screen = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+        tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
+        if tpl is None:
+            return None
+        cands = self._find_candidates(tpl, screen, confidence, diag)
+        if not cands:
+            return None
+        c = cands[0]
+        return c["cx"], c["cy"], c["scale"], c["score"]
+
+    def _verify_candidate(self, cand: dict, tpl: np.ndarray, ctx: np.ndarray | None,
+                          pad: int, rx: float, ry: float, screen: np.ndarray,
+                          verify_enabled: bool, confidence: float) -> dict:
+        """识图复核：确认候选位置与用户框选的「是同一个地方」，而非仅靠坐标。
+
+        核对三层证据：
+          1) 整块模板相似度（位置匹配分）
+          2) 周围上下文相似度（区分相邻图标/按钮的关键，如「新建文件夹」vs 旁边文本）
+          3) 落点附近特征相似度 + ORB 局部特征点匹配
+        任一硬门槛未通过即判定复核失败，宁可重试/报失败，也不误点相邻目标。
+        """
+        tpl_score = cand["score"]
+        scale = cand["scale"]
+        nw, nh = cand["nw"], cand["nh"]
+        left, top = cand["left"], cand["top"]
+        if not verify_enabled:
+            return {"passed": True, "tpl_score": round(tpl_score, 4), "ctx_score": None,
+                    "ring_score": None, "ring_bad": None, "anchor_score": None, "orb_score": None,
+                    "combined": round(tpl_score, 4),
+                    "reason": "仅位置匹配（未开启识图复核）"}
+
+        ctx_score = None
+        ring_score = None
+        ring_bad = None
+        anchor_score = None
+        orb_score = None
+        if ctx is not None:
+            # 上下文图 = 框选区域 + 四周 pad；按同样比例缩放后与屏幕对应块比对
+            pad_s = int(round(pad * scale))
+            cw, ch = nw + 2 * pad_s, nh + 2 * pad_s
+            if cw > 0 and ch > 0:
+                ctx_scaled = cv2.resize(ctx, (cw, ch),
+                                        interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+                screen_ctx = _safe_crop(screen, left - pad_s, top - pad_s, cw, ch)
+                ctx_score = _corr(screen_ctx, ctx_scaled)
+                ring = max(6, min(pad_s, int(round(24 * scale))))
+                stats = _ring_stats(ctx_scaled, screen_ctx, pad_s, nw, nh, ring)
+                if stats is not None:
+                    ring_score, ring_bad = stats
+                orb_score = _orb_similarity(ctx_scaled, screen_ctx)
+                # 落点附近小图复核（用户实际点击的那个图标/文字）
+                aw = max(12, min(int(44 * scale), nw))
+                ah = max(12, min(int(44 * scale), nh))
+                ax0 = max(0, min(cw - aw, int(round(pad_s + nw * rx - aw / 2))))
+                ay0 = max(0, min(ch - ah, int(round(pad_s + nh * ry - ah / 2))))
+                anchor_score = _corr(screen_ctx[ay0:ay0 + ah, ax0:ax0 + aw],
+                                     ctx_scaled[ay0:ay0 + ah, ax0:ax0 + aw])
+        else:
+            # 旧任务没有上下文图：退回用框选模板自身做落点局部 + 特征复核
+            scaled = cv2.resize(tpl, (nw, nh),
+                                interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+            screen_tpl = _safe_crop(screen, left, top, nw, nh)
+            orb_score = _orb_similarity(scaled, screen_tpl)
+            aw = max(12, min(int(44 * scale), nw))
+            ah = max(12, min(int(44 * scale), nh))
+            ax0 = max(0, min(nw - aw, int(round(nw * rx - aw / 2))))
+            ay0 = max(0, min(nh - ah, int(round(nh * ry - ah / 2))))
+            anchor_score = _corr(screen_tpl[ay0:ay0 + ah, ax0:ax0 + aw],
+                                 scaled[ay0:ay0 + ah, ax0:ax0 + aw])
+
+        ctx_ok = ctx_score is None or ctx_score >= 0.55
+        ring_ok = ring_score is None or (ring_score >= 0.55 and (ring_bad is None or ring_bad <= 0.05))
+        anchor_ok = anchor_score is None or anchor_score >= 0.50
+        if ctx is not None:
+            combined = (0.35 * tpl_score
+                        + 0.30 * (ctx_score if ctx_score is not None else tpl_score)
+                        + 0.25 * (ring_score if ring_score is not None else tpl_score)
+                        + 0.10 * (orb_score or 0.0)
+                        - 2.0 * (ring_bad or 0.0))
+        else:
+            combined = 0.70 * tpl_score + 0.30 * (anchor_score if anchor_score is not None else tpl_score)
+        reasons = []
+        if not ctx_ok:
+            reasons.append(f"周围环境不一致({ctx_score:.2f}<0.55)")
+        if not ring_ok:
+            reasons.append(f"紧邻外圈不一致(相关{ring_score},差异占比{ring_bad})")
+        if not anchor_ok:
+            reasons.append(f"落点局部不一致({anchor_score:.2f}<0.50)")
+        return {
+            "passed": tpl_score >= confidence and ctx_ok and ring_ok and anchor_ok,
+            "tpl_score": round(tpl_score, 4),
+            "ctx_score": None if ctx_score is None else round(ctx_score, 4),
+            "ring_score": None if ring_score is None else round(ring_score, 4),
+            "ring_bad": None if ring_bad is None else round(ring_bad, 4),
+            "anchor_score": None if anchor_score is None else round(anchor_score, 4),
+            "orb_score": None if orb_score is None else round(orb_score, 4),
+            "combined": round(combined, 4),
+            "reason": "；".join(reasons) if reasons else "识图复核通过",
+        }
 
     def _click_image(self, step: dict, idx: int = 0) -> StepResult:
         rel = str(step.get("template", ""))
@@ -292,7 +483,9 @@ class Executor:
         th, tw = tpl_img.shape[:2]
         screen = pyautogui.screenshot()
         sw, sh = screen.size
+        screen_bgr = np.array(screen.convert("RGB"))[:, :, ::-1]
         confidence = float(step.get("confidence", 0.8) or 0.8)
+        verify_enabled = bool(step.get("image_verify", True))
         retries = max(0, int(step.get("retries", 3) or 3))
         wait_after = float(step.get("wait_after", 1) or 0)
         rx = min(1.0, max(0.0, float(step.get("click_rx", 0.5) or 0.5)))
@@ -301,15 +494,23 @@ class Executor:
         click_way = CLICK_ACTION_SHORT.get(click_action, "左键单击")
         click_desc = CLICK_ACTIONS.get(click_action, click_way)
 
+        # 识图复核基准：框选区域 + 周围一圈上下文（旧任务无此文件时回退模板自身）
+        ctx_path = tpl.with_name(tpl.stem + ".ctx.png")
+        ctx_img = cv2.imread(str(ctx_path), cv2.IMREAD_COLOR) if ctx_path.exists() else None
+        pad = context_pad((tw, th))
+        verify_mode = "模板+周围上下文+落点特征+ORB" if ctx_img is not None else "模板+落点局部+ORB（旧任务）"
         header = (
             f"第 {idx} 步 · 图片鼠标动作参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
-            f"鼠标动作={click_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒"
+            f"鼠标动作={click_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒，"
+            f"识图复核={'开启(' + verify_mode + ')' if verify_enabled else '关闭'}"
         )
         self._log("DEBUG", header)
         self._event("action_click_start", f"第 {idx} 步 · 准备按截图执行「{click_desc}」：{rel}",
                     extra={"template": rel, "template_size": [tw, th], "screen_size": [sw, sh],
                            "confidence": confidence, "retries": retries,
+                           "image_verify": verify_enabled, "verify_mode": verify_mode if verify_enabled else "关闭",
+                           "has_context": ctx_img is not None,
                            "click_action": click_action, "click_desc": click_desc,
                            "double_click": click_action == "double_click",
                            "click_ratio": [rx, ry], "wait_after": wait_after})
@@ -318,24 +519,36 @@ class Executor:
 
         before_hwnd, before_title = _foreground_window()
         last_err = ""
+        verify_failed = False
         for attempt in range(1, retries + 1):
             diag: list = []
             try:
-                found = self._find_template(tpl, confidence, diag)
-                if found:
-                    cx, cy, scale, score = found
-                    left = cx - tw * scale / 2.0
-                    top = cy - th * scale / 2.0
-                    px = left + tw * scale * rx
-                    py = top + th * scale * ry
+                candidates = self._find_candidates(tpl_img, screen_bgr, confidence, diag)
+                checked = []
+                for cand in candidates:
+                    v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
+                                               screen_bgr, verify_enabled, confidence)
+                    checked.append((cand, v))
+                passed = [(c, v) for c, v in checked if v["passed"]]
+                if passed:
+                    cand, v = max(passed, key=lambda item: item[1]["combined"])
+                    scale, score = cand["scale"], cand["score"]
+                    left, top, nw, nh = cand["left"], cand["top"], cand["nw"], cand["nh"]
+                    cx, cy = cand["cx"], cand["cy"]
+                    px = left + nw * rx
+                    py = top + nh * ry
                     self._log("DEBUG",
-                              f"第 {idx} 步 · 第 {attempt} 次匹配成功：相似度={score:.3f}，"
-                              f"缩放={scale:.3f}，命中中心=({int(cx)},{int(cy)})，"
-                              f"实际点击坐标=({int(px)},{int(py)})")
-                    self._event("match_ok", f"第 {idx} 步 · 第 {attempt} 次匹配成功：相似度 {score:.3f}，缩放 {scale:.3f}，点击 ({int(px)},{int(py)})",
+                              f"第 {idx} 步 · 第 {attempt} 次识图复核通过：候选 {len(checked)} 个，"
+                              f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"
+                              f"落点局部={v['anchor_score']}，特征点={v['orb_score']}，综合={v['combined']:.3f}，缩放={scale:.3f}，"
+                              f"命中中心=({int(cx)},{int(cy)})，实际点击坐标=({int(px)},{int(py)})")
+                    self._event("match_ok",
+                                f"第 {idx} 步 · 第 {attempt} 次识图复核通过：模板 {score:.3f} / 上下文 {v['ctx_score']} / "
+                                f"落点 {v['anchor_score']} / 综合 {v['combined']:.3f}，点击 ({int(px)},{int(py)})",
                                 extra={"attempt": attempt, "score": round(score, 4),
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
-                                       "click_xy": [int(px), int(py)], "click_ratio": [rx, ry]})
+                                       "click_xy": [int(px), int(py)], "click_ratio": [rx, ry],
+                                       "candidates_count": len(checked), "verify": v})
                     t_wait = time.perf_counter()
                     if click_action == "double_click":
                         pyautogui.doubleClick(px, py, interval=0.12)
@@ -370,44 +583,67 @@ class Executor:
                     total_wait = max(wait_after, elapsed)
                     shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py))
                     self._event("action_click_ok",
-                                f"第 {idx} 步 · 已{click_desc}屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {total_wait:.1f} 秒）",
+                                f"第 {idx} 步 · 识图复核通过后已{click_desc}屏幕坐标 ({int(px)},{int(py)})"
+                                f"（红圈标注位置，等待 {total_wait:.1f} 秒）",
                                 extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
                                        "scale": round(scale, 3), "click_action": click_action,
                                        "click_desc": click_desc, "double_click": click_action == "double_click",
+                                       "image_verify": verify_enabled, "verify": v,
                                        "wait_after": wait_after, "waited": round(total_wait, 2),
                                        "before_window": before_title},
                                 screenshot=shot)
                     return StepResult(
                         True,
-                        f"找到并{click_desc}框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
-                        f"相似度 {score:.2f}，缩放 {scale:.2f}）",
+                        f"识图复核通过并{click_desc}框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
+                        f"相似度 {score:.2f}，综合 {v['combined']:.2f}，缩放 {scale:.2f}）",
                     )
-                ranked = sorted([d for d in diag if d[1] >= 0], key=lambda x: x[1], reverse=True)[:5]
-                top_text = "；".join(f"比例{r} 得分{s:.3f}({sz})" for r, s, sz in ranked) or "无有效比例"
-                last_err = f"屏幕上未找到该截图（最高相似度低于 {confidence}）：{top_text}"
-                self._event("match_attempt",
-                            f"第 {idx} 步 · 第 {attempt}/{retries} 次匹配未命中：{top_text}",
-                            extra={"attempt": attempt, "confidence": confidence, "top_scores": ranked})
+
+                # 有相似候选但识图复核全部不通过：绝不盲点，避免点到相邻图标/按钮
+                if checked:
+                    verify_failed = True
+                    top = [(c, v) for c, v in checked[:3]]
+                    detail = "；".join(
+                        f"({int(c['left'] + c['nw'] * rx)},{int(c['top'] + c['nh'] * ry)}) "
+                        f"模板{v['tpl_score']:.2f}/上下文{v['ctx_score']}/外圈{v['ring_score']}/落点{v['anchor_score']}/{v['reason']}"
+                        for c, v in top)
+                    last_err = f"找到 {len(checked)} 个相似位置，但识图复核未通过（已阻止点击以防点错）：{detail}"
+                    self._log("WARN", f"第 {idx} 步 · 第 {attempt}/{retries} 次{last_err}")
+                    self._event("action_verify_fail",
+                                f"第 {idx} 步 · 第 {attempt}/{retries} 次识图复核未通过，未执行鼠标动作：{detail}",
+                                extra={"attempt": attempt, "candidates": [
+                                    {"click_xy": [int(c['left'] + c['nw'] * rx), int(c['top'] + c['nh'] * ry)],
+                                     "verify": v} for c, v in checked[:5]]})
+                else:
+                    ranked = sorted([d for d in diag if d[1] >= 0], key=lambda x: x[1], reverse=True)[:5]
+                    top_text = "；".join(f"比例{r} 得分{s:.3f}({sz})" for r, s, sz in ranked) or "无有效比例"
+                    last_err = f"屏幕上未找到该截图（最高相似度低于 {confidence}）：{top_text}"
+                    self._event("match_attempt",
+                                f"第 {idx} 步 · 第 {attempt}/{retries} 次匹配未命中：{top_text}",
+                                extra={"attempt": attempt, "confidence": confidence, "top_scores": ranked})
             except Exception as e:
                 last_err = friendly_error(e)
                 self._log("ERROR", f"第 {idx} 步 · 匹配过程异常：{last_err}", detail=traceback.format_exc())
-            self._log("WARN", f"第 {idx} 步 · 第 {attempt}/{retries} 次未找到图片模板：{last_err}")
+            if not verify_failed:
+                self._log("WARN", f"第 {idx} 步 · 第 {attempt}/{retries} 次未找到图片模板：{last_err}")
             time.sleep(1)
 
         advice = (
             "排查建议：①目标是否被别的窗口遮挡（本软件运行时会自动最小化，也请确认其他窗口未挡住目标）；"
             "②目标还没加载出来，可加长上一步等待秒数；"
-            "③页面/图标是否变化，请重新截图框选；"
-            "④若最高相似度接近但低于置信度，可把「置信度」调低到 0.6~0.7。"
+            "③页面/图标是否变化，请重新截图并框选得更贴近目标本身（能带上少量周围参照更好）；"
+            "④若只是识图复核过严，可在「识图复核」处取消勾选，或把「置信度」调低到 0.6~0.7。"
         )
         self._log("ERROR", f"第 {idx} 步 · 图片匹配失败（重试 {retries} 次）：{last_err}\n{advice}")
         shot = self._shot(f"第{idx}步匹配失败现场")
         self._event("action_click_fail",
-                    f"第 {idx} 步 · 未执行鼠标动作！图片匹配失败（重试 {retries} 次）：{last_err}。{advice}",
+                    f"第 {idx} 步 · 未执行鼠标动作！{'识图复核未通过' if verify_failed else '图片匹配失败'}（重试 {retries} 次）："
+                    f"{last_err}。{advice}",
                     extra={"template": rel, "confidence": confidence, "retries": retries,
+                           "image_verify": verify_enabled, "verify_failed": verify_failed,
                            "click_action": click_action},
                     screenshot=shot)
-        return StepResult(False, f"未找到图片模板（重试 {retries} 次）：{last_err}", need_choice=True)
+        return StepResult(False, f"{'识图复核未通过' if verify_failed else '未找到图片模板'}（重试 {retries} 次）：{last_err}",
+                          need_choice=True)
 
     def _input_text(self, step: dict) -> StepResult:
         """把配置内容直接粘贴到当前焦点输入框（剪贴板 Ctrl+V，不模拟键盘逐字输入）。

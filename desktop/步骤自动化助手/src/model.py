@@ -72,9 +72,16 @@ COMMON_DEFAULTS = {
     "key": "",                  # 按键名（enter/tab/esc 等，留空跳过）
     "seconds": 0,               # 等待秒数（0 表示不等待）
     "confidence": 0.8,          # 图片匹配置信度
+    "image_verify": True,       # 识图复核：核对框选区域/周围内容/落点特征，防止点错相邻目标
     "retries": 3,               # 找不到图片时重试次数
     "wait_after": 1,            # 鼠标动作后等待秒数
 }
+
+
+def context_pad(size: tuple[int, int]) -> int:
+    """识图复核用上下文图的单边外扩像素：带出相邻元素，又不引入过多无关背景。"""
+    w, h = max(1, size[0]), max(1, size[1])
+    return max(28, min(120, int(min(w, h) * 0.8 + 20)))
 
 
 def get_click_action(step: dict) -> str:

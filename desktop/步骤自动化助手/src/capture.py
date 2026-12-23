@@ -15,7 +15,11 @@ from pathlib import Path
 
 import tkinter as tk
 from tkinter import messagebox
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageGrab, ImageTk
+
+from model import context_pad
 
 
 def _clipboard_image() -> Image.Image | None:
@@ -224,16 +228,25 @@ def _select_from_image(
         if not box:
             messagebox.showwarning("尚未框选", "请先在图片上拖拽框选一个区域")
             return
-        x0, y0, x1, y1 = box
-        crop = img.crop((int(x0), int(y0), int(x1), int(y1)))
+        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
+        crop = img.crop((x0, y0, x1, y1))
         out = templates_dir / f"{suggested_name}_{int(time.time())}.png"
         crop.save(out)
+        # 额外保存「框选区域 + 周围一圈」上下文图，供运行时识图复核：
+        # 区分长得相似的相邻图标/按钮（如「新建文件夹」与旁边「新建文本文档」）。
+        # 文件名与主模板一一对应：<主模板名>.ctx.png；边缘用复制填充保证尺寸固定。
+        pad = context_pad(crop.size)
+        arr = np.array(img.convert("RGB"))
+        padded = cv2.copyMakeBorder(arr, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        ctx = padded[y0:y1 + 2 * pad, x0:x1 + 2 * pad]
+        ctx_out = out.with_name(out.stem + ".ctx.png")
+        Image.fromarray(ctx).save(ctx_out)
         click = state["click"] or ((x0 + x1) / 2, (y0 + y1) / 2)
         rx = min(1.0, max(0.0, (click[0] - x0) / max(1, x1 - x0)))
         ry = min(1.0, max(0.0, (click[1] - y0) / max(1, y1 - y0)))
         result["value"] = {
-            "path": out, "rx": rx, "ry": ry,
-            "box": (int(x0), int(y0), int(x1), int(y1)), "image_size": (iw, ih),
+            "path": out, "rx": rx, "ry": ry, "context_path": ctx_out, "context_pad": pad,
+            "box": (x0, y0, x1, y1), "image_size": (iw, ih),
         }
         if evidence_cb is not None:
             try:

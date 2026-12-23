@@ -29,14 +29,15 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.9"
+APP_TITLE = "步骤自动化助手 v1.1.0"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
     "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
-    "3. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
-    "4. 上传文件夹：按序每轮传 1 个（传完回到第 1 个）；勾「一次上传全部」1 轮全传完；循环次数 0 = 无限循环。\n"
-    "5. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；失败弹窗可选「停止」或「跳过继续」，全过程自动记录并可一键导出排查包。\n"
+    "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
+    "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
+    "5. 上传文件夹：按序每轮传 1 个（传完回到第 1 个）；勾「一次上传全部」1 轮全传完；循环次数 0 = 无限循环。\n"
+    "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
 )
 
 
@@ -395,7 +396,16 @@ class App:
         self._editor_vars["seconds"] = sv
 
         # 通用参数
-        self._section("图片匹配与等待参数")
+        self._section("识图复核与匹配参数")
+        iv = BooleanVar(value=bool(step.get("image_verify", True)))
+        self._row("识图复核：", lambda p: ttk.Checkbutton(
+            p, variable=iv, text="勾选 = 核对框选区域+周围环境+落点特征，确认是同一目标才点击",
+            command=self._commit_editor))
+        self._editor_vars["image_verify"] = iv
+        Label(self.editor,
+              text="　识图复核会同时比对框选区域、周围一圈内容和落点局部，避免相似图标/按钮点错到旁边。",
+              wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
+
         conf = DoubleVar(value=float(step.get("confidence", 0.8) or 0.8))
         self._row("置信度(0.5-1)：", lambda p: ttk.Scale(p, from_=0.5, to=1.0, variable=conf))
         self._editor_vars["confidence"] = conf
@@ -531,6 +541,7 @@ class App:
             step["key"] = self._editor_vars["key"].get().strip().lower()
             step["seconds"] = float(self._editor_vars["seconds"].get())
             step["confidence"] = float(self._editor_vars["confidence"].get())
+            step["image_verify"] = bool(self._editor_vars["image_verify"].get())
             step["retries"] = int(self._editor_vars["retries"].get())
             step["wait_after"] = float(self._editor_vars["wait_after"].get())
             self._update_click_point_label()
