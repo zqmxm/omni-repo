@@ -1,7 +1,7 @@
 """执行引擎：按步骤顺序执行屏幕自动化动作。
 
 每一步都是「动作组合」，按固定顺序执行：
-  打开网址 → 点击截图位置 → 输入文字 → 上传文件 → 按键 → 等待
+  打开网址 → 点击截图位置（单击/双击） → 输入文字 → 上传文件夹 → 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
 
 全过程输出详细日志、结构化事件与屏幕截图证据，便于完整复盘「做了什么、
@@ -71,20 +71,25 @@ class Executor:
         return self.task_dir / p
 
     def run(self, task: dict, loops: int = 1) -> dict:
-        """执行整个任务，返回统计。"""
+        """执行整个任务，返回统计。loops<=0 表示无限循环，直到用户点「停止」。"""
         stats = {"loops": 0, "steps": 0, "ok": 0, "failed": 0, "skipped": 0}
         steps = task.get("steps", [])
+        infinite = int(loops or 0) <= 0
+        loop_desc = "无限循环（直到点「停止」）" if infinite else f"{loops} 次"
         if self.logger is not None:
             self.logger.start_run(task, loops)
         else:
-            self._log("INFO", f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(steps)}｜循环次数：{loops}")
+            self._log("INFO", f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(steps)}｜循环次数：{loop_desc}")
         try:
-            for loop_i in range(loops):
+            loop_i = 0
+            while infinite or loop_i < loops:
                 if self.stop_cb():
                     break
-                self.loop_i = loop_i + 1
+                loop_i += 1
+                self.loop_i = loop_i
                 stats["loops"] += 1
-                self._log("INFO", f"第 {loop_i+1}/{loops} 轮开始，共 {len(steps)} 步")
+                total = "无限" if infinite else str(loops)
+                self._log("INFO", f"第 {loop_i}/{total} 轮开始，共 {len(steps)} 步")
                 for idx, step in enumerate(steps, start=1):
                     if self.stop_cb():
                         self._log("WARN", "用户请求停止")
@@ -92,8 +97,8 @@ class Executor:
                         return stats
                     self.step_idx = idx
                     stats["steps"] += 1
-                    self._event("step_start", f"第 {loop_i+1} 轮 · 第 {idx} 步开始",
-                                extra={"loop": loop_i + 1, "step": idx, "config": step})
+                    self._event("step_start", f"第 {loop_i} 轮 · 第 {idx} 步开始",
+                                extra={"loop": loop_i, "step": idx, "config": step})
                     t0 = time.perf_counter()
                     result = self._execute_one(idx, step)
                     cost = time.perf_counter() - t0
@@ -101,7 +106,7 @@ class Executor:
                         stats["ok"] += 1
                         shot = self._shot(f"第{idx}步完成")
                         self._event("step_ok", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}",
-                                    extra={"loop": loop_i + 1, "step": idx, "cost": round(cost, 2)},
+                                    extra={"loop": loop_i, "step": idx, "cost": round(cost, 2)},
                                     screenshot=shot)
                         self._log("OK", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}")
                     else:
@@ -109,13 +114,13 @@ class Executor:
                         if choice == "skip":
                             stats["skipped"] += 1
                             self._event("step_skip", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}",
-                                        extra={"loop": loop_i + 1, "step": idx, "choice": "skip"})
+                                        extra={"loop": loop_i, "step": idx, "choice": "skip"})
                             self._log("WARN", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}")
                             continue
                         else:
                             stats["failed"] += 1
                             self._event("step_fail", f"第 {idx} 步失败并停止（耗时 {cost:.1f} 秒）：{result.message}",
-                                        extra={"loop": loop_i + 1, "step": idx, "choice": "stop"})
+                                        extra={"loop": loop_i, "step": idx, "choice": "stop"})
                             self._log("ERROR", f"第 {idx} 步失败并停止（耗时 {cost:.1f} 秒）：{result.message}")
                             return stats
             return stats
@@ -157,10 +162,10 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 4) 上传文件
+            # 4) 上传文件夹（或兼容旧任务里的单个文件）
             if str(step.get("file_path", "")).strip():
-                r = self._upload_file(step)
-                self._log("DEBUG", f"第 {idx} 步 · 上传文件：{r.message}")
+                r = self._upload_folder(step, idx=idx)
+                self._log("DEBUG", f"第 {idx} 步 · 上传文件夹：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -278,16 +283,18 @@ class Executor:
         wait_after = float(step.get("wait_after", 1) or 0)
         rx = min(1.0, max(0.0, float(step.get("click_rx", 0.5) or 0.5)))
         ry = min(1.0, max(0.0, float(step.get("click_ry", 0.5) or 0.5)))
+        double_click = bool(step.get("double_click", False))
+        click_way = "双击" if double_click else "单击"
 
         header = (
             f"第 {idx} 步 · 图片点击参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
-            f"点击点比例=({rx:.2f}, {ry:.2f})，点击后等待={wait_after}秒"
+            f"点击方式={click_way}，点击点比例=({rx:.2f}, {ry:.2f})，点击后等待={wait_after}秒"
         )
         self._log("DEBUG", header)
-        self._event("action_click_start", f"第 {idx} 步 · 准备按截图点击：{rel}",
+        self._event("action_click_start", f"第 {idx} 步 · 准备按截图{click_way}：{rel}",
                     extra={"template": rel, "template_size": [tw, th], "screen_size": [sw, sh],
-                           "confidence": confidence, "retries": retries,
+                           "confidence": confidence, "retries": retries, "double_click": double_click,
                            "click_ratio": [rx, ry], "wait_after": wait_after})
         if tw > sw or th > sh:
             self._log("WARN", "第 %d 步 · 模板比屏幕还大，请重新框选更小的按钮区域" % idx)
@@ -311,18 +318,22 @@ class Executor:
                                 extra={"attempt": attempt, "score": round(score, 4),
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
                                        "click_xy": [int(px), int(py)], "click_ratio": [rx, ry]})
-                    pyautogui.click(px, py)
+                    if double_click:
+                        pyautogui.doubleClick(px, py, interval=0.12)
+                    else:
+                        pyautogui.click(px, py)
                     if wait_after > 0:
                         time.sleep(wait_after)
-                    shot = self._shot(f"第{idx}步点击落点", mark_xy=(px, py))
+                    shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py))
                     self._event("action_click_ok",
-                                f"第 {idx} 步 · 已点击屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {wait_after} 秒）",
+                                f"第 {idx} 步 · 已{click_way}屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {wait_after} 秒）",
                                 extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
-                                       "scale": round(scale, 3), "wait_after": wait_after},
+                                       "scale": round(scale, 3), "double_click": double_click,
+                                       "wait_after": wait_after},
                                 screenshot=shot)
                     return StepResult(
                         True,
-                        f"找到并点击框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
+                        f"找到并{click_way}框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
                         f"相似度 {score:.2f}，缩放 {scale:.2f}）",
                     )
                 ranked = sorted([d for d in diag if d[1] >= 0], key=lambda x: x[1], reverse=True)[:5]
@@ -363,23 +374,109 @@ class Executor:
                     extra={"text": text, "clear_first": clear}, screenshot=shot)
         return StepResult(True, f"已输入「{text[:20]}」")
 
-    def _upload_file(self, step: dict) -> StepResult:
+    @staticmethod
+    def _folder_files(folder: Path) -> list[Path]:
+        """列出文件夹顶层所有普通文件，按自然顺序排序（2 排在 10 前面）。"""
+        import re
+
+        def key(p: Path):
+            return [(0, int(t)) if t.isdigit() else (1, t.lower())
+                    for t in re.split(r"(\d+)", p.name)]
+
+        return sorted((p for p in folder.iterdir() if p.is_file()), key=key)
+
+    def _paste_one_file(self, f: Path, step: dict, idx: int,
+                        seq: int, total: int, mode: str) -> StepResult:
+        """把一个文件的完整路径粘贴到上传窗口并回车确认。"""
         import pyperclip
-        file_path = str(step.get("file_path", ""))
-        if not Path(file_path).exists():
-            msg = f"文件不存在：{file_path}"
-            self._log("ERROR", f"上传失败：{msg}")
-            self._event("action_upload_fail", msg, extra={"file_path": file_path})
-            return StepResult(False, msg, need_choice=True)
-        self._log("DEBUG", f"上传文件：{file_path}（先粘贴路径再回车）")
-        pyperclip.copy(str(Path(file_path).resolve()))
+        path = str(f.resolve())
+        self._log("DEBUG", f"第 {idx} 步 · 上传文件（{mode}，第 {seq}/{total} 个）：{path}（粘贴路径并回车）")
+        pyperclip.copy(path)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.3)
         pyautogui.press("enter")
-        shot = self._shot("上传文件后")
-        self._event("action_upload", f"上传文件：{file_path}（粘贴路径并回车）",
-                    extra={"file_path": file_path}, screenshot=shot)
-        return StepResult(True, f"已上传文件 {Path(file_path).name}")
+        time.sleep(0.5)  # 给上传窗口关闭留出时间
+        shot = self._shot(f"第{idx}步上传后_{seq}_{total}")
+        self._event("action_upload",
+                    f"第 {idx} 步 · 已上传（{mode}，第 {seq}/{total} 个，第 {self.loop_i} 轮）：{f.name}｜{path}",
+                    extra={"file_path": path, "file_name": f.name, "seq": seq,
+                           "total": total, "mode": mode, "loop": self.loop_i},
+                    screenshot=shot)
+        return StepResult(True, f"已上传 {f.name}（第 {seq}/{total} 个，{mode}）")
+
+    def _upload_folder(self, step: dict, idx: int = 0) -> StepResult:
+        """上传文件夹：
+
+        · 不勾「一次上传全部」：每轮按顺序取 1 个文件；
+          第 1 轮第 1 个、第 2 轮第 2 个……传完最后一个又回到第 1 个；
+          文件夹只有 1 个文件时，每轮都传这 1 个。
+        · 勾选「一次上传全部」：每轮把文件夹里所有文件按序全部传一遍。
+        · 兼容旧任务：file_path 指向单个文件时，按旧行为每轮上传该文件。
+        """
+        raw = str(step.get("file_path", "")).strip()
+        upload_all = bool(step.get("upload_all", False))
+        p = Path(raw)
+        if not p.exists():
+            msg = f"上传路径不存在：{raw}"
+            self._log("ERROR", f"第 {idx} 步 · 上传失败：{msg}")
+            self._event("action_upload_fail", msg, extra={"file_path": raw})
+            return StepResult(False, msg, need_choice=True)
+
+        if p.is_file():
+            files = [p]
+            folder = p.parent
+            mode = "单个文件"
+        elif p.is_dir():
+            files = self._folder_files(p)
+            folder = p
+            if not files:
+                msg = f"文件夹里没有可上传的文件：{raw}"
+                self._log("ERROR", f"第 {idx} 步 · 上传失败：{msg}")
+                self._event("action_upload_fail", msg, extra={"folder": raw})
+                return StepResult(False, msg, need_choice=True)
+            mode = "一次上传全部文件" if upload_all else "每轮按顺序上传 1 个文件"
+        else:
+            msg = f"上传路径既不是文件也不是文件夹：{raw}"
+            self._log("ERROR", f"第 {idx} 步 · 上传失败：{msg}")
+            self._event("action_upload_fail", msg, extra={"file_path": raw})
+            return StepResult(False, msg, need_choice=True)
+
+        self._event("action_upload_start",
+                    f"第 {idx} 步 · 开始上传（{mode}）：{folder}｜文件夹共 {len(files)} 个文件｜第 {self.loop_i} 轮",
+                    extra={"folder": str(folder), "files": [f.name for f in files],
+                           "count": len(files), "mode": mode, "upload_all": upload_all,
+                           "loop": self.loop_i})
+
+        if upload_all:
+            names = []
+            for seq, f in enumerate(files, start=1):
+                if self.stop_cb():
+                    self._log("WARN", f"第 {idx} 步 · 用户请求停止，本次已上传 {len(names)}/{len(files)} 个文件")
+                    return StepResult(True, f"用户请求停止，已上传 {len(names)} 个文件")
+                # 第 2 个起，如果本步配置了点击位置，重新点击上传按钮打开选择窗口
+                if seq > 1 and str(step.get("template", "")).strip():
+                    self._log("DEBUG", f"第 {idx} 步 · 重新点击上传按钮以打开第 {seq} 个文件的选择窗口")
+                    cr = self._click_image(step, idx=idx)
+                    if not cr.ok:
+                        self._log("WARN", f"第 {idx} 步 · 重新点击上传按钮失败，继续尝试粘贴路径：{cr.message}")
+                try:
+                    r = self._paste_one_file(f, step, idx=idx, seq=seq, total=len(files), mode=mode)
+                except Exception as e:
+                    tb = traceback.format_exc()
+                    self._log("ERROR", f"第 {idx} 步 · 上传第 {seq} 个文件异常：{friendly_error(e)}", detail=tb)
+                    self._event("action_upload_fail", f"上传 {f.name} 异常：{friendly_error(e)}",
+                                extra={"file_path": str(f)}, screenshot=self._shot(f"第{idx}步上传异常"))
+                    return StepResult(False, f"上传 {f.name} 失败：{friendly_error(e)}", need_choice=True)
+                if not r.ok:
+                    return r
+                names.append(f.name)
+            return StepResult(True, f"已按序上传文件夹全部 {len(names)} 个文件：" + "、".join(names[:5])
+                              + ("…" if len(names) > 5 else ""))
+
+        # 逐个模式：按当前轮次取对应的一个文件，循环回到第 1 个
+        pos = (max(1, self.loop_i) - 1) % len(files)
+        f = files[pos]
+        return self._paste_one_file(f, step, idx=idx, seq=pos + 1, total=len(files), mode=mode)
 
     def _press_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "enter")).lower()

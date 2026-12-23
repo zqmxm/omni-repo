@@ -1,7 +1,7 @@
 """任务与步骤的数据模型。
 
 不再有「步骤类型」概念：每一步都是通用步骤，可同时配置
-打开网址 / 粘贴截图框选点击位置 / 输入文字 / 上传文件 / 按键 / 等待，
+打开网址 / 粘贴截图框选点击位置（单击或双击） / 输入文字 / 上传文件夹 / 按键 / 等待，
 执行时按固定顺序依次执行，填了就执行、留空就跳过。
 
 任务 JSON 结构：
@@ -10,7 +10,8 @@
   "steps": [
     {"type": "general", "url": "https://example.com",
      "template": "templates/btn.png", "click_rx": 0.5, "click_ry": 0.5,
-     "text": "hello", "file_path": "C:/a.pdf",
+     "double_click": false,
+     "text": "hello", "file_path": "C:/上传文件夹", "upload_all": false,
      "key": "", "seconds": 0,
      "confidence": 0.8, "retries": 3, "wait_after": 1, "clear_first": true}
   ]
@@ -41,9 +42,11 @@ COMMON_DEFAULTS = {
     "template": "",         # 点击位置图片（粘贴截图框选的区域）
     "click_rx": 0.5,        # 点击点相对框选区域的横向比例（0~1）
     "click_ry": 0.5,        # 点击点相对框选区域的纵向比例（0~1）
+    "double_click": False,  # 鼠标点击为双击（不勾为单击）
     "text": "",             # 输入内容
     "clear_first": True,    # 输入前是否先清空
-    "file_path": "",        # 上传文件
+    "file_path": "",        # 上传文件夹（兼容旧任务里的单个文件路径）
+    "upload_all": False,    # 一次上传文件夹内全部文件（不勾则每轮按顺序传 1 个）
     "key": "",              # 按键名（enter/tab/esc 等，留空跳过）
     "seconds": 0,           # 等待秒数（0 表示不等待）
     "confidence": 0.8,      # 图片匹配置信度
@@ -68,11 +71,15 @@ def step_summary(step: dict) -> str:
         rx = float(step.get("click_rx", 0.5) or 0.5)
         ry = float(step.get("click_ry", 0.5) or 0.5)
         mark = "中心" if abs(rx - 0.5) < 0.02 and abs(ry - 0.5) < 0.02 else f"{int(rx*100)}%,{int(ry*100)}%"
-        parts.append(f"点:{Path(step['template']).name}({mark})")
+        act = "双击" if step.get("double_click") else "点"
+        parts.append(f"{act}:{Path(step['template']).name}({mark})")
     if step.get("text"):
         parts.append(f"输入:{str(step['text'])[:16]}")
     if step.get("file_path"):
-        parts.append(f"上传:{Path(step['file_path']).name}")
+        fp = Path(step["file_path"])
+        mode = "全部" if step.get("upload_all") else "逐个"
+        is_folder = fp.is_dir() or bool(step.get("upload_all")) or not fp.suffix
+        parts.append(f"{'文件夹' if is_folder else '上传'}:{fp.name}({mode})")
     if step.get("key"):
         parts.append(f"按键:{step['key']}")
     if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:

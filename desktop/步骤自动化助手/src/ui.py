@@ -1,7 +1,7 @@
 """tkinter 主界面：步骤列表 + 步骤编辑 + 操作栏 + 日志区。
 
-每一步都是通用步骤：打开网址 / 粘贴截图框选点击 / 输入文字 / 上传文件 /
-按键 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
+每一步都是通用步骤：打开网址 / 粘贴截图框选点击（单击或双击） / 输入文字 /
+上传文件夹 / 按键 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
 没有「步骤类型」选择。运行日志自动写文件，可导出排查包发给助手定位问题。
 """
 from __future__ import annotations
@@ -26,17 +26,17 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.4"
+APP_TITLE = "步骤自动化助手 v1.0.5"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
     "2. 图片点击：先截图（Win+Shift+S 或微信截图），再点「点击位置图片」输入框按 Ctrl+V 粘贴，"
-    "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点。\n"
-    "3. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
+    "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点；勾选「鼠标双击」即为双击。\n"
+    "3. 上传文件夹：选一个文件夹，按「循环次数」每轮按顺序上传 1 个文件（传完最后一个回到第 1 个）；"
+    "勾选「一次上传全部文件」则 1 轮传完整个文件夹。循环次数填 0 = 无限循环，直到点「停止」。\n"
+    "4. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
     "支持自动适配不同分辨率/DPI 缩放。\n"
-    "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
-    "5. 全过程自动记录：粘贴的原图、框选位置、输入文字、点击落点与运行截图；"
-    "点「导出日志/排查包」一次导出，发给助手即可复盘排查。\n"
+    "5. 失败时会弹窗让您选择「停止」或「跳过继续」。全过程自动记录并可在「导出日志/排查包」一次导出。\n"
 )
 
 
@@ -80,8 +80,8 @@ class App:
         self.var_name = StringVar(value=self.task["name"])
         Entry(name_frame, textvariable=self.var_name, width=24, font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=4)
         self.var_loops = IntVar(value=1)
-        Label(name_frame, text="循环次数：", font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=(20, 0))
-        ttk.Spinbox(name_frame, from_=1, to=999, textvariable=self.var_loops, width=6).pack(side=LEFT)
+        Label(name_frame, text="循环次数(0=无限)：", font=("Microsoft YaHei", 10)).pack(side=LEFT, padx=(20, 0))
+        ttk.Spinbox(name_frame, from_=0, to=999, textvariable=self.var_loops, width=6).pack(side=LEFT)
 
         mid = Frame(self.root)
         mid.pack(fill=BOTH, expand=True, padx=10, pady=4)
@@ -264,6 +264,10 @@ class App:
         Button(self.editor, text="重置为框中心", command=self._reset_click_point,
                font=("Microsoft YaHei", 8)).pack(padx=16, pady=1, anchor=W)
         self._update_click_point_label()
+        dc = BooleanVar(value=bool(step.get("double_click", False)))
+        self._row("鼠标双击：", lambda p: ttk.Checkbutton(p, variable=dc,
+                                                    text="勾选 = 双击（不勾 = 单击）"))
+        self._editor_vars["double_click"] = dc
 
         # ===== 3. 输入文字 =====
         self._section("③ 输入文字（填了才输入）")
@@ -274,14 +278,21 @@ class App:
         self._row("输入前先清空：", lambda p: ttk.Checkbutton(p, variable=clear))
         self._editor_vars["clear_first"] = clear
 
-        # ===== 4. 上传文件 =====
-        self._section("④ 上传文件（填了才上传）")
+        # ===== 4. 上传文件夹 =====
+        self._section("④ 上传文件夹（填了才上传）")
         fp = StringVar(value=step.get("file_path", ""))
-        self._row("上传文件：", lambda p: Entry(p, textvariable=fp, font=("Microsoft YaHei", 9)))
-        Button(self.editor, text="📂 浏览选择要上传的文件",
-               command=lambda: self._browse_file(fp),
+        self._row("文件夹路径：", lambda p: Entry(p, textvariable=fp, font=("Microsoft YaHei", 9)))
+        Button(self.editor, text="📂 浏览选择要上传的文件夹",
+               command=lambda: self._browse_folder(fp),
                fg="white", bg="#16a085", font=("Microsoft YaHei", 9)).pack(padx=16, pady=2, anchor=W)
         self._editor_vars["file_path"] = fp
+        ua = BooleanVar(value=bool(step.get("upload_all", False)))
+        self._row("一次上传全部：", lambda p: ttk.Checkbutton(p, variable=ua,
+                                                      text="勾选 = 1 次循环上传文件夹所有文件；不勾 = 每轮按顺序传 1 个"))
+        self._editor_vars["upload_all"] = ua
+        Label(self.editor,
+              text="　不勾时：只有 1 个文件则每轮都传它；多个文件按序第 1 轮传第 1 个、第 2 轮传第 2 个……传完最后一个回到第 1 个。",
+              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
         # ===== 5. 按键 =====
         self._section("⑤ 按键（选了才按）")
@@ -393,7 +404,15 @@ class App:
             screenshot=ev.get("marked"), level="OK",
         )
 
+    def _browse_folder(self, var: StringVar):
+        path = filedialog.askdirectory(title="选择要上传的文件夹")
+        if path:
+            var.set(path.replace("\\", "/"))
+            self._commit_editor()
+            self._event("ui_choose_folder", f"已选择上传文件夹：{path}", extra={"folder": path}, level="OK")
+
     def _browse_file(self, var: StringVar):
+        """兼容旧调用：如需单文件路径时仍可选择文件。"""
         path = filedialog.askopenfilename(title="选择要上传的文件")
         if path:
             var.set(path.replace("\\", "/"))
@@ -410,9 +429,11 @@ class App:
             step["template"] = self._editor_vars["template"].get().strip()
             step["click_rx"] = float(self._editor_vars["click_rx"].get())
             step["click_ry"] = float(self._editor_vars["click_ry"].get())
+            step["double_click"] = bool(self._editor_vars["double_click"].get())
             step["text"] = self._editor_vars["text"].get()
             step["clear_first"] = bool(self._editor_vars["clear_first"].get())
             step["file_path"] = self._editor_vars["file_path"].get().strip()
+            step["upload_all"] = bool(self._editor_vars["upload_all"].get())
             step["key"] = self._editor_vars["key"].get().strip().lower()
             step["seconds"] = float(self._editor_vars["seconds"].get())
             step["confidence"] = float(self._editor_vars["confidence"].get())
@@ -496,14 +517,15 @@ class App:
             return
 
         self.task["name"] = self.var_name.get().strip() or "我的任务"
-        loops = int(self.var_loops.get())  # 必须在主线程读取，避免工作线程访问 tkinter 变量
+        loops = max(0, int(self.var_loops.get()))  # 必须在主线程读取；0 = 无限循环
         self.running = True
         self.stop_flag = False
         self._set_buttons_running(True)
         # 关键：运行时最小化自身窗口，避免遮住桌面图标/目标窗口导致图片匹配失败
         self.root.iconify()
+        loop_text = "无限循环" if loops <= 0 else f"循环 {loops} 次"
         self._event("ui_run_click",
-                    f"用户点击「运行」（{len(self.task['steps'])} 步，循环 {loops} 次），已自动最小化窗口避免遮挡",
+                    f"用户点击「运行」（{len(self.task['steps'])} 步，{loop_text}），已自动最小化窗口避免遮挡",
                     extra={"loops": loops, "steps": len(self.task["steps"]), "task": self.task})
 
         def on_failure(idx, step, error):

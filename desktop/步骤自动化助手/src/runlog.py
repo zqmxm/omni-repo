@@ -22,7 +22,7 @@ import traceback
 import zipfile
 from pathlib import Path
 
-APP_VERSION = "1.0.4"  # 与界面标题一致
+APP_VERSION = "1.0.5"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -199,8 +199,9 @@ class RunLogger:
 
     def start_run(self, task: dict, loops: int) -> None:
         shot = self.save_screen("运行前屏幕")
+        loop_desc = "无限循环（直到点停止）" if int(loops or 0) <= 0 else f"{loops} 次"
         self.event("run_start",
-                   f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(task.get('steps', []))}｜循环次数：{loops}",
+                   f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(task.get('steps', []))}｜循环次数：{loop_desc}",
                    extra={"task": task, "loops": loops}, screenshot=shot)
         for i, s in enumerate(task.get("steps", []), start=1):
             self.write("DEBUG", f"  第 {i} 步配置：{json.dumps(s, ensure_ascii=False)}")
