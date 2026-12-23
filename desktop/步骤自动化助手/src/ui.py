@@ -26,12 +26,13 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.5"
+APP_TITLE = "步骤自动化助手 v1.0.6"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
     "2. 图片点击：先截图（Win+Shift+S 或微信截图），再点「点击位置图片」输入框按 Ctrl+V 粘贴，"
-    "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点；勾选「鼠标双击」即为双击。\n"
+    "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点；勾选「鼠标双击」即为双击，"
+    "并会自动等待新窗口打开后再执行下一步输入。\n"
     "3. 上传文件夹：选一个文件夹，按「循环次数」每轮按顺序上传 1 个文件（传完最后一个回到第 1 个）；"
     "勾选「一次上传全部文件」则 1 轮传完整个文件夹。循环次数填 0 = 无限循环，直到点「停止」。\n"
     "4. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
@@ -158,12 +159,14 @@ class App:
 
     def on_select(self, event):
         sel = self.listbox.curselection()
-        if not sel:
+        if not sel or sel[0] == self.current_index:
             return
+        self._commit_editor()  # 切换步骤前先保存当前编辑区，避免勾选/输入丢失
         self.current_index = sel[0]
         self._show_editor(self.task["steps"][self.current_index])
 
     def add_step(self):
+        self._commit_editor()
         step = new_step("general")
         self.task["steps"].append(step)
         self._refresh_list()
@@ -176,6 +179,7 @@ class App:
         self._event("ui_add_step", f"已添加第 {idx + 1} 步（通用步骤）", extra={"step": idx + 1})
 
     def delete_step(self):
+        self._commit_editor()
         if self.current_index is None:
             messagebox.showinfo("提示", "请先选中一个步骤")
             return
@@ -188,6 +192,7 @@ class App:
             self._event("ui_delete_step", f"已删除步骤：{step_summary(step)}")
 
     def move_up(self):
+        self._commit_editor()
         i = self.current_index
         if i is None or i <= 0:
             return
@@ -199,6 +204,7 @@ class App:
         self._event("ui_move_step", f"第 {i + 1} 步已上移到第 {i} 步")
 
     def move_down(self):
+        self._commit_editor()
         i = self.current_index
         if i is None or i >= len(self.task["steps"]) - 1:
             return
@@ -266,7 +272,8 @@ class App:
         self._update_click_point_label()
         dc = BooleanVar(value=bool(step.get("double_click", False)))
         self._row("鼠标双击：", lambda p: ttk.Checkbutton(p, variable=dc,
-                                                    text="勾选 = 双击（不勾 = 单击）"))
+                                                    text="勾选 = 双击（不勾 = 单击）",
+                                                    command=self._commit_editor))
         self._editor_vars["double_click"] = dc
 
         # ===== 3. 输入文字 =====
@@ -288,7 +295,8 @@ class App:
         self._editor_vars["file_path"] = fp
         ua = BooleanVar(value=bool(step.get("upload_all", False)))
         self._row("一次上传全部：", lambda p: ttk.Checkbutton(p, variable=ua,
-                                                      text="勾选 = 1 次循环上传文件夹所有文件；不勾 = 每轮按顺序传 1 个"))
+                                                      text="勾选 = 1 次循环上传文件夹所有文件；不勾 = 每轮按顺序传 1 个",
+                                                      command=self._commit_editor))
         self._editor_vars["upload_all"] = ua
         Label(self.editor,
               text="　不勾时：只有 1 个文件则每轮都传它；多个文件按序第 1 轮传第 1 个、第 2 轮传第 2 个……传完最后一个回到第 1 个。",
@@ -420,8 +428,15 @@ class App:
             self._event("ui_choose_file", f"已选择上传文件：{path}", extra={"file_path": path}, level="OK")
 
     def _commit_editor(self):
-        if self.current_index is None:
+        if self.current_index is None or getattr(self, "_committing", False):
             return
+        self._committing = True
+        try:
+            self._commit_editor_inner()
+        finally:
+            self._committing = False
+
+    def _commit_editor_inner(self):
         step = self.task["steps"][self.current_index]
         try:
             # 所有动作字段统一保存
@@ -496,6 +511,8 @@ class App:
 
     # ---------- 运行控制 ----------
     def run_task(self):
+        # 关键：运行前先提交当前编辑区，避免刚勾选「鼠标双击」却没点「保存此步骤修改」导致仍按单击执行
+        self._commit_editor()
         if self.running:
             messagebox.showinfo("提示", "任务正在运行")
             return

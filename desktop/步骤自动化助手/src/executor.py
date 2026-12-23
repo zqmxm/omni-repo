@@ -26,6 +26,19 @@ pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0.05
 
 
+def _foreground_window() -> tuple[int, str]:
+    """返回当前前台窗口句柄与标题（非 Windows 或获取失败时返回 (0, '')）。"""
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        hwnd = int(u32.GetForegroundWindow())
+        buf = ctypes.create_unicode_buffer(512)
+        u32.GetWindowTextW(hwnd, buf, 512)
+        return hwnd, buf.value
+    except Exception:
+        return 0, ""
+
+
 class StepResult:
     def __init__(self, ok: bool, message: str = "", need_choice: bool = False):
         self.ok = ok
@@ -299,6 +312,7 @@ class Executor:
         if tw > sw or th > sh:
             self._log("WARN", "第 %d 步 · 模板比屏幕还大，请重新框选更小的按钮区域" % idx)
 
+        before_hwnd, before_title = _foreground_window()
         last_err = ""
         for attempt in range(1, retries + 1):
             diag: list = []
@@ -318,18 +332,41 @@ class Executor:
                                 extra={"attempt": attempt, "score": round(score, 4),
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
                                        "click_xy": [int(px), int(py)], "click_ratio": [rx, ry]})
+                    t_wait = time.perf_counter()
                     if double_click:
                         pyautogui.doubleClick(px, py, interval=0.12)
+                        # 双击常用于打开文档/文件夹：等新窗口真正出现并就绪，再执行下一步输入
+                        deadline = t_wait + max(2.5, wait_after)
+                        new_title = ""
+                        while time.perf_counter() < deadline:
+                            hwnd, title = _foreground_window()
+                            if hwnd and hwnd != before_hwnd and title:
+                                new_title = title
+                                break
+                            time.sleep(0.15)
+                        if new_title:
+                            time.sleep(0.6)
+                            self._log("DEBUG", f"第 {idx} 步 · 双击后检测到新窗口「{new_title}」，已等待窗口就绪")
+                            self._event("action_window_open",
+                                        f"第 {idx} 步 · 双击后打开新窗口：{new_title}",
+                                        extra={"title": new_title, "template": rel})
+                        else:
+                            self._log("WARN",
+                                      f"第 {idx} 步 · 双击后未检测到新窗口（原窗口：{before_title or '桌面'}）；"
+                                      "若目标是打开文件，可把「点击后等待」调大到 2~3 秒")
                     else:
                         pyautogui.click(px, py)
-                    if wait_after > 0:
-                        time.sleep(wait_after)
+                    elapsed = time.perf_counter() - t_wait
+                    if wait_after > elapsed:
+                        time.sleep(wait_after - elapsed)
+                    total_wait = max(wait_after, elapsed)
                     shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py))
                     self._event("action_click_ok",
-                                f"第 {idx} 步 · 已{click_way}屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {wait_after} 秒）",
+                                f"第 {idx} 步 · 已{click_way}屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {total_wait:.1f} 秒）",
                                 extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
                                        "scale": round(scale, 3), "double_click": double_click,
-                                       "wait_after": wait_after},
+                                       "wait_after": wait_after, "waited": round(total_wait, 2),
+                                       "before_window": before_title},
                                 screenshot=shot)
                     return StepResult(
                         True,
