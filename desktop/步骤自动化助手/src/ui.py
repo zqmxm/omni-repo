@@ -1,8 +1,9 @@
 """tkinter 主界面：步骤列表 + 步骤编辑 + 操作栏 + 日志区。
 
-每一步都是通用步骤：打开网址 / 粘贴截图框选点击（单击或双击） / 输入文字 /
-上传文件夹 / 按键 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
-没有「步骤类型」选择。运行日志自动写文件，可导出排查包发给助手定位问题。
+每一步都是通用步骤：打开网址 / 粘贴截图框选位置（左键单击、左键双击、右键单击、
+仅移动不点击） / 输入文字 / 上传文件夹 / 按键 / 等待，全部平铺在编辑区，
+填了就执行、留空就跳过。没有「步骤类型」选择。
+运行日志自动写文件，可导出排查包发给助手定位问题。
 """
 from __future__ import annotations
 
@@ -20,24 +21,21 @@ from tkinter import (
 from model import (
     new_step, new_task, step_summary,
     save_task, load_task, validate_task, friendly_error,
+    get_click_action, CLICK_ACTION_UI,
 )
 from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0.6"
+APP_TITLE = "步骤自动化助手 v1.0.7"
 TIPS = (
     "使用提示：\n"
-    "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
-    "2. 图片点击：先截图（Win+Shift+S 或微信截图），再点「点击位置图片」输入框按 Ctrl+V 粘贴，"
-    "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点；勾选「鼠标双击」即为双击，"
-    "并会自动等待新窗口打开后再执行下一步输入。\n"
-    "3. 上传文件夹：选一个文件夹，按「循环次数」每轮按顺序上传 1 个文件（传完最后一个回到第 1 个）；"
-    "勾选「一次上传全部文件」则 1 轮传完整个文件夹。循环次数填 0 = 无限循环，直到点「停止」。\n"
-    "4. 运行时软件会自动最小化自身窗口（避免挡住桌面图标/目标），在屏幕上找到框选区域并点击；"
-    "支持自动适配不同分辨率/DPI 缩放。\n"
-    "5. 失败时会弹窗让您选择「停止」或「跳过继续」。全过程自动记录并可在「导出日志/排查包」一次导出。\n"
+    "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
+    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
+    "3. 上传文件夹：按序每轮传 1 个（传完回到第 1 个）；勾「一次上传全部」1 轮全传完；循环次数 0 = 无限循环。\n"
+    "4. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放。\n"
+    "5. 失败弹窗可选「停止」或「跳过继续」；全过程自动记录，点「导出日志/排查包」一次导出。\n"
 )
 
 
@@ -71,8 +69,8 @@ class App:
 
     # ---------- 界面构建 ----------
     def _build_ui(self):
-        tip_lbl = Label(self.root, text=TIPS, justify=LEFT, anchor=W,
-                        bg="#fff3cd", fg="#856404", padx=10, pady=6, font=("Microsoft YaHei", 9))
+        tip_lbl = Label(self.root, text=TIPS, justify=LEFT, anchor=W, wraplength=1130,
+                        bg="#fff3cd", fg="#856404", padx=10, pady=4, font=("Microsoft YaHei", 8))
         tip_lbl.pack(fill=X)
 
         name_frame = Frame(self.root)
@@ -252,15 +250,15 @@ class App:
         self._row("网址：", lambda p: Entry(p, textvariable=v, font=("Microsoft YaHei", 10)))
         self._editor_vars["url"] = v
 
-        # ===== 2. 粘贴截图框选点击位置 =====
-        self._section("② 鼠标点击位置（截图后按 Ctrl+V 粘贴，填了才点击）")
+        # ===== 2. 粘贴截图框选鼠标动作位置 =====
+        self._section("② 鼠标动作位置（截图后按 Ctrl+V 粘贴，填了才执行）")
         tpl = StringVar(value=step.get("template", ""))
         self._row("点击位置图片：", lambda p: Entry(p, textvariable=tpl, font=("Microsoft YaHei", 9)))
-        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选要点击的位置",
-              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
+        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选落点",
+              wraplength=560, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["template"] = tpl
 
-        # 点击点提示（在图片上框内单击可调整）
+        # 落点提示（在图片上框内单击可调整）
         self._editor_vars["click_rx"] = DoubleVar(value=float(step.get("click_rx", 0.5) or 0.5))
         self._editor_vars["click_ry"] = DoubleVar(value=float(step.get("click_ry", 0.5) or 0.5))
         pv = StringVar(value="")
@@ -270,11 +268,21 @@ class App:
         Button(self.editor, text="重置为框中心", command=self._reset_click_point,
                font=("Microsoft YaHei", 8)).pack(padx=16, pady=1, anchor=W)
         self._update_click_point_label()
-        dc = BooleanVar(value=bool(step.get("double_click", False)))
-        self._row("鼠标双击：", lambda p: ttk.Checkbutton(p, variable=dc,
-                                                    text="勾选 = 双击（不勾 = 单击）",
-                                                    command=self._commit_editor))
-        self._editor_vars["double_click"] = dc
+
+        ca = StringVar(value=get_click_action(step))
+
+        def _mouse_action_group(parent):
+            box = Frame(parent)
+            for i, (key, text) in enumerate(CLICK_ACTION_UI.items()):
+                ttk.Radiobutton(box, variable=ca, value=key, text=text,
+                                command=self._commit_editor).grid(
+                    row=i // 2, column=i % 2, sticky=W, padx=(0, 10), pady=2)
+            return box
+
+        self._row("鼠标动作：", _mouse_action_group)
+        Label(self.editor, text="　「仅移动到此位置」= 只把鼠标移动到框选落点，不单击、不双击、不右键。",
+              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
+        self._editor_vars["click_action"] = ca
 
         # ===== 3. 输入文字 =====
         self._section("③ 输入文字（填了才输入）")
@@ -300,7 +308,7 @@ class App:
         self._editor_vars["upload_all"] = ua
         Label(self.editor,
               text="　不勾时：只有 1 个文件则每轮都传它；多个文件按序第 1 轮传第 1 个、第 2 轮传第 2 个……传完最后一个回到第 1 个。",
-              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
+              wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
         # ===== 5. 按键 =====
         self._section("⑤ 按键（选了才按）")
@@ -330,7 +338,7 @@ class App:
         self._editor_vars["retries"] = retries
 
         wait_after = DoubleVar(value=float(step.get("wait_after", 1) or 0))
-        self._row("点击后等待(秒)：", lambda p: ttk.Spinbox(p, from_=0, to=60, increment=0.5,
+        self._row("动作后等待(秒)：", lambda p: ttk.Spinbox(p, from_=0, to=60, increment=0.5,
                                                       textvariable=wait_after, width=6))
         self._editor_vars["wait_after"] = wait_after
 
@@ -344,9 +352,9 @@ class App:
         rx = float(self._editor_vars["click_rx"].get())
         ry = float(self._editor_vars["click_ry"].get())
         if abs(rx - 0.5) < 0.02 and abs(ry - 0.5) < 0.02:
-            text = "鼠标点击点：框内中心"
+            text = "鼠标落点：框内中心"
         else:
-            text = f"鼠标点击点：框内 横向{int(rx*100)}% / 纵向{int(ry*100)}%"
+            text = f"鼠标落点：框内 横向{int(rx*100)}% / 纵向{int(ry*100)}%"
         self._editor_vars["click_point_label"].set(text)
 
     def _reset_click_point(self):
@@ -444,7 +452,9 @@ class App:
             step["template"] = self._editor_vars["template"].get().strip()
             step["click_rx"] = float(self._editor_vars["click_rx"].get())
             step["click_ry"] = float(self._editor_vars["click_ry"].get())
-            step["double_click"] = bool(self._editor_vars["double_click"].get())
+            step["click_action"] = str(self._editor_vars["click_action"].get())
+            # 同步旧字段，便于老版本任务文件/排查包识别
+            step["double_click"] = step["click_action"] == "double_click"
             step["text"] = self._editor_vars["text"].get()
             step["clear_first"] = bool(self._editor_vars["clear_first"].get())
             step["file_path"] = self._editor_vars["file_path"].get().strip()
@@ -511,7 +521,7 @@ class App:
 
     # ---------- 运行控制 ----------
     def run_task(self):
-        # 关键：运行前先提交当前编辑区，避免刚勾选「鼠标双击」却没点「保存此步骤修改」导致仍按单击执行
+        # 关键：运行前先提交当前编辑区，避免刚切换「鼠标动作」却没点「保存此步骤修改」导致仍按旧动作执行
         self._commit_editor()
         if self.running:
             messagebox.showinfo("提示", "任务正在运行")
@@ -528,8 +538,8 @@ class App:
             "请确认：\n"
             "1. 目标窗口/桌面图标已打开且未被其他窗口遮挡；\n"
             "2. 粘贴截图框选的目标按钮仍在原位。\n\n"
-            "点「是」后本软件会自动最小化，避免挡住要点击的目标，\n"
-            "然后按步骤在屏幕上找到框选区域并点击。",
+            "点「是」后本软件会自动最小化，避免挡住目标，\n"
+            "然后按步骤在屏幕上找到框选区域并执行所选鼠标动作。",
         ):
             return
 

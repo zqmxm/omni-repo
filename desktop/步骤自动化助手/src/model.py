@@ -1,8 +1,9 @@
 """任务与步骤的数据模型。
 
 不再有「步骤类型」概念：每一步都是通用步骤，可同时配置
-打开网址 / 粘贴截图框选点击位置（单击或双击） / 输入文字 / 上传文件夹 / 按键 / 等待，
-执行时按固定顺序依次执行，填了就执行、留空就跳过。
+打开网址 / 粘贴截图框选位置（左键单击、左键双击、右键单击、仅移动不点击）
+/ 输入文字 / 上传文件夹 / 按键 / 等待，执行时按固定顺序依次执行，
+填了就执行、留空就跳过。
 
 任务 JSON 结构：
 {
@@ -10,7 +11,7 @@
   "steps": [
     {"type": "general", "url": "https://example.com",
      "template": "templates/btn.png", "click_rx": 0.5, "click_ry": 0.5,
-     "double_click": false,
+     "click_action": "left_click",
      "text": "hello", "file_path": "C:/上传文件夹", "upload_all": false,
      "key": "", "seconds": 0,
      "confidence": 0.8, "retries": 3, "wait_after": 1, "clear_first": true}
@@ -36,23 +37,52 @@ STEP_TYPES = {
 
 ALL_TYPES = list(STEP_TYPES.keys())
 
+# 鼠标到达框选位置后的 4 种动作（界面单选，互斥）
+CLICK_ACTIONS = {
+    "left_click": "鼠标左键单击",
+    "double_click": "鼠标左键双击",
+    "right_click": "鼠标右键单击",
+    "move_only": "仅移动到此位置（不点击）",
+}
+# 界面单选按钮用简短文案，避免右侧编辑区横向被截断
+CLICK_ACTION_UI = {
+    "left_click": "鼠标左键单击",
+    "double_click": "鼠标左键双击",
+    "right_click": "鼠标右键单击",
+    "move_only": "仅移动不点击",
+}
+CLICK_ACTION_SHORT = {
+    "left_click": "左键单击",
+    "double_click": "左键双击",
+    "right_click": "右键单击",
+    "move_only": "仅移动",
+}
+
 # 所有动作字段（每一步都拥有全部字段，用哪个填哪个）
 COMMON_DEFAULTS = {
-    "url": "",              # 打开网址
-    "template": "",         # 点击位置图片（粘贴截图框选的区域）
-    "click_rx": 0.5,        # 点击点相对框选区域的横向比例（0~1）
-    "click_ry": 0.5,        # 点击点相对框选区域的纵向比例（0~1）
-    "double_click": False,  # 鼠标点击为双击（不勾为单击）
-    "text": "",             # 输入内容
-    "clear_first": True,    # 输入前是否先清空
-    "file_path": "",        # 上传文件夹（兼容旧任务里的单个文件路径）
-    "upload_all": False,    # 一次上传文件夹内全部文件（不勾则每轮按顺序传 1 个）
-    "key": "",              # 按键名（enter/tab/esc 等，留空跳过）
-    "seconds": 0,           # 等待秒数（0 表示不等待）
-    "confidence": 0.8,      # 图片匹配置信度
-    "retries": 3,           # 找不到图片时重试次数
-    "wait_after": 1,        # 点击后等待秒数
+    "url": "",                  # 打开网址
+    "template": "",             # 点击位置图片（粘贴截图框选的区域）
+    "click_rx": 0.5,            # 点击点相对框选区域的横向比例（0~1）
+    "click_ry": 0.5,            # 点击点相对框选区域的纵向比例（0~1）
+    "click_action": "left_click",  # 鼠标动作：left_click / double_click / right_click / move_only
+    "text": "",                 # 输入内容
+    "clear_first": True,        # 输入前是否先清空
+    "file_path": "",            # 上传文件夹（兼容旧任务里的单个文件路径）
+    "upload_all": False,        # 一次上传文件夹内全部文件（不勾则每轮按顺序传 1 个）
+    "key": "",                  # 按键名（enter/tab/esc 等，留空跳过）
+    "seconds": 0,               # 等待秒数（0 表示不等待）
+    "confidence": 0.8,          # 图片匹配置信度
+    "retries": 3,               # 找不到图片时重试次数
+    "wait_after": 1,            # 鼠标动作后等待秒数
 }
+
+
+def get_click_action(step: dict) -> str:
+    """取鼠标动作；兼容旧任务里的 double_click 布尔字段。"""
+    act = str(step.get("click_action", "") or "").strip()
+    if act in CLICK_ACTIONS:
+        return act
+    return "double_click" if step.get("double_click") else "left_click"
 
 
 def new_step(step_type: str = "general") -> dict:
@@ -71,7 +101,9 @@ def step_summary(step: dict) -> str:
         rx = float(step.get("click_rx", 0.5) or 0.5)
         ry = float(step.get("click_ry", 0.5) or 0.5)
         mark = "中心" if abs(rx - 0.5) < 0.02 and abs(ry - 0.5) < 0.02 else f"{int(rx*100)}%,{int(ry*100)}%"
-        act = "双击" if step.get("double_click") else "点"
+        act = CLICK_ACTION_SHORT.get(get_click_action(step), "左键单击")
+        if act == "仅移动":
+            act = "移到"
         parts.append(f"{act}:{Path(step['template']).name}({mark})")
     if step.get("text"):
         parts.append(f"输入:{str(step['text'])[:16]}")

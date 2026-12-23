@@ -1,7 +1,8 @@
 """执行引擎：按步骤顺序执行屏幕自动化动作。
 
 每一步都是「动作组合」，按固定顺序执行：
-  打开网址 → 点击截图位置（单击/双击） → 输入文字 → 上传文件夹 → 按键 → 等待
+  打开网址 → 鼠标动作（左键单击/左键双击/右键单击/仅移动不点击）
+  → 输入文字 → 上传文件夹 → 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
 
 全过程输出详细日志、结构化事件与屏幕截图证据，便于完整复盘「做了什么、
@@ -19,7 +20,7 @@ import pyautogui
 import cv2
 import numpy as np
 
-from model import friendly_error
+from model import friendly_error, get_click_action, CLICK_ACTIONS, CLICK_ACTION_SHORT
 
 # 关闭 pyautogui 的“移动到角落紧急停止”保护
 pyautogui.FAILSAFE = False
@@ -159,10 +160,10 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 2) 点击粘贴截图框选的位置
+            # 2) 鼠标移动到粘贴截图框选的位置并执行所选动作
             if str(step.get("template", "")).strip():
                 r = self._click_image(step, idx=idx)
-                self._log("DEBUG", f"第 {idx} 步 · 点击位置：{r.message}")
+                self._log("DEBUG", f"第 {idx} 步 · 鼠标动作：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -296,18 +297,21 @@ class Executor:
         wait_after = float(step.get("wait_after", 1) or 0)
         rx = min(1.0, max(0.0, float(step.get("click_rx", 0.5) or 0.5)))
         ry = min(1.0, max(0.0, float(step.get("click_ry", 0.5) or 0.5)))
-        double_click = bool(step.get("double_click", False))
-        click_way = "双击" if double_click else "单击"
+        click_action = get_click_action(step)
+        click_way = CLICK_ACTION_SHORT.get(click_action, "左键单击")
+        click_desc = CLICK_ACTIONS.get(click_action, click_way)
 
         header = (
-            f"第 {idx} 步 · 图片点击参数：模板={rel}，模板尺寸={tw}x{th}，"
+            f"第 {idx} 步 · 图片鼠标动作参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
-            f"点击方式={click_way}，点击点比例=({rx:.2f}, {ry:.2f})，点击后等待={wait_after}秒"
+            f"鼠标动作={click_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒"
         )
         self._log("DEBUG", header)
-        self._event("action_click_start", f"第 {idx} 步 · 准备按截图{click_way}：{rel}",
+        self._event("action_click_start", f"第 {idx} 步 · 准备按截图执行「{click_desc}」：{rel}",
                     extra={"template": rel, "template_size": [tw, th], "screen_size": [sw, sh],
-                           "confidence": confidence, "retries": retries, "double_click": double_click,
+                           "confidence": confidence, "retries": retries,
+                           "click_action": click_action, "click_desc": click_desc,
+                           "double_click": click_action == "double_click",
                            "click_ratio": [rx, ry], "wait_after": wait_after})
         if tw > sw or th > sh:
             self._log("WARN", "第 %d 步 · 模板比屏幕还大，请重新框选更小的按钮区域" % idx)
@@ -333,7 +337,7 @@ class Executor:
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
                                        "click_xy": [int(px), int(py)], "click_ratio": [rx, ry]})
                     t_wait = time.perf_counter()
-                    if double_click:
+                    if click_action == "double_click":
                         pyautogui.doubleClick(px, py, interval=0.12)
                         # 双击常用于打开文档/文件夹：等新窗口真正出现并就绪，再执行下一步输入
                         deadline = t_wait + max(2.5, wait_after)
@@ -353,7 +357,11 @@ class Executor:
                         else:
                             self._log("WARN",
                                       f"第 {idx} 步 · 双击后未检测到新窗口（原窗口：{before_title or '桌面'}）；"
-                                      "若目标是打开文件，可把「点击后等待」调大到 2~3 秒")
+                                      "若目标是打开文件，可把「动作后等待」调大到 2~3 秒")
+                    elif click_action == "right_click":
+                        pyautogui.rightClick(px, py)
+                    elif click_action == "move_only":
+                        pyautogui.moveTo(px, py, duration=0.2)
                     else:
                         pyautogui.click(px, py)
                     elapsed = time.perf_counter() - t_wait
@@ -362,15 +370,16 @@ class Executor:
                     total_wait = max(wait_after, elapsed)
                     shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py))
                     self._event("action_click_ok",
-                                f"第 {idx} 步 · 已{click_way}屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {total_wait:.1f} 秒）",
+                                f"第 {idx} 步 · 已{click_desc}屏幕坐标 ({int(px)},{int(py)})（红圈标注位置，等待 {total_wait:.1f} 秒）",
                                 extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
-                                       "scale": round(scale, 3), "double_click": double_click,
+                                       "scale": round(scale, 3), "click_action": click_action,
+                                       "click_desc": click_desc, "double_click": click_action == "double_click",
                                        "wait_after": wait_after, "waited": round(total_wait, 2),
                                        "before_window": before_title},
                                 screenshot=shot)
                     return StepResult(
                         True,
-                        f"找到并{click_way}框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
+                        f"找到并{click_desc}框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
                         f"相似度 {score:.2f}，缩放 {scale:.2f}）",
                     )
                 ranked = sorted([d for d in diag if d[1] >= 0], key=lambda x: x[1], reverse=True)[:5]
@@ -394,8 +403,9 @@ class Executor:
         self._log("ERROR", f"第 {idx} 步 · 图片匹配失败（重试 {retries} 次）：{last_err}\n{advice}")
         shot = self._shot(f"第{idx}步匹配失败现场")
         self._event("action_click_fail",
-                    f"第 {idx} 步 · 未点击！图片匹配失败（重试 {retries} 次）：{last_err}。{advice}",
-                    extra={"template": rel, "confidence": confidence, "retries": retries},
+                    f"第 {idx} 步 · 未执行鼠标动作！图片匹配失败（重试 {retries} 次）：{last_err}。{advice}",
+                    extra={"template": rel, "confidence": confidence, "retries": retries,
+                           "click_action": click_action},
                     screenshot=shot)
         return StepResult(False, f"未找到图片模板（重试 {retries} 次）：{last_err}", need_choice=True)
 
