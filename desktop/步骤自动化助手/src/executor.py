@@ -1,13 +1,15 @@
 """执行引擎：按步骤顺序执行屏幕自动化动作。
 
 每一步都是「动作组合」，按固定顺序执行：
-  打开网址 → 点击截图位置 → 输入文字 → 上传文件 → 按键 → 等待 → 下载
+  打开网址 → 点击截图位置 → 输入文字 → 上传文件 → 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
+全过程输出详细日志，便于排查「为什么没点到 / 为什么没执行」。
 """
 from __future__ import annotations
 
 import os
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 
@@ -30,55 +32,69 @@ class StepResult:
 
 
 class Executor:
-    def __init__(self, task_dir: Path, log_cb=None, stop_cb=None, on_failure=None):
+    def __init__(self, task_dir: Path, log_cb=None, stop_cb=None, on_failure=None, logger=None):
         self.task_dir = Path(task_dir)
-        self.log_cb = log_cb or (lambda level, msg: None)
+        self.log_cb = log_cb or (lambda level, msg, detail=None: None)
         self.stop_cb = stop_cb or (lambda: False)
         self.on_failure = on_failure or (lambda idx, step, err: "stop")
+        self.logger = logger
 
-    def _log(self, level: str, msg: str) -> None:
-        self.log_cb(level, msg)
+    def _log(self, level: str, msg: str, detail: str | None = None) -> None:
+        try:
+            self.log_cb(level, msg, detail)
+        except TypeError:
+            self.log_cb(level, msg)
+        if self.logger is not None:
+            self.logger.write(level, msg, detail)
 
     def resolve_template(self, rel: str) -> Path:
         """把模板相对路径解析为实际路径。"""
         p = Path(rel)
         if p.is_absolute():
             return p
-        candidate = self.task_dir / p
-        if candidate.exists():
-            return candidate
-        return candidate
+        return self.task_dir / p
 
     def run(self, task: dict, loops: int = 1) -> dict:
         """执行整个任务，返回统计。"""
         stats = {"loops": 0, "steps": 0, "ok": 0, "failed": 0, "skipped": 0}
         steps = task.get("steps", [])
-        for loop_i in range(loops):
-            if self.stop_cb():
-                break
-            stats["loops"] += 1
-            self._log("INFO", f"第 {loop_i+1} 轮开始，共 {len(steps)} 步")
-            for idx, step in enumerate(steps, start=1):
+        if self.logger is not None:
+            self.logger.start_run(task, loops)
+        try:
+            for loop_i in range(loops):
                 if self.stop_cb():
-                    self._log("WARN", "用户请求停止")
-                    return stats
-                stats["steps"] += 1
-                time.sleep(0.5)
-                result = self._execute_one(idx, step)
-                if result.ok:
-                    stats["ok"] += 1
-                    self._log("OK", f"第 {idx} 步成功：{result.message}")
-                else:
-                    choice = self.on_failure(idx, step, result.message)
-                    if choice == "skip":
-                        stats["skipped"] += 1
-                        self._log("WARN", f"第 {idx} 步跳过：{result.message}")
-                        continue
-                    else:
-                        stats["failed"] += 1
-                        self._log("ERROR", f"第 {idx} 步失败并停止：{result.message}")
+                    break
+                stats["loops"] += 1
+                self._log("INFO", f"第 {loop_i+1}/{loops} 轮开始，共 {len(steps)} 步")
+                for idx, step in enumerate(steps, start=1):
+                    if self.stop_cb():
+                        self._log("WARN", "用户请求停止")
                         return stats
-        return stats
+                    stats["steps"] += 1
+                    self._log("DEBUG", f"第 {idx} 步开始执行")
+                    t0 = time.perf_counter()
+                    result = self._execute_one(idx, step)
+                    cost = time.perf_counter() - t0
+                    if result.ok:
+                        stats["ok"] += 1
+                        self._log("OK", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}")
+                    else:
+                        choice = self.on_failure(idx, step, result.message)
+                        if choice == "skip":
+                            stats["skipped"] += 1
+                            self._log("WARN", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}")
+                            continue
+                        else:
+                            stats["failed"] += 1
+                            self._log("ERROR", f"第 {idx} 步失败并停止（耗时 {cost:.1f} 秒）：{result.message}")
+                            return stats
+            return stats
+        except Exception as e:
+            self._log("ERROR", f"任务执行出现未捕获异常：{friendly_error(e)}", detail=traceback.format_exc())
+            raise
+        finally:
+            if self.logger is not None:
+                self.logger.finish_run(stats)
 
     def _execute_one(self, idx: int, step: dict) -> StepResult:
         """执行一个通用步骤：按固定顺序执行所有填了内容的动作。"""
@@ -88,13 +104,15 @@ class Executor:
             # 1) 打开网址
             if str(step.get("url", "")).strip():
                 r = self._open_url(step)
+                self._log("DEBUG", f"第 {idx} 步 · 打开网址：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
 
             # 2) 点击粘贴截图框选的位置
             if str(step.get("template", "")).strip():
-                r = self._click_image(step)
+                r = self._click_image(step, idx=idx)
+                self._log("DEBUG", f"第 {idx} 步 · 点击位置：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -102,6 +120,7 @@ class Executor:
             # 3) 输入文字
             if str(step.get("text", "")).strip():
                 r = self._input_text(step)
+                self._log("DEBUG", f"第 {idx} 步 · 输入文字：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -109,6 +128,7 @@ class Executor:
             # 4) 上传文件
             if str(step.get("file_path", "")).strip():
                 r = self._upload_file(step)
+                self._log("DEBUG", f"第 {idx} 步 · 上传文件：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -116,6 +136,7 @@ class Executor:
             # 5) 按键
             if str(step.get("key", "")).strip():
                 r = self._press_key(step)
+                self._log("DEBUG", f"第 {idx} 步 · 按键：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -123,6 +144,7 @@ class Executor:
             # 6) 等待（填了秒数才等）
             if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
                 r = self._wait(step)
+                self._log("DEBUG", f"第 {idx} 步 · 等待：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -132,6 +154,8 @@ class Executor:
             return StepResult(True, "；".join(done))
 
         except Exception as e:
+            self._log("ERROR", f"第 {idx} 步执行异常：{friendly_error(e)}",
+                      detail=traceback.format_exc())
             return StepResult(False, friendly_error(e), need_choice=True)
 
     # ---------- 各动作实现 ----------
@@ -141,17 +165,18 @@ class Executor:
             url = "https://" + url
         try:
             webbrowser.open(url)
-        except Exception:
+        except Exception as e:
+            self._log("WARN", f"默认浏览器打开失败，改用系统打开：{friendly_error(e)}")
             os.startfile(url)
         time.sleep(1.5)
         return StepResult(True, f"已打开网址 {url}")
 
-    def _find_template(self, tpl_path: Path, confidence: float):
-        """在屏幕上查找模板，返回 (cx, cy, scale) 或 None。
+    def _find_template(self, tpl_path: Path, confidence: float, diag: list | None = None):
+        """在屏幕上查找模板，返回 (cx, cy, scale, score) 或 None。
 
         支持跨分辨率：用户粘贴的截图（如 1920x1200）与实际屏幕
         （如 2880x1800）存在 DPI 缩放时，按多个比例缩放模板再匹配，
-        命中后把坐标换算回屏幕实际像素坐标。
+        命中后把坐标换算回屏幕实际像素坐标。diag 用于记录每个比例的得分。
         """
         screen = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]  # RGB->BGR
         tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
@@ -176,62 +201,101 @@ class Executor:
             seen.add(key)
             nw, nh = int(tw * r), int(th * r)
             if nw < 8 or nh < 8 or nw > sw or nh > sh:
+                if diag is not None:
+                    diag.append((round(r, 3), -1.0, "尺寸超出屏幕"))
                 continue
             scaled = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_CUBIC)
             res = cv2.matchTemplate(screen, scaled, cv2.TM_CCOEFF_NORMED)
             _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            if diag is not None:
+                diag.append((round(r, 3), round(float(max_val), 4), f"{nw}x{nh}"))
             if max_val >= confidence and (best is None or max_val > best[0]):
                 cx = max_loc[0] + nw / 2.0
                 cy = max_loc[1] + nh / 2.0
-                best = (max_val, cx, cy, r)
+                best = (float(max_val), cx, cy, r)
         if best:
-            return best[1], best[2], best[3]
+            return best[1], best[2], best[3], best[0]
         return None
 
-    def _click_image(self, step: dict) -> StepResult:
+    def _click_image(self, step: dict, idx: int = 0) -> StepResult:
         rel = str(step.get("template", ""))
         tpl = self.resolve_template(rel)
         if not tpl.exists():
-            return StepResult(False, f"图片模板不存在：{tpl}", need_choice=True)
+            msg = f"图片模板不存在：{tpl}"
+            self._log("ERROR", f"第 {idx} 步 · {msg}",
+                      detail="排查建议：重新截图后 Ctrl+V 粘贴框选，或检查任务是否导出了 templates/ 图片")
+            return StepResult(False, msg, need_choice=True)
 
+        tpl_img = cv2.imread(str(tpl))
+        if tpl_img is None:
+            msg = f"图片模板无法读取（可能已损坏或格式不支持）：{tpl}"
+            self._log("ERROR", f"第 {idx} 步 · {msg}")
+            return StepResult(False, msg, need_choice=True)
+
+        th, tw = tpl_img.shape[:2]
+        screen = pyautogui.screenshot()
+        sw, sh = screen.size
         confidence = float(step.get("confidence", 0.8) or 0.8)
-        retries = int(step.get("retries", 3) or 3)
+        retries = max(0, int(step.get("retries", 3) or 3))
         wait_after = float(step.get("wait_after", 1) or 0)
+        rx = min(1.0, max(0.0, float(step.get("click_rx", 0.5) or 0.5)))
+        ry = min(1.0, max(0.0, float(step.get("click_ry", 0.5) or 0.5)))
+
+        header = (
+            f"第 {idx} 步 · 图片点击参数：模板={rel}，模板尺寸={tw}x{th}，"
+            f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
+            f"点击点比例=({rx:.2f}, {ry:.2f})，点击后等待={wait_after}秒"
+        )
+        self._log("DEBUG", header)
+        if tw > sw or th > sh:
+            self._log("WARN", "第 %d 步 · 模板比屏幕还大，请重新框选更小的按钮区域" % idx)
 
         last_err = ""
         for attempt in range(1, retries + 1):
+            diag: list = []
             try:
-                found = self._find_template(tpl, confidence)
+                found = self._find_template(tpl, confidence, diag)
                 if found:
-                    cx, cy, scale = found
-                    # 用框选时记录的点击点比例，在命中的模板范围内定位点击点
-                    tpl_img = cv2.imread(str(tpl))
-                    tw = tpl_img.shape[1] if tpl_img is not None else 1
-                    th = tpl_img.shape[0] if tpl_img is not None else 1
-                    rx = min(1.0, max(0.0, float(step.get("click_rx", 0.5) or 0.5)))
-                    ry = min(1.0, max(0.0, float(step.get("click_ry", 0.5) or 0.5)))
-                    # 命中框左上角 = 中心 - 半宽/半高
+                    cx, cy, scale, score = found
                     left = cx - tw * scale / 2.0
                     top = cy - th * scale / 2.0
                     px = left + tw * scale * rx
                     py = top + th * scale * ry
+                    self._log("DEBUG",
+                              f"第 {idx} 步 · 第 {attempt} 次匹配成功：相似度={score:.3f}，"
+                              f"缩放={scale:.3f}，命中中心=({int(cx)},{int(cy)})，"
+                              f"实际点击坐标=({int(px)},{int(py)})")
                     pyautogui.click(px, py)
                     if wait_after > 0:
                         time.sleep(wait_after)
                     return StepResult(
                         True,
-                        f"找到并点击框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，缩放 {scale:.2f}）",
+                        f"找到并点击框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
+                        f"相似度 {score:.2f}，缩放 {scale:.2f}）",
                     )
-                last_err = "屏幕上未找到该截图（已尝试多种缩放比例）"
+                # 未命中：列出得分最高的几个比例，便于判断是缩放还是置信度/遮挡问题
+                ranked = sorted([d for d in diag if d[1] >= 0], key=lambda x: x[1], reverse=True)[:5]
+                top_text = "；".join(f"比例{r} 得分{s:.3f}({sz})" for r, s, sz in ranked) or "无有效比例"
+                last_err = f"屏幕上未找到该截图（最高相似度低于 {confidence}）：{top_text}"
             except Exception as e:
                 last_err = friendly_error(e)
-            self._log("WARN", f"第 {attempt}/{retries} 次未找到图片模板：{last_err}")
+                self._log("ERROR", f"第 {idx} 步 · 匹配过程异常：{last_err}", detail=traceback.format_exc())
+            self._log("WARN", f"第 {idx} 步 · 第 {attempt}/{retries} 次未找到图片模板：{last_err}")
             time.sleep(1)
+
+        advice = (
+            "排查建议：①目标窗口是否被遮挡或还没加载出来，可加长上一步等待秒数；"
+            "②页面/图标是否变化，请重新截图框选；"
+            "③若最高相似度接近但低于置信度，可把「置信度」调低到 0.6~0.7。"
+        )
+        self._log("ERROR", f"第 {idx} 步 · 图片匹配失败（重试 {retries} 次）：{last_err}\n{advice}")
         return StepResult(False, f"未找到图片模板（重试 {retries} 次）：{last_err}", need_choice=True)
 
     def _input_text(self, step: dict) -> StepResult:
         text = str(step.get("text", ""))
-        if bool(step.get("clear_first", True)):
+        clear = bool(step.get("clear_first", True))
+        self._log("DEBUG", f"输入文字：{text!r}（长度 {len(text)}，输入前清空={clear}）")
+        if clear:
             pyautogui.hotkey("ctrl", "a")
         pyautogui.write(text, interval=0.02)
         return StepResult(True, f"已输入「{text[:20]}」")
@@ -240,7 +304,10 @@ class Executor:
         import pyperclip
         file_path = str(step.get("file_path", ""))
         if not Path(file_path).exists():
-            return StepResult(False, f"文件不存在：{file_path}", need_choice=True)
+            msg = f"文件不存在：{file_path}"
+            self._log("ERROR", f"上传失败：{msg}")
+            return StepResult(False, msg, need_choice=True)
+        self._log("DEBUG", f"上传文件：{file_path}（先粘贴路径再回车）")
         pyperclip.copy(str(Path(file_path).resolve()))
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.3)
@@ -249,11 +316,12 @@ class Executor:
 
     def _press_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "enter")).lower()
+        self._log("DEBUG", f"按下按键：{key}")
         pyautogui.press(key)
         return StepResult(True, f"已按键 {key}")
 
     def _wait(self, step: dict) -> StepResult:
         seconds = float(step.get("seconds", 2) or 0)
+        self._log("DEBUG", f"等待 {seconds} 秒…")
         time.sleep(max(0, seconds))
         return StepResult(True, f"等待 {seconds} 秒完成")
-

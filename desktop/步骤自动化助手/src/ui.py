@@ -1,14 +1,15 @@
 """tkinter 主界面：步骤列表 + 步骤编辑 + 操作栏 + 日志区。
 
 每一步都是通用步骤：打开网址 / 粘贴截图框选点击 / 输入文字 / 上传文件 /
-按键 / 下载 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
-没有「步骤类型」选择。
+按键 / 等待，全部平铺在编辑区，填了就执行、留空就跳过。
+没有「步骤类型」选择。运行日志自动写文件，可导出排查包发给助手定位问题。
 """
 from __future__ import annotations
 
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from tkinter import (
     Tk, Frame, Listbox, Label, Entry, Button, Text, Scrollbar, StringVar,
@@ -23,8 +24,9 @@ from model import (
 from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
+from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.0"
+APP_TITLE = "步骤自动化助手 v1.0.1"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方所有动作按需填写即可，留空的那一项会自动跳过。\n"
@@ -32,6 +34,7 @@ TIPS = (
     "随后在弹窗里拖拽框选要点击的按钮；框内单击可指定精确点击点。\n"
     "3. 运行时软件会在屏幕上找到框选区域并点击；支持自动适配不同分辨率/DPI 缩放。\n"
     "4. 失败时会弹窗让您选择「停止」或「跳过继续」。\n"
+    "5. 运行日志自动保存在 exe 同级 logs/ 目录；出问题点「导出排查包」把 zip 发给助手即可定位原因。\n"
 )
 
 
@@ -53,12 +56,14 @@ class App:
         self.stop_flag = False
         self._editor_vars: dict = {}
         self._selecting = False
+        self.runlog = RunLogger()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind_all("<Control-v>", self._on_paste)
 
         self._build_ui()
         self._refresh_list()
         self._show_editor(None)
-        self._log("INFO", "软件已启动。点「＋ 添加步骤」开始配置。")
+        self._log("INFO", f"软件已启动。点「＋ 添加步骤」开始配置。日志文件：{self.runlog.session_file.name}")
 
     # ---------- 界面构建 ----------
     def _build_ui(self):
@@ -124,7 +129,17 @@ class App:
             Button(ops, text=text, command=cmd, fg="white", bg=color,
                    font=("Microsoft YaHei", 10), padx=10).pack(side=LEFT, padx=4)
 
-        Label(bottom, text="日志", font=("Microsoft YaHei", 10, "bold")).pack(anchor=W)
+        log_header = Frame(bottom)
+        log_header.pack(fill=X, pady=(2, 0))
+        Label(log_header, text="日志（自动保存在 exe 同级 logs 目录）",
+              font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
+        Button(log_header, text="导出日志(txt)", command=self.export_log_txt,
+               font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
+        Button(log_header, text="打开日志文件夹", command=self.open_log_folder,
+               font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
+        Button(log_header, text="导出排查包(发给助手)", command=self.export_diagnostic_bundle,
+               fg="white", bg="#e67e22", font=("Microsoft YaHei", 9, "bold")).pack(side=RIGHT, padx=2)
+
         log_frame = Frame(bottom)
         log_frame.pack(fill=BOTH, expand=True)
         self.log_text = Text(log_frame, height=7, font=("Consolas", 9))
@@ -477,9 +492,11 @@ class App:
 
         exec_obj = Executor(
             self.task_dir,
-            log_cb=lambda level, msg: self.root.after(0, lambda: self._log(level, msg)),
+            log_cb=lambda level, msg, detail=None: self.root.after(
+                0, lambda: self._log(level, msg, detail)),
             stop_cb=lambda: self.stop_flag,
             on_failure=on_failure,
+            logger=self.runlog,
         )
 
         def worker():
@@ -487,7 +504,9 @@ class App:
                 stats = exec_obj.run(self.task, loops=int(self.var_loops.get()))
                 self.root.after(0, lambda: self._on_run_done(stats))
             except Exception as e:
-                self.root.after(0, lambda: self._log("ERROR", f"运行异常：{friendly_error(e)}"))
+                detail = traceback.format_exc()
+                self.root.after(0, lambda: self._log(
+                    "ERROR", f"运行异常：{friendly_error(e)}（可导出排查包发给助手）", detail))
                 self.root.after(0, self._on_run_done_failed)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -517,12 +536,71 @@ class App:
     def _set_buttons_running(self, running: bool):
         self.btn_add.config(state=DISABLED if running else NORMAL)
 
-    # ---------- 日志 ----------
-    def _log(self, level: str, msg: str):
+    # ---------- 日志与排查包 ----------
+    def _log(self, level: str, msg: str, detail: str | None = None):
         ts = time.strftime("%H:%M:%S")
-        tag = {"OK": "[成功]", "ERROR": "[错误]", "WARN": "[警告]", "INFO": "[信息]"}.get(level, "[信息]")
+        tag = {"OK": "[成功]", "ERROR": "[错误]", "WARN": "[警告]",
+               "INFO": "[信息]", "DEBUG": "[明细]"}.get(level, "[信息]")
         self.log_text.insert(END, f"{ts} {tag} {msg}\n")
+        if detail:
+            for line in str(detail).rstrip().splitlines():
+                self.log_text.insert(END, f"    {line}\n")
         self.log_text.see(END)
+        logger = getattr(self, "runlog", None)
+        if logger is not None:
+            logger.write(level, msg, detail)
+
+    def export_log_txt(self):
+        """导出当前会话日志为 txt。"""
+        path = filedialog.asksaveasfilename(
+            defaultextension=".txt", initialdir=self.task_dir,
+            initialfile=f"运行日志_{time.strftime('%Y%m%d_%H%M%S')}.txt",
+            filetypes=[("文本文件", "*.txt")], title="导出运行日志")
+        if not path:
+            return
+        try:
+            self.runlog.export_txt(path)
+            self._log("OK", f"运行日志已导出：{path}")
+        except Exception as e:
+            messagebox.showerror("导出失败", friendly_error(e))
+            self._log("ERROR", f"导出日志失败：{friendly_error(e)}")
+
+    def export_diagnostic_bundle(self):
+        """导出排查包 zip：日志 + 当前任务配置 + 截图模板，发给助手定位问题。"""
+        self._commit_editor()
+        self.task["name"] = self.var_name.get().strip() or "我的任务"
+        if not messagebox.askyesno(
+            "导出排查包",
+            "将打包最近的运行日志、当前任务配置和截图模板，方便助手排查问题。\n\n"
+            "注意：任务配置中可能包含您输入的文字或本地文件路径，\n"
+            "发给别人前请确认不涉及隐私信息。\n\n"
+            "确定导出吗？",
+        ):
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".zip", initialdir=self.task_dir,
+            initialfile=f"排查包_{time.strftime('%Y%m%d_%H%M%S')}.zip",
+            filetypes=[("排查包 zip", "*.zip")], title="导出问题排查包")
+        if not path:
+            return
+        try:
+            self.runlog.export_bundle(self.task, self.task_dir, path)
+            self._log("OK", f"排查包已导出：{path}（把整个 zip 发给助手即可排查）")
+            messagebox.showinfo("导出成功", f"排查包已导出：\n{path}\n\n把整个 zip 发给助手即可对照日志与截图排查。")
+        except Exception as e:
+            messagebox.showerror("导出失败", friendly_error(e))
+            self._log("ERROR", f"导出排查包失败：{friendly_error(e)}", detail=traceback.format_exc())
+
+    def open_log_folder(self):
+        open_logs_dir()
+        self._log("INFO", "已打开日志文件夹")
+
+    def _on_close(self):
+        try:
+            self.runlog.write("INFO", "软件已关闭")
+            self.runlog.close()
+        finally:
+            self.root.destroy()
 
 
 def main():
