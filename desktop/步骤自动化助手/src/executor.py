@@ -539,7 +539,9 @@ class Executor:
                                  scaled[ay0:ay0 + ah, ax0:ax0 + aw])
 
         ctx_ok = ctx_score is None or ctx_score >= 0.55
-        ring_ok = ring_score is None or (ring_score >= 0.55 and (ring_bad is None or ring_bad <= 0.05))
+        # 紧邻外圈阈值 10%：正常循环里鼠标悬停高亮、窗口边缘、提示条会带来约 5% 轻微变化，
+        # 而点到相邻图标/文字时坏点占比通常 >15%（实测相邻目标 17.7%），10% 既能放行轻微变化又能拦住误点
+        ring_ok = ring_score is None or (ring_score >= 0.55 and (ring_bad is None or ring_bad <= 0.10))
         anchor_ok = anchor_score is None or anchor_score >= 0.50
         if ctx is not None:
             combined = (0.35 * tpl_score

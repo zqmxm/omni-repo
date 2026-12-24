@@ -22,7 +22,7 @@ import traceback
 import zipfile
 from pathlib import Path
 
-APP_VERSION = "1.1.6"  # 与界面标题一致
+APP_VERSION = "1.1.7"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -173,7 +173,7 @@ class RunLogger:
                           click: tuple[float, float]) -> tuple[str | None, str | None]:
         """保存用户粘贴的原始截图与框选标注图，返回 (原图相对路径, 标注图相对路径)。"""
         try:
-            from PIL import ImageDraw
+            from PIL import Image, ImageDraw
             src = img.convert("RGB")
             iw, ih = src.size
             scale = 1.0
