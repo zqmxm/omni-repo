@@ -866,12 +866,19 @@ class Executor:
 
     @staticmethod
     def _wait_dialog_closed(hwnd: int, timeout: float = 4.0) -> bool:
-        """等待原「选择文件」窗口关闭（或被新窗口替代），确认回车已生效。"""
+        """等待原「选择文件」窗口关闭（或被新的真实选择窗口替代），确认回车已生效。"""
         deadline = time.perf_counter() + max(0.0, timeout)
         while time.perf_counter() < deadline:
             cur = _find_file_dialog()
-            if cur is None or cur[0] != hwnd:
+            if cur is None:
                 return True
+            if cur[0] != hwnd:
+                # 另一个真实「选择文件」窗口：说明原窗口已确认关闭
+                if _dialog_filename_edit(cur[0]) is not None:
+                    return True
+                # 无输入框的 #32770 通常是「文件名无效/不支持多选」提示框，回车关掉后继续等
+                _activate_dialog(cur[0])
+                pyautogui.press("enter")
             time.sleep(0.2)
         return False
 
