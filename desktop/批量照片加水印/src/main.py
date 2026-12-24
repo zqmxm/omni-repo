@@ -875,8 +875,8 @@ def selftest() -> bool:
         for w, h in ((1707, 1280), (641, 3), (4, 4)):
             probe = Image.new("RGB", (w, h), (12, 34, 56))
             q = pil_to_qimage(probe)
-            assert q.width() == w and q.height() == h and q.bytesPerLine() == w * 3
-            assert q.pixelColor(w - 1, h - 1).red() == 12
+            assert q.width() == w and q.height() == h and q.bytesPerLine() >= w * 3
+            assert q.pixelColor(0, 0).red() == 12 and q.pixelColor(w - 1, h - 1).red() == 12
         ok_qimage = True
         lines.append("pil_to_qimage_unaligned_width=OK")
     except Exception as ex:
