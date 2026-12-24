@@ -1,0 +1,377 @@
+"""核心引擎回归测试：规则表、方案分组、目录结构、文件名与内容替换。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import docx
+import openpyxl
+import pymupdf
+import xlwt
+
+import generator
+import pdf_engine
+from rules import SCOPE_BOTH, Rule, RuleError, Scheme, make_rule_template, parse_rules, sanitize_name
+
+
+def make_docx(path: Path, text: str) -> None:
+    d = docx.Document()
+    d.add_paragraph(text)
+    t = d.add_table(rows=1, cols=1)
+    t.cell(0, 0).text = text
+    d.save(path)
+
+
+def make_xlsx(path: Path, text: str) -> None:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "数据表"
+    ws["A1"] = text
+    wb.save(path)
+
+
+def make_pdf(path: Path, text: str) -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 80), text, fontsize=14)
+    doc.set_metadata({"title": text})
+    doc.save(path)
+    doc.close()
+
+
+def make_xls(path: Path, text: str) -> None:
+    wb = xlwt.Workbook()
+    ws = wb.add_sheet("Sheet1")
+    ws.write(0, 0, text)
+    wb.save(path)
+
+
+class RuleTableTests(unittest.TestCase):
+    def test_template_parse_transposed_layout(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = make_rule_template(Path(td) / "替换规则表模板.xlsx")
+            schemes, sheet = parse_rules(p)
+            self.assertEqual(sheet, "替换规则")
+            self.assertEqual(len(schemes), 3)
+            self.assertEqual([s.name for s in schemes], ["甲公司版", "乙公司版", "丙公司版"])
+            self.assertEqual([s.folder_name for s in schemes],
+                             ["01_甲公司版", "02_乙公司版", "03_丙公司版"])
+            for s in schemes:
+                self.assertEqual(len(s.rules), 2)
+                self.assertEqual([r.old for r in s.rules], ["111", "张三"])
+            self.assertEqual([r.new for r in schemes[0].rules], ["甲公司", "李四"])
+            self.assertEqual([r.new for r in schemes[1].rules], ["乙公司", "王五"])
+            self.assertEqual([r.new for r in schemes[2].rules], ["丙公司", "赵六"])
+            # 「填写示例」「填写说明」和「说明」列不会干扰规则解析
+            wb = openpyxl.load_workbook(p)
+            self.assertIn("填写示例", wb.sheetnames)
+            self.assertIn("填写说明", wb.sheetnames)
+            self.assertEqual(wb["替换规则"]["A4"].value, "方案名↓ / 原内容→")
+            wb.close()
+
+    def test_transposed_blank_cell_scope_and_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "t.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["方案名↓ / 原内容→", "111", "张三", "适用范围", "备注（软件忽略）"])
+            ws.append(["甲方案", "AAA", None, "两者", "不替换张三"])
+            ws.append(["乙方案", None, "王五", "文件名", ""])
+            wb.save(p)
+            schemes, _ = parse_rules(p)
+            self.assertEqual([s.folder_name for s in schemes], ["01_甲方案", "02_乙方案"])
+            self.assertEqual([(r.old, r.new, r.scope) for r in schemes[0].rules],
+                             [("111", "AAA", "两者")])
+            self.assertEqual([(r.old, r.new, r.scope) for r in schemes[1].rules],
+                             [("张三", "王五", "文件名")])
+
+            # 手写横表头（A1 只写「方案名」，右侧直接列原文）也能识别
+            hand = Path(td) / "hand.xlsx"
+            wb1 = openpyxl.Workbook()
+            ws1 = wb1.active
+            ws1.append(["方案名", "111", "张三"])
+            ws1.append(["甲公司版", "甲公司", "李四"])
+            wb1.save(hand)
+            s1, _ = parse_rules(hand)
+            self.assertEqual([(r.old, r.new) for r in s1[0].rules],
+                             [("111", "甲公司"), ("张三", "李四")])
+
+            # 重复原文、空方案行给出清晰报错
+            bad = Path(td) / "bad.xlsx"
+            wb2 = openpyxl.Workbook()
+            ws2 = wb2.active
+            ws2.append(["方案名↓ / 原内容→", "111", "111"])
+            ws2.append(["甲方案", "AAA", "BBB"])
+            wb2.save(bad)
+            with self.assertRaises(RuleError) as cm:
+                parse_rules(bad)
+            self.assertIn("重复", str(cm.exception))
+
+            bad2 = Path(td) / "bad2.xlsx"
+            wb3 = openpyxl.Workbook()
+            ws3 = wb3.active
+            ws3.append(["方案名↓ / 原内容→", "111", "张三"])
+            ws3.append(["甲方案", None, None])
+            wb3.save(bad2)
+            with self.assertRaises(RuleError) as cm2:
+                parse_rules(bad2)
+            self.assertIn("第 2 行", str(cm2.exception))
+            self.assertIn("没有填写任何替换内容", str(cm2.exception))
+
+    def test_matrix_blank_cell_scope_and_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "m.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["原内容", "甲方案", "乙方案", "适用范围", "备注（软件忽略）"])
+            ws.append(["111", "AAA", None, "两者", "乙方案不改这处"])
+            ws.append(["张三", "李四", "王五", "文件名", ""])
+            wb.save(p)
+            schemes, _ = parse_rules(p)
+            self.assertEqual([s.folder_name for s in schemes], ["01_甲方案", "02_乙方案"])
+            self.assertEqual([(r.old, r.new, r.scope) for r in schemes[0].rules],
+                             [("111", "AAA", "两者"), ("张三", "李四", "文件名")])
+            self.assertEqual([(r.old, r.new, r.scope) for r in schemes[1].rules],
+                             [("张三", "王五", "文件名")])
+
+            bad = Path(td) / "bad_matrix.xlsx"
+            wb2 = openpyxl.Workbook()
+            ws2 = wb2.active
+            ws2.title = "替换规则"
+            ws2.append(["原内容", "甲方案", "乙方案", "适用范围"])
+            ws2.append([None, "AAA", "BBB", "两者"])
+            wb2.save(bad)
+            with self.assertRaises(RuleError) as cm:
+                parse_rules(bad)
+            self.assertIn("第 2 行", str(cm.exception))
+            self.assertIn("原内容", str(cm.exception))
+
+    def test_blank_scheme_auto_named_and_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "r.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["方案名", "原内容", "替换为", "适用范围"])
+            ws.append([None, "111", "222", None])
+            ws.append([None, "AAA", "BBB", "文件名"])
+            ws.append(["第二批", "111", "333", "内容"])
+            wb.save(p)
+            schemes, _ = parse_rules(p)
+            self.assertEqual([s.folder_name for s in schemes], ["01", "02_第二批"])
+            self.assertEqual(schemes[0].rules[0].scope, SCOPE_BOTH)
+            self.assertEqual(schemes[0].rules[1].scope, "文件名")
+            self.assertEqual(schemes[1].rules[0].scope, "内容")
+
+    def test_clear_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "bad.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.append(["方案名", "原内容", "替换为", "适用范围"])
+            ws.append(["方案1", "111", "222", "错误范围"])
+            wb.save(p)
+            with self.assertRaises(RuleError) as cm:
+                parse_rules(p)
+            self.assertIn("第 2 行", str(cm.exception))
+            self.assertIn("适用范围", str(cm.exception))
+
+            p2 = Path(td) / "empty.xlsx"
+            wb2 = openpyxl.Workbook()
+            wb2.active.title = "替换规则"
+            wb2.active.append(["方案名", "原内容", "替换为", "适用范围"])
+            wb2.save(p2)
+            with self.assertRaises(RuleError) as cm2:
+                parse_rules(p2)
+            self.assertIn("没有任何有效替换规则", str(cm2.exception))
+
+            with self.assertRaises(RuleError) as cm3:
+                parse_rules(Path(td) / "not_exist.xlsx")
+            self.assertIn("找不到替换规则表", str(cm3.exception))
+
+    def test_sanitize_name(self):
+        self.assertEqual(sanitize_name('a/b:c*?"<>|'), "a_b_c______")
+        self.assertEqual(sanitize_name("   "), "未命名")
+        self.assertEqual(sanitize_name("CON"), "_CON")
+
+
+class NameTests(unittest.TestCase):
+    def test_sequential_name_rules_and_scope(self):
+        rules = [
+            Rule("111", "222", "两者"),
+            Rule("222", "333", "文件名"),
+            Rule("111", "999", "内容"),
+        ]
+        self.assertEqual(generator.apply_name_rules("合同111", rules), "合同333")
+        self.assertEqual(generator.apply_name_rules("合同222", [Rule("222", "内容专用", "内容")]), "合同222")
+
+    def test_unique_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "a.docx"
+            p.write_text("x")
+            self.assertEqual(generator.unique_path(p).name, "a_2.docx")
+            (Path(td) / "a_2.docx").write_text("x")
+            self.assertEqual(generator.unique_path(p).name, "a_3.docx")
+
+
+class ContentTests(unittest.TestCase):
+    def test_docx_xlsx_xls_pdf_content(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            cases = {
+                "a.docx": (make_docx, "合同111号"),
+                "b.xlsx": (make_xlsx, "编号111"),
+                "c.xls": (make_xls, "编号111"),
+                "d.pdf": (make_pdf, "编号111"),
+            }
+            pairs = [("111", "222")]
+            opts = generator.Options()
+            for name, (factory, text) in cases.items():
+                src = td / "src" / name
+                src.parent.mkdir(parents=True, exist_ok=True)
+                factory(src, text)
+                dst = td / "out" / name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                res = generator.GenerateResult(output_root=td / "out")
+                generator._apply_content(src, dst, src.suffix.lower(), pairs, opts, res)
+                self.assertTrue(dst.exists(), name)
+                self.assertGreater(res.replacements, 0, name)
+                if name.endswith(".pdf"):
+                    doc = pymupdf.open(dst)
+                    self.assertIn("222", doc[0].get_text())
+                    self.assertEqual(doc.metadata.get("title"), "编号222")
+                    doc.close()
+                elif name.endswith(".xlsx"):
+                    self.assertEqual(openpyxl.load_workbook(dst).active["A1"].value, "编号222")
+                elif name.endswith(".docx"):
+                    self.assertIn("222", docx.Document(dst).paragraphs[0].text)
+
+    def test_legacy_doc_rtf_content(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "a.doc"
+            dst = Path(td) / "out.doc"
+            src.write_bytes(r"{\rtf1\ansi\ansicpg936 编号111 测试}".encode("gbk"))
+            res = generator.GenerateResult(output_root=Path(td))
+            generator._apply_content(src, dst, ".doc", [("111", "222")], generator.Options(), res)
+            self.assertEqual(res.replacements, 1)
+            self.assertIn("编号222", dst.read_bytes().decode("gbk", errors="replace"))
+
+    def test_pdf_direct(self):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = Path(td) / "s.pdf", Path(td) / "d.pdf"
+            make_pdf(src, "甲方111与乙方111")
+            n = pdf_engine.replace_pdf(src, dst, [("111", "222"), ("222", "333")])
+            self.assertGreaterEqual(n, 2)
+            doc = pymupdf.open(dst)
+            self.assertIn("333", doc[0].get_text())
+            self.assertNotIn("111", doc[0].get_text())
+            doc.close()
+
+
+class GenerationTests(unittest.TestCase):
+    def test_folder_structure_and_schemes(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            tpl = td / "模板库"
+            (tpl / "子目录").mkdir(parents=True)
+            (tpl / "空子目录").mkdir(parents=True)
+            make_docx(tpl / "合同111.docx", "客户111签字")
+            make_xlsx(tpl / "子目录" / "清单111.xlsx", "品名111")
+            (tpl / "备注.txt").write_text("说明111", encoding="utf-8")
+
+            rule_path = td / "规则.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["方案名", "原内容", "替换为", "适用范围"])
+            ws.append(["111替换为222", "111", "222", "两者"])
+            ws.append(["111替换为333", "111", "333", "两者"])
+            wb.save(rule_path)
+
+            schemes, _ = parse_rules(rule_path)
+            templates = generator.collect_templates([tpl])
+            out = td / "output"
+            res = generator.generate(templates, schemes, out)
+            self.assertEqual(len(res.scheme_dirs), 2)
+            self.assertEqual(res.scheme_dirs[0].name, "01_111替换为222")
+            self.assertEqual(res.scheme_dirs[1].name, "02_111替换为333")
+            self.assertEqual(len(res.errors), 0, res.errors)
+
+            d1 = res.scheme_dirs[0]
+            self.assertTrue((d1 / "合同222.docx").is_file())
+            self.assertTrue((d1 / "子目录" / "清单222.xlsx").is_file())
+            self.assertTrue((d1 / "空子目录").is_dir())
+            self.assertTrue((d1 / "备注.txt").is_file())
+            self.assertIn("客户222", docx.Document(d1 / "合同222.docx").paragraphs[0].text)
+            self.assertEqual(openpyxl.load_workbook(d1 / "子目录" / "清单222.xlsx").active["A1"].value, "品名222")
+            # 原始模板未被改动
+            self.assertTrue((tpl / "合同111.docx").is_file())
+            self.assertIn("客户111", docx.Document(tpl / "合同111.docx").paragraphs[0].text)
+
+            d2 = res.scheme_dirs[1]
+            self.assertTrue((d2 / "合同333.docx").is_file())
+            self.assertIn("客户333", docx.Document(d2 / "合同333.docx").paragraphs[0].text)
+
+            # 再次运行不覆盖，自动加序号
+            res2 = generator.generate(templates, schemes, out)
+            self.assertEqual(res2.scheme_dirs[0].name, "01_111替换为222_2")
+
+    def test_multiple_loose_files_and_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            f1 = td / "报告111.docx"
+            f2 = td / "表111.xlsx"
+            make_docx(f1, "主题111")
+            make_xlsx(f2, "111")
+            rule = Path(td) / "r.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["方案名", "原内容", "替换为", "适用范围"])
+            ws.append(["只改文件名", "111", "888", "文件名"])
+            wb.save(rule)
+            schemes, _ = parse_rules(rule)
+            res = generator.generate(generator.collect_templates([f1, f2]), schemes, td / "out")
+            self.assertEqual(len(res.errors), 0, res.errors)
+            d = res.scheme_dirs[0]
+            self.assertTrue((d / "报告888.docx").is_file())
+            self.assertTrue((d / "表888.xlsx").is_file())
+            self.assertIn("主题111", docx.Document(d / "报告888.docx").paragraphs[0].text)
+
+    def test_multi_rules_per_scheme_and_multi_schemes(self):
+        """用户场景：一个原文件，每套替换 2 条以上不同内容，生成多套各不相同的结果。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = td / "合同_111.docx"
+            make_docx(src, "客户：111；负责人：张三")
+
+            rule_path = make_rule_template(td / "规则.xlsx")
+            schemes, _ = parse_rules(rule_path)
+            res = generator.generate(generator.collect_templates([src]), schemes, td / "output")
+            self.assertEqual(len(res.errors), 0, res.errors)
+            self.assertEqual([d.name for d in res.scheme_dirs],
+                             ["01_甲公司版", "02_乙公司版", "03_丙公司版"])
+
+            expected = [
+                ("合同_甲公司.docx", "客户：甲公司；负责人：李四"),
+                ("合同_乙公司.docx", "客户：乙公司；负责人：王五"),
+                ("合同_丙公司.docx", "客户：丙公司；负责人：赵六"),
+            ]
+            for d, (fname, content) in zip(res.scheme_dirs, expected):
+                out_file = d / fname
+                self.assertTrue(out_file.is_file(), str(out_file))
+                self.assertIn(content, docx.Document(out_file).paragraphs[0].text)
+                self.assertEqual(docx.Document(out_file).tables[0].cell(0, 0).text, content)
+            # 原模板未被改动
+            self.assertIn("客户：111；负责人：张三", docx.Document(src).paragraphs[0].text)
+
+
+if __name__ == "__main__":
+    unittest.main()
