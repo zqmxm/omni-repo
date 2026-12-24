@@ -31,7 +31,7 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.1.5"
+APP_TITLE = "步骤自动化助手 v1.1.6"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -477,6 +477,11 @@ class App:
         b = Button(self.editor, text="💾 保存并进入下一步", command=self.save_and_next_step,
                    fg="white", bg="#2980b9", font=("Microsoft YaHei", 10, "bold"))
         b.pack(padx=10, pady=12, anchor=W)
+        # 编辑区按钮每次切换步骤都会重建：清掉已销毁的旧按钮，避免运行/结束时配置状态抛 TclError
+        self.step_save_btns = [old for old in getattr(self, "step_save_btns", [])
+                               if old is not None and old.winfo_exists()]
+        if getattr(self, "running", False):
+            b.config(state=DISABLED)
         self.step_save_btns.append(b)
         self._sync_editor_scroll()
         self.editor_canvas.yview_moveto(0)
@@ -995,7 +1000,10 @@ class App:
     def _set_buttons_running(self, running: bool):
         self.btn_add.config(state=DISABLED if running else NORMAL)
         for b in getattr(self, "step_save_btns", []):
-            b.config(state=DISABLED if running else NORMAL)
+            try:
+                b.config(state=DISABLED if running else NORMAL)
+            except Exception:
+                continue
 
     # ---------- 日志与排查包 ----------
     def _log_ui(self, level: str, msg: str, detail: str | None = None):
