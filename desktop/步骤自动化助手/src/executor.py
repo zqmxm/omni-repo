@@ -133,6 +133,40 @@ def _dialog_filename_edit(hwnd: int) -> tuple[int, int] | None:
         return None
 
 
+def _dialog_file_list(hwnd: int) -> tuple[int, int, tuple[int, int, int, int]] | None:
+    """返回「选择文件」窗口的文件列表 (句柄, 条目数, 屏幕矩形)，找不到返回 None。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        found: list[tuple[int, int, tuple[int, int, int, int]]] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(ch, _lp):
+            cls = ctypes.create_unicode_buffer(128)
+            u32.GetClassNameW(ch, cls, 128)
+            if cls.value == "SysListView32":
+                count = int(u32.SendMessageW(ch, 0x1004, 0, 0))  # LVM_GETITEMCOUNT
+                if count > 0:
+                    r = wintypes.RECT()
+                    if u32.GetWindowRect(ch, ctypes.byref(r)):
+                        found.append((int(ch), count, (r.left, r.top, r.right, r.bottom)))
+            return True
+
+        u32.EnumChildWindows(hwnd, cb, 0)
+        return found[0] if found else None
+    except Exception:
+        return None
+
+
+def _dialog_selected_count(list_hwnd: int) -> int:
+    """读取文件列表中已选中条目数（LVM_GETSELECTEDCOUNT）。"""
+    try:
+        return int(ctypes.windll.user32.SendMessageW(list_hwnd, 0x100B, 0, 0))
+    except Exception:
+        return -1
+
+
 def _safe_crop(bgr: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
     """从图中取指定大小区域，越界部分用边缘复制补齐，保证返回 (h, w, 3)。"""
     sh, sw = bgr.shape[:2]
@@ -830,17 +864,77 @@ class Executor:
                     screenshot=shot)
         return StepResult(True, f"已上传 {f.name}（第 {seq}/{total} 个，{mode}）")
 
-    def _attach_folder_to_dialog(self, folder: Path, hwnd: int, title: str,
-                                 idx: int) -> bool:
-        """把整个文件夹一次性接入「选择文件」窗口：进入文件夹 → 全选文件 → 回车确认。
+    @staticmethod
+    def _wait_dialog_closed(hwnd: int, timeout: float = 4.0) -> bool:
+        """等待原「选择文件」窗口关闭（或被新窗口替代），确认回车已生效。"""
+        deadline = time.perf_counter() + max(0.0, timeout)
+        while time.perf_counter() < deadline:
+            cur = _find_file_dialog()
+            if cur is None or cur[0] != hwnd:
+                return True
+            time.sleep(0.2)
+        return False
 
-        兼容中英文系统对话框：优先按 Win32 子控件定位「文件名」输入框，
-        找不到时用 Alt+N 聚焦（中/英文「文件名(N)」「File name(N)」通用）。
+    def _paste_into_filename_edit(self, hwnd: int, text: str) -> None:
+        """把文本粘贴到「选择文件」窗口的「文件名」输入框并回车（不依赖界面语言）。"""
+        import pyperclip
+
+        pyperclip.copy(text)
+        _activate_dialog(hwnd)
+        edit = _dialog_filename_edit(hwnd)
+        if edit:
+            pyautogui.click(*edit)
+            time.sleep(0.1)
+        else:
+            pyautogui.hotkey("alt", "n")
+            time.sleep(0.12)
+        pyautogui.hotkey("ctrl", "a")
+        time.sleep(0.06)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.3)
+        pyautogui.press("enter")
+
+    def _attach_folder_to_dialog(self, folder: Path, hwnd: int, title: str,
+                                 idx: int,
+                                 files: list[Path] | None = None) -> bool:
+        """把整个文件夹一次性接入「选择文件」窗口（多选一次确认）。
+
+        files 不为空时表示「上传文件」对话框需要一次选中文件夹内全部文件：
+        1) 首选：文件名框一次性粘贴全部带引号的完整路径
+           （Windows 通用对话框原生支持 "a.txt" "b.txt" 多选语法，成功率最高）；
+        2) 次选：进入目录 → 点击文件列表取得焦点 → Ctrl+A → 校验选中数 → 回车；
+        3) 备选：已进入目录后再粘贴带引号的纯文件名。
+        files 为空时为「选择文件夹」对话框，直接粘贴文件夹路径确认。
         """
         import pyperclip
 
         path = str(folder.resolve())
-        self._log("DEBUG", f"第 {idx} 步 · 自动接入文件夹到「{title}」：{path}（进入目录 → 全选文件 → 确认）")
+        if files is None:
+            files = []
+        self._log("DEBUG",
+                  f"第 {idx} 步 · 自动接入文件夹到「{title}」：{path}"
+                  + (f"（一次全选 {len(files)} 个文件）" if files else "（选择文件夹本身）"))
+        self._attach_method = ""
+
+        # 「选择文件夹」对话框：直接填入目录路径
+        if not files:
+            self._paste_into_filename_edit(hwnd, path)
+            if self._wait_dialog_closed(hwnd, 4.0):
+                self._attach_method = "直接填入文件夹路径"
+                return True
+            return False
+
+        # 方案 1：Windows 通用对话框多文件语法，一次粘贴所有文件的带引号完整路径
+        paths = " ".join('"' + str(f.resolve()) + '"' for f in files)
+        if len(paths) <= 1500:
+            self._attach_method = "文件名框一次粘贴全部文件完整路径"
+            self._paste_into_filename_edit(hwnd, paths)
+            if self._wait_dialog_closed(hwnd, 4.0):
+                return True
+            self._log("WARN", f"第 {idx} 步 · 多文件路径一次粘贴未生效，改用「进入目录 → 列表全选」")
+
+        # 方案 2：进入目录 → 明确聚焦文件列表 → Ctrl+A → 校验选中数量 → 回车
+        self._attach_method = "进入目录后列表全选"
         pyperclip.copy(path)
         _activate_dialog(hwnd)
         edit = _dialog_filename_edit(hwnd)
@@ -854,18 +948,35 @@ class Executor:
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.25)
         pyautogui.press("enter")  # 进入该文件夹
-        time.sleep(0.7)
-        if _find_file_dialog() is None:
+        time.sleep(0.8)
+        if self._wait_dialog_closed(hwnd, 0.3):
             return True  # 「选择文件夹」或单目标对话框已直接确认
-        # 进入目录后焦点通常在文件列表；Ctrl+A 全选所有文件，回车一次性选中
-        pyautogui.hotkey("ctrl", "a")
-        time.sleep(0.25)
-        pyautogui.press("enter")
-        deadline = time.perf_counter() + 4.0
-        while time.perf_counter() < deadline:
-            if _find_file_dialog() is None:
+        cur = _find_file_dialog()
+        if cur is None or cur[0] != hwnd:
+            return True
+
+        lst = _dialog_file_list(hwnd)
+        if lst:
+            list_hwnd, item_count, (l, t, r, b) = lst
+            # 点击列表首行左侧取得焦点（避免焦点仍停留在文件名输入框）
+            pyautogui.click(l + min(80, max(10, (r - l) // 3)), t + 25)
+            time.sleep(0.15)
+            pyautogui.hotkey("ctrl", "a")
+            time.sleep(0.3)
+            sel = _dialog_selected_count(list_hwnd)
+            self._log("DEBUG", f"第 {idx} 步 · 文件列表共 {item_count} 项，已选中 {sel} 项")
+            if sel >= min(len(files), item_count):
+                pyautogui.press("enter")
+                if self._wait_dialog_closed(hwnd, 4.0):
+                    return True
+
+        # 方案 3：已进入目录，再试一次短文件名多选语法
+        names = " ".join('"' + f.name + '"' for f in files)
+        if len(names) <= 1500:
+            self._attach_method = "文件名框一次粘贴全部文件名"
+            self._paste_into_filename_edit(hwnd, names)
+            if self._wait_dialog_closed(hwnd, 4.0):
                 return True
-            time.sleep(0.2)
         return False
 
     def _upload_folder(self, step: dict, idx: int = 0,
@@ -935,22 +1046,38 @@ class Executor:
                 self._log("ERROR", f"第 {idx} 步 · 接入文件夹异常：{friendly_error(e)}", detail=traceback.format_exc())
             return StepResult(False, f"自动接入文件夹失败：{title}", need_choice=True)
 
-        # 勾选「一次上传全部」且文件夹有多个文件：优先进入文件夹后一次性全选
+        # 勾选「一次上传全部」且文件夹有多个文件：在同一个选择窗口里一次选中全部
         if upload_all and p.is_dir() and len(files) > 1:
+            ok = False
             try:
-                if self._attach_folder_to_dialog(folder, hwnd, title, idx):
-                    shot = self._shot(f"第{idx}步全选文件夹")
-                    self._event("action_upload",
-                                f"第 {idx} 步 · 已自动接入文件夹全部 {len(files)} 个文件（一次全选）：{folder}",
-                                extra={"folder": str(folder), "files": [f.name for f in files],
-                                       "total": len(files), "mode": "一次全选文件夹全部文件",
-                                       "loop": self.loop_i},
-                                screenshot=shot)
-                    return StepResult(True, f"已自动接入文件夹全部 {len(files)} 个文件：" + "、".join(f.name for f in files[:5])
-                                      + ("…" if len(files) > 5 else ""))
-                self._log("WARN", f"第 {idx} 步 · 一次全选未成功（可能该窗口不支持多选），改用逐个粘贴文件路径")
+                ok = self._attach_folder_to_dialog(folder, hwnd, title, idx, files=files)
             except Exception as e:
-                self._log("WARN", f"第 {idx} 步 · 一次全选异常，改用逐个粘贴：{friendly_error(e)}")
+                self._log("WARN", f"第 {idx} 步 · 一次全选异常：{friendly_error(e)}",
+                          detail=traceback.format_exc())
+            if ok:
+                shot = self._shot(f"第{idx}步全选文件夹")
+                method = getattr(self, "_attach_method", "一次全选")
+                self._event("action_upload",
+                            f"第 {idx} 步 · 已自动接入文件夹全部 {len(files)} 个文件（{method}）：{folder}",
+                            extra={"folder": str(folder), "files": [f.name for f in files],
+                                   "total": len(files), "mode": "一次全选文件夹全部文件",
+                                   "method": method, "loop": self.loop_i},
+                            screenshot=shot)
+                return StepResult(True, f"已自动接入文件夹全部 {len(files)} 个文件：" + "、".join(f.name for f in files[:5])
+                                  + ("…" if len(files) > 5 else ""))
+            # 本步没有点击模板时无法重新打开「选择文件」窗口，逐个粘贴只会传出 1 个文件，
+            # 绝不能继续伪装成「全部上传成功」，直接给出明确失败原因。
+            if not str(step.get("template", "")).strip():
+                msg = (f"系统「{title}」窗口未接受一次选中全部 {len(files)} 个文件；"
+                       "本步没有点击位置图片，无法重新打开选择文件窗口逐个补传。"
+                       "请确认该上传入口是否支持多选（网页「上传文件」而非「上传文件夹」）")
+                self._log("ERROR", f"第 {idx} 步 · 上传失败：{msg}")
+                self._event("action_upload_fail", msg,
+                            extra={"folder": str(folder), "files": [f.name for f in files],
+                                   "total": len(files), "mode": "一次上传全部文件"},
+                            screenshot=self._shot(f"第{idx}步全选失败"))
+                return StepResult(False, msg, need_choice=True)
+            self._log("WARN", f"第 {idx} 步 · 一次全选未成功，改用点击模板重新打开窗口后逐个粘贴")
             # 对话框可能仍开着，先确认当前句柄
             cur = _find_file_dialog()
             hwnd = cur[0] if cur else hwnd
