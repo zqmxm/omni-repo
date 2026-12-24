@@ -29,14 +29,14 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.1.1"
+APP_TITLE = "步骤自动化助手 v1.1.2"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
     "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
     "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
-    "5. 上传文件夹：按序每轮传 1 个（传完回到第 1 个）；勾「一次上传全部」1 轮全传完；循环次数 0 = 无限循环。\n"
+    "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
 )
 
@@ -362,7 +362,7 @@ class App:
         self._editor_vars["clear_first"] = clear
 
         # ===== 4. 上传文件夹 =====
-        self._section("④ 上传文件夹（填了才上传）")
+        self._section("④ 上传文件夹（填了则弹出「选择文件」时自动接入）")
         fp = StringVar(value=step.get("file_path", ""))
         self._row("文件夹路径：", lambda p: Entry(p, textvariable=fp, font=("Microsoft YaHei", 9)))
         Button(self.editor, text="📂 浏览选择要上传的文件夹",

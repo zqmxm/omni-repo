@@ -40,6 +40,99 @@ def _foreground_window() -> tuple[int, str]:
         return 0, ""
 
 
+# Windows 标准「选择文件 / 打开」对话框标题关键词（仅匹配 #32770 类，避免误判普通窗口）
+_FILE_DIALOG_TITLES = (
+    "选择文件", "选择图片", "选择文档", "选择文件夹", "打开", "另存为",
+    "Open", "Save As", "Select File", "Choose File",
+)
+
+
+def _find_file_dialog() -> tuple[int, str] | None:
+    """查找当前屏幕上可见的系统「选择文件」对话框，返回 (hwnd, title)。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        found: list[tuple[int, str]] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, _lp):
+            if not u32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(512)
+            u32.GetWindowTextW(hwnd, buf, 512)
+            title = buf.value.strip()
+            if not title:
+                return True
+            cls = ctypes.create_unicode_buffer(256)
+            u32.GetClassNameW(hwnd, cls, 256)
+            if cls.value == "#32770" and any(k.lower() in title.lower() for k in _FILE_DIALOG_TITLES):
+                found.append((int(hwnd), title))
+                return False  # 找到即停止枚举
+            return True
+
+        u32.EnumWindows(cb, 0)
+        return found[0] if found else None
+    except Exception:
+        return None
+
+
+def _wait_file_dialog(timeout: float = 6.0) -> tuple[int, str] | None:
+    """等待「选择文件」窗口出现（点击上传按钮后可能有延迟）。"""
+    deadline = time.perf_counter() + max(0.0, timeout)
+    while True:
+        dlg = _find_file_dialog()
+        if dlg is not None:
+            return dlg
+        if time.perf_counter() >= deadline:
+            return None
+        time.sleep(0.15)
+
+
+def _activate_dialog(hwnd: int) -> None:
+    """把「选择文件」窗口切到前台，确保键盘操作落在它上面。"""
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        u32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    time.sleep(0.12)
+
+
+def _dialog_filename_edit(hwnd: int) -> tuple[int, int] | None:
+    """查找「选择文件」窗口里「文件名」输入框的中心屏幕坐标（不依赖界面语言）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        edits: list[tuple[bool, int, int]] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(ch, _lp):
+            cls = ctypes.create_unicode_buffer(128)
+            u32.GetClassNameW(ch, cls, 128)
+            if cls.value == "Edit":
+                r = wintypes.RECT()
+                u32.GetWindowRect(ch, ctypes.byref(r))
+                w, h = r.right - r.left, r.bottom - r.top
+                if w >= 80 and h >= 12:
+                    parent = u32.GetParent(ch)
+                    pcls = ctypes.create_unicode_buffer(128)
+                    u32.GetClassNameW(parent, pcls, 128)
+                    edits.append(("ComboBox" in pcls.value, r.left + w // 2, r.top + h // 2))
+            return True
+
+        u32.EnumChildWindows(hwnd, cb, 0)
+        for in_combo, x, y in edits:
+            if in_combo:
+                return x, y
+        return (edits[-1][1], edits[-1][2]) if edits else None
+    except Exception:
+        return None
+
+
 def _safe_crop(bgr: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
     """从图中取指定大小区域，越界部分用边缘复制补齐，保证返回 (h, w, 3)。"""
     sh, sw = bgr.shape[:2]
@@ -220,6 +313,7 @@ class Executor:
     def _execute_one(self, idx: int, step: dict) -> StepResult:
         """执行一个通用步骤：按固定顺序执行所有填了内容的动作。"""
         done = []
+        upload_handled = False
 
         try:
             # 1) 打开网址
@@ -237,6 +331,16 @@ class Executor:
                 if not r.ok:
                     return r
                 done.append(r.message)
+                # 鼠标点击上传按钮后弹出的「选择文件」窗口：自动接入本步配置的文件夹
+                if str(step.get("file_path", "")).strip():
+                    dlg = _wait_file_dialog(1.5)
+                    if dlg is not None:
+                        ur = self._upload_folder(step, idx=idx, dialog=dlg)
+                        self._log("DEBUG", f"第 {idx} 步 · 弹出「{dlg[1]}」后自动接入本步文件夹：{ur.message}")
+                        if not ur.ok:
+                            return ur
+                        done.append(ur.message)
+                        upload_handled = True
 
             # 3) 输入文字
             if str(step.get("text", "")).strip():
@@ -246,8 +350,8 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 4) 上传文件夹（或兼容旧任务里的单个文件）
-            if str(step.get("file_path", "")).strip():
+            # 4) 上传文件夹（或兼容旧任务里的单个文件；已在鼠标动作后自动接入则跳过）
+            if not upload_handled and str(step.get("file_path", "")).strip():
                 r = self._upload_folder(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 上传文件夹：{r.message}")
                 if not r.ok:
@@ -693,12 +797,24 @@ class Executor:
         return sorted((p for p in folder.iterdir() if p.is_file()), key=key)
 
     def _paste_one_file(self, f: Path, step: dict, idx: int,
-                        seq: int, total: int, mode: str) -> StepResult:
-        """把一个文件的完整路径粘贴到上传窗口并回车确认。"""
+                        seq: int, total: int, mode: str,
+                        hwnd: int | None = None) -> StepResult:
+        """把一个文件的完整路径粘贴到「选择文件」窗口并回车确认。"""
         import pyperclip
         path = str(f.resolve())
         self._log("DEBUG", f"第 {idx} 步 · 上传文件（{mode}，第 {seq}/{total} 个）：{path}（粘贴路径并回车）")
         pyperclip.copy(path)
+        if hwnd is not None:
+            _activate_dialog(hwnd)
+            edit = _dialog_filename_edit(hwnd)
+            if edit:
+                pyautogui.click(*edit)
+                time.sleep(0.1)
+            else:
+                pyautogui.hotkey("alt", "n")
+                time.sleep(0.12)
+            pyautogui.hotkey("ctrl", "a")
+            time.sleep(0.05)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.3)
         pyautogui.press("enter")
@@ -711,13 +827,52 @@ class Executor:
                     screenshot=shot)
         return StepResult(True, f"已上传 {f.name}（第 {seq}/{total} 个，{mode}）")
 
-    def _upload_folder(self, step: dict, idx: int = 0) -> StepResult:
-        """上传文件夹：
+    def _attach_folder_to_dialog(self, folder: Path, hwnd: int, title: str,
+                                 idx: int) -> bool:
+        """把整个文件夹一次性接入「选择文件」窗口：进入文件夹 → 全选文件 → 回车确认。
 
+        兼容中英文系统对话框：优先按 Win32 子控件定位「文件名」输入框，
+        找不到时用 Alt+N 聚焦（中/英文「文件名(N)」「File name(N)」通用）。
+        """
+        import pyperclip
+
+        path = str(folder.resolve())
+        self._log("DEBUG", f"第 {idx} 步 · 自动接入文件夹到「{title}」：{path}（进入目录 → 全选文件 → 确认）")
+        pyperclip.copy(path)
+        _activate_dialog(hwnd)
+        edit = _dialog_filename_edit(hwnd)
+        if edit:
+            pyautogui.click(*edit)
+            time.sleep(0.1)
+        else:
+            pyautogui.hotkey("alt", "n")
+            time.sleep(0.12)
+        pyautogui.hotkey("ctrl", "a")
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.25)
+        pyautogui.press("enter")  # 进入该文件夹
+        time.sleep(0.7)
+        if _find_file_dialog() is None:
+            return True  # 「选择文件夹」或单目标对话框已直接确认
+        # 进入目录后焦点通常在文件列表；Ctrl+A 全选所有文件，回车一次性选中
+        pyautogui.hotkey("ctrl", "a")
+        time.sleep(0.25)
+        pyautogui.press("enter")
+        deadline = time.perf_counter() + 4.0
+        while time.perf_counter() < deadline:
+            if _find_file_dialog() is None:
+                return True
+            time.sleep(0.2)
+        return False
+
+    def _upload_folder(self, step: dict, idx: int = 0,
+                       dialog: tuple[int, str] | None = None) -> StepResult:
+        """上传文件夹（自动接入弹出的「选择文件」窗口）：
+
+        · 鼠标点击弹出「选择文件」后，自动把本步「上传文件夹」路径接入窗口，无需手动选文件。
+        · 勾选「一次上传全部」：优先一次全选文件夹内所有文件；不支持多选时退回逐个粘贴。
         · 不勾「一次上传全部」：每轮按顺序取 1 个文件；
-          第 1 轮第 1 个、第 2 轮第 2 个……传完最后一个又回到第 1 个；
-          文件夹只有 1 个文件时，每轮都传这 1 个。
-        · 勾选「一次上传全部」：每轮把文件夹里所有文件按序全部传一遍。
+          第 1 轮第 1 个、第 2 轮第 2 个……传完最后一个又回到第 1 个。
         · 兼容旧任务：file_path 指向单个文件时，按旧行为每轮上传该文件。
         """
         raw = str(step.get("file_path", "")).strip()
@@ -748,42 +903,98 @@ class Executor:
             self._event("action_upload_fail", msg, extra={"file_path": raw})
             return StepResult(False, msg, need_choice=True)
 
+        if dialog is None:
+            dialog = _wait_file_dialog(6.0)
+        if dialog is None or _find_file_dialog() is None:
+            msg = ("未检测到「选择文件」窗口：请先用鼠标动作点击网页/软件里的上传按钮，"
+                   "弹出选择文件窗口后会自动接入本步配置的文件夹")
+            self._log("ERROR", f"第 {idx} 步 · 上传失败：{msg}")
+            self._event("action_upload_fail", msg, extra={"folder": str(folder)})
+            return StepResult(False, msg, need_choice=True)
+        hwnd, title = dialog
+        self._event("file_dialog_autofill",
+                    f"第 {idx} 步 · 检测到系统「{title}」窗口，自动接入本步文件夹：{folder}",
+                    extra={"dialog_title": title, "folder": str(folder),
+                           "file_count": len(files), "upload_all": upload_all,
+                           "loop": self.loop_i})
+
+        # 「选择文件夹」对话框：直接把文件夹路径填进去确认
+        if "文件夹" in title:
+            try:
+                if self._attach_folder_to_dialog(folder, hwnd, title, idx):
+                    shot = self._shot(f"第{idx}步接入文件夹")
+                    self._event("action_upload",
+                                f"第 {idx} 步 · 已自动把文件夹接入「{title}」：{folder}",
+                                extra={"folder": str(folder), "mode": "选择文件夹", "loop": self.loop_i},
+                                screenshot=shot)
+                    return StepResult(True, f"已自动接入文件夹 {folder.name}")
+            except Exception as e:
+                self._log("ERROR", f"第 {idx} 步 · 接入文件夹异常：{friendly_error(e)}", detail=traceback.format_exc())
+            return StepResult(False, f"自动接入文件夹失败：{title}", need_choice=True)
+
+        # 勾选「一次上传全部」且文件夹有多个文件：优先进入文件夹后一次性全选
+        if upload_all and p.is_dir() and len(files) > 1:
+            try:
+                if self._attach_folder_to_dialog(folder, hwnd, title, idx):
+                    shot = self._shot(f"第{idx}步全选文件夹")
+                    self._event("action_upload",
+                                f"第 {idx} 步 · 已自动接入文件夹全部 {len(files)} 个文件（一次全选）：{folder}",
+                                extra={"folder": str(folder), "files": [f.name for f in files],
+                                       "total": len(files), "mode": "一次全选文件夹全部文件",
+                                       "loop": self.loop_i},
+                                screenshot=shot)
+                    return StepResult(True, f"已自动接入文件夹全部 {len(files)} 个文件：" + "、".join(f.name for f in files[:5])
+                                      + ("…" if len(files) > 5 else ""))
+                self._log("WARN", f"第 {idx} 步 · 一次全选未成功（可能该窗口不支持多选），改用逐个粘贴文件路径")
+            except Exception as e:
+                self._log("WARN", f"第 {idx} 步 · 一次全选异常，改用逐个粘贴：{friendly_error(e)}")
+            # 对话框可能仍开着，先确认当前句柄
+            cur = _find_file_dialog()
+            hwnd = cur[0] if cur else hwnd
+
         self._event("action_upload_start",
                     f"第 {idx} 步 · 开始上传（{mode}）：{folder}｜文件夹共 {len(files)} 个文件｜第 {self.loop_i} 轮",
                     extra={"folder": str(folder), "files": [f.name for f in files],
                            "count": len(files), "mode": mode, "upload_all": upload_all,
                            "loop": self.loop_i})
 
+        # 逐个粘贴：勾选全部时传所有文件；不勾时按当前轮次取 1 个
         if upload_all:
-            names = []
-            for seq, f in enumerate(files, start=1):
-                if self.stop_cb():
-                    self._log("WARN", f"第 {idx} 步 · 用户请求停止，本次已上传 {len(names)}/{len(files)} 个文件")
-                    return StepResult(True, f"用户请求停止，已上传 {len(names)} 个文件")
-                # 第 2 个起，如果本步配置了点击位置，重新点击上传按钮打开选择窗口
-                if seq > 1 and str(step.get("template", "")).strip():
+            selected = [(seq, f, seq, len(files)) for seq, f in enumerate(files, start=1)]
+        else:
+            pos = (max(1, self.loop_i) - 1) % len(files)
+            selected = [(1, files[pos], pos + 1, len(files))]
+
+        names = []
+        for item_no, f, seq, total in selected:
+            if self.stop_cb():
+                self._log("WARN", f"第 {idx} 步 · 用户请求停止，本次已上传 {len(names)}/{len(selected)} 个文件")
+                return StepResult(True, f"用户请求停止，已上传 {len(names)} 个文件")
+            # 第 2 个起需要重新打开选择文件窗口
+            if item_no > 1:
+                if str(step.get("template", "")).strip():
                     self._log("DEBUG", f"第 {idx} 步 · 重新点击上传按钮以打开第 {seq} 个文件的选择窗口")
                     cr = self._click_image(step, idx=idx)
                     if not cr.ok:
                         self._log("WARN", f"第 {idx} 步 · 重新点击上传按钮失败，继续尝试粘贴路径：{cr.message}")
-                try:
-                    r = self._paste_one_file(f, step, idx=idx, seq=seq, total=len(files), mode=mode)
-                except Exception as e:
-                    tb = traceback.format_exc()
-                    self._log("ERROR", f"第 {idx} 步 · 上传第 {seq} 个文件异常：{friendly_error(e)}", detail=tb)
-                    self._event("action_upload_fail", f"上传 {f.name} 异常：{friendly_error(e)}",
-                                extra={"file_path": str(f)}, screenshot=self._shot(f"第{idx}步上传异常"))
-                    return StepResult(False, f"上传 {f.name} 失败：{friendly_error(e)}", need_choice=True)
-                if not r.ok:
-                    return r
-                names.append(f.name)
+                dlg = _wait_file_dialog(4.0)
+                hwnd = dlg[0] if dlg else None
+            try:
+                r = self._paste_one_file(f, step, idx=idx, seq=seq, total=total,
+                                         mode=mode, hwnd=hwnd)
+            except Exception as e:
+                tb = traceback.format_exc()
+                self._log("ERROR", f"第 {idx} 步 · 上传第 {seq} 个文件异常：{friendly_error(e)}", detail=tb)
+                self._event("action_upload_fail", f"上传 {f.name} 异常：{friendly_error(e)}",
+                            extra={"file_path": str(f)}, screenshot=self._shot(f"第{idx}步上传异常"))
+                return StepResult(False, f"上传 {f.name} 失败：{friendly_error(e)}", need_choice=True)
+            if not r.ok:
+                return r
+            names.append(f.name)
+        if upload_all and len(names) > 1:
             return StepResult(True, f"已按序上传文件夹全部 {len(names)} 个文件：" + "、".join(names[:5])
                               + ("…" if len(names) > 5 else ""))
-
-        # 逐个模式：按当前轮次取对应的一个文件，循环回到第 1 个
-        pos = (max(1, self.loop_i) - 1) % len(files)
-        f = files[pos]
-        return self._paste_one_file(f, step, idx=idx, seq=pos + 1, total=len(files), mode=mode)
+        return StepResult(True, f"已上传 {names[0]}（{mode}）")
 
     def _press_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "enter")).lower()
