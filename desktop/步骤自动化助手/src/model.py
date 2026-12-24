@@ -62,6 +62,11 @@ CLICK_ACTION_SHORT = {
 COMMON_DEFAULTS = {
     "url": "",                  # 打开网址
     "template": "",             # 点击位置图片（粘贴截图框选的区域）
+    "capture_full": "",         # 粘贴的完整原图（供「查看」显示全图）
+    "capture_marked": "",       # 完整原图 + 红框 + 黄点标注（供「查看」显示落点）
+    "capture_orig": "",         # 兼容旧字段：日志里的原始粘贴截图
+    "capture_box": [],          # 框选区域在原图中的像素坐标
+    "capture_image_size": [],   # 原始粘贴截图的像素尺寸
     "click_rx": 0.5,            # 点击点相对框选区域的横向比例（0~1）
     "click_ry": 0.5,            # 点击点相对框选区域的纵向比例（0~1）
     "click_action": "left_click",  # 鼠标动作：left_click / double_click / right_click / move_only
@@ -177,14 +182,20 @@ def validate_task(task: dict) -> tuple[bool, str]:
         return False, "任务不是 JSON 对象"
     if "steps" not in task or not isinstance(task["steps"], list):
         return False, "缺少步骤列表（steps）"
+    if not task["steps"]:
+        return False, "任务还没有步骤"
+    has_any = False
     for i, s in enumerate(task["steps"]):
         if not isinstance(s, dict):
             return False, f"第 {i+1} 步不是对象"
         t = s.get("type", "general")
         if t not in STEP_TYPES:
             return False, f"第 {i+1} 步类型未知：{type_label(t)}"
-        if not has_action(s):
-            return False, f"第 {i+1} 步没有配置任何动作"
+        if has_action(s):
+            has_any = True
+    # 「保存并下一步」会自动新增空白步骤，留空的步骤运行时直接跳过，不再拦截运行
+    if not has_any:
+        return False, "所有步骤都没有配置任何动作"
     return True, ""
 
 

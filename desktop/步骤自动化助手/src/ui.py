@@ -31,11 +31,11 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.1.3"
+APP_TITLE = "步骤自动化助手 v1.1.4"
 TIPS = (
     "使用提示：\n"
-    "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
-    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点，点旁边「👁 查看」可看图片与红色十字落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
+    "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
+    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点，点旁边「👁 查看」可看粘贴的完整原图、红框框选区域和红色十字/黄点落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
     "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
@@ -160,6 +160,11 @@ class App:
         ops1.pack(fill=X, pady=2)
         for text, cmd in [("↑ 上移", self.move_up), ("↓ 下移", self.move_down), ("删除", self.delete_step)]:
             Button(ops1, text=text, command=cmd, font=("Microsoft YaHei", 9)).pack(side=LEFT, padx=2)
+        self.step_save_btns = []
+        b = Button(ops1, text="💾 保存并下一步", command=self.save_and_next_step,
+                   fg="white", bg="#2980b9", font=("Microsoft YaHei", 9, "bold"))
+        b.pack(side=RIGHT, padx=2)
+        self.step_save_btns.append(b)
 
         ops2 = Frame(left)
         ops2.pack(fill=X, pady=4)
@@ -170,8 +175,14 @@ class App:
         # 右：步骤编辑（Canvas + 滚动条，内容再长也能上下滚动到，不再被窗口裁掉）
         right = Frame(mid, width=600)
         right.pack(side=LEFT, fill=BOTH, expand=True, padx=(6, 0))
-        Label(right, text="步骤编辑（按下方顺序执行，留空即跳过；可上下滚动）",
-              font=("Microsoft YaHei", 10, "bold")).pack(anchor=W)
+        ed_header = Frame(right)
+        ed_header.pack(fill=X)
+        Label(ed_header, text="步骤编辑（按下方顺序执行，留空即跳过；可上下滚动）",
+              font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT, anchor=W)
+        b = Button(ed_header, text="💾 保存并下一步", command=self.save_and_next_step,
+                   fg="white", bg="#2980b9", font=("Microsoft YaHei", 9, "bold"))
+        b.pack(side=RIGHT, padx=2)
+        self.step_save_btns.append(b)
         ed_box = Frame(right, relief="groove", bd=1)
         ed_box.pack(fill=BOTH, expand=True, pady=4)
         self.editor_canvas = Canvas(ed_box, highlightthickness=0, bd=0)
@@ -228,8 +239,9 @@ class App:
         self.current_index = sel[0]
         self._show_editor(self.task["steps"][self.current_index])
 
-    def add_step(self):
-        self._commit_editor()
+    def add_step(self, commit: bool = True):
+        if commit:
+            self._commit_editor()
         step = new_step("general")
         self.task["steps"].append(step)
         self._refresh_list()
@@ -240,6 +252,35 @@ class App:
         self.current_index = idx
         self._show_editor(step)
         self._event("ui_add_step", f"已添加第 {idx + 1} 步（通用步骤）", extra={"step": idx + 1})
+
+    def save_and_next_step(self):
+        """保存当前步骤后自动跳到下一步；已是最后一步则自动新增一步并跳过去。"""
+        if getattr(self, "running", False):
+            messagebox.showinfo("提示", "任务正在运行，请先停止后再编辑步骤")
+            return
+        self._commit_editor()
+        idx = self.current_index
+        if idx is None:
+            self.add_step(commit=False)
+            return
+        if idx >= len(self.task["steps"]) - 1:
+            prev = idx + 1
+            self.add_step(commit=False)
+            self._event("ui_save_next_step",
+                        f"第 {prev} 步已保存，自动新增并进入第 {prev + 1} 步",
+                        extra={"saved_step": prev, "next_step": prev + 1, "created": True},
+                        level="OK")
+            return
+        nxt = idx + 1
+        self.listbox.selection_clear(0, END)
+        self.listbox.selection_set(nxt)
+        self.listbox.see(nxt)
+        self.current_index = nxt
+        self._show_editor(self.task["steps"][nxt])
+        self._event("ui_save_next_step",
+                    f"第 {idx + 1} 步已保存，自动进入第 {nxt + 1} 步",
+                    extra={"saved_step": idx + 1, "next_step": nxt + 1, "created": False},
+                    level="OK")
 
     def delete_step(self):
         self._commit_editor()
@@ -332,7 +373,7 @@ class App:
             return f
 
         self._row("点击位置图片：", _template_row)
-        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选落点；点「👁 查看」可看图片和红色十字落点",
+        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选落点；点「👁 查看」可看粘贴的完整原图、红框框选区域和红色十字/黄点落点",
               wraplength=560, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["template"] = tpl
 
@@ -433,8 +474,10 @@ class App:
                                                       textvariable=wait_after, width=6))
         self._editor_vars["wait_after"] = wait_after
 
-        Button(self.editor, text="保存此步骤修改", command=self._commit_editor,
-               fg="white", bg="#2980b9", font=("Microsoft YaHei", 10)).pack(padx=10, pady=12, anchor=W)
+        b = Button(self.editor, text="💾 保存并进入下一步", command=self.save_and_next_step,
+                   fg="white", bg="#2980b9", font=("Microsoft YaHei", 10, "bold"))
+        b.pack(padx=10, pady=12, anchor=W)
+        self.step_save_btns.append(b)
         self._sync_editor_scroll()
         self.editor_canvas.yview_moveto(0)
 
@@ -477,9 +520,23 @@ class App:
                   outline=(255, 0, 0), width=max(1, lw // 2))
         return out
 
+    @staticmethod
+    def _resolve_view_image(rel, bases):
+        """在任务目录 / 日志目录下解析图片相对路径，找不到返回 None。"""
+        if not rel:
+            return None
+        p = Path(str(rel))
+        if p.is_absolute():
+            return p if p.is_file() else None
+        for base in bases:
+            cand = Path(base) / p
+            if cand.is_file():
+                return cand
+        return None
+
     def _view_click_position(self):
-        """查看当前步骤的点击位置图片：显示框选/落点标注、模板放大图与周围上下文图。"""
-        rel = self._editor_vars.get("template", StringVar()).get().strip()
+        """查看当前步骤：首项固定展示「粘贴的完整原图 + 红框框选区域 + 红十字/黄点落点」。"""
+        rel = str(self._editor_vars["template"].get()).strip() if "template" in self._editor_vars else ""
         if not rel:
             messagebox.showwarning("没有可查看的图片", "请先截图后按 Ctrl+V 粘贴并框选点击位置")
             return
@@ -490,36 +547,78 @@ class App:
             messagebox.showwarning("图片不存在", f"找不到点击位置图片：\n{p}")
             return
         try:
-            rx = float(self._editor_vars.get("click_rx", DoubleVar(value=0.5)).get())
-            ry = float(self._editor_vars.get("click_ry", DoubleVar(value=0.5)).get())
+            rx = float(self._editor_vars["click_rx"].get()) if "click_rx" in self._editor_vars else 0.5
+            ry = float(self._editor_vars["click_ry"].get()) if "click_ry" in self._editor_vars else 0.5
             tpl = Image.open(p)
             tw, th = tpl.size
             cx, cy = tw * rx, th * ry
+            rl = getattr(self, "runlog", None)
+            bases = [self.task_dir]
+            if rl is not None:
+                bases += [rl.dir, rl.shots_dir]
+            step = {}
+            if self.current_index is not None and 0 <= self.current_index < len(self.task["steps"]):
+                step = dict(self.task["steps"][self.current_index])
+
+            def _ev(key):
+                v = self._editor_vars.get(key)
+                return v.get() if hasattr(v, "get") else v
+
+            for k in ("capture_marked", "capture_full", "capture_orig",
+                      "capture_box", "capture_image_size"):
+                if k in self._editor_vars:
+                    step[k] = _ev(k)
+            box = step.get("capture_box")
+            orig_size = step.get("capture_image_size")
             items = []
 
-            # 1) 整张原始截图的框选标注（红框=框选区域，黄点=实际点击点）
-            marked_rel = self._editor_vars.get("capture_marked", StringVar()).get().strip()
-            marked_path = None
-            if marked_rel:
-                cand = Path(marked_rel)
-                if not cand.is_absolute():
-                    cand = self.runlog.dir / cand
-                if cand.is_file():
-                    marked_path = cand
-            if marked_path is None:
-                shots = getattr(self.runlog, "shots_dir", None)
-                if shots and shots.exists():
-                    cands = sorted(shots.glob("*_框选标注.jpg"),
-                                   key=lambda f: f.stat().st_mtime, reverse=True)
-                    if cands:
-                        marked_path = cands[0]
-            if marked_path is not None:
-                try:
-                    items.append(("① 原始截图框选标注（红框 = 框选区域，黄点 = 点击位置）",
-                                  Image.open(marked_path),
-                                  f"来源：{marked_path.name}｜点击点：横向{int(rx*100)}% / 纵向{int(ry*100)}%"))
-                except Exception:
-                    pass
+            # 1) 粘贴过来的完整原图（全图、不裁切）+ 红框框选区域 + 红色十字/黄点落点
+            full_path = self._resolve_view_image(step.get("capture_marked"), bases)
+            draw_mark = False
+            if full_path is None:
+                full_path = self._resolve_view_image(step.get("capture_full"), bases)
+                draw_mark = full_path is not None
+            if full_path is None:
+                full_path = self._resolve_view_image(step.get("capture_orig"), bases)
+                draw_mark = full_path is not None
+            if full_path is None and rl is not None and rl.shots_dir.exists():
+                cands = sorted(rl.shots_dir.glob("*_框选标注.jpg"),
+                               key=lambda f: f.stat().st_mtime, reverse=True)
+                if cands:
+                    full_path = cands[0]
+            if full_path is None and rl is not None and rl.shots_dir.exists():
+                cands = sorted(rl.shots_dir.glob("*_原始粘贴截图.jpg"),
+                               key=lambda f: f.stat().st_mtime, reverse=True)
+                if cands:
+                    full_path, draw_mark = cands[0], True
+
+            if full_path is not None:
+                full_img = Image.open(full_path).convert("RGB")
+                if draw_mark:
+                    scaled_box = None
+                    if (box and len(box) == 4 and orig_size
+                            and float(orig_size[0]) > 0 and float(orig_size[1]) > 0):
+                        sx = full_img.width / float(orig_size[0])
+                        sy = full_img.height / float(orig_size[1])
+                        scaled_box = (box[0] * sx, box[1] * sy,
+                                      box[2] * sx, box[3] * sy)
+                        fcx = scaled_box[0] + (scaled_box[2] - scaled_box[0]) * rx
+                        fcy = scaled_box[1] + (scaled_box[3] - scaled_box[1]) * ry
+                    else:
+                        fcx, fcy = full_img.width * rx, full_img.height * ry
+                    full_img = self._marked_preview(full_img, fcx, fcy, scaled_box)
+                items.append((
+                    "① 粘贴的完整截图（全图；红框 = 框选区域，红色十字 + 黄点 = 点击位置）",
+                    full_img,
+                    f"完整原图 {full_img.width}×{full_img.height} 像素｜"
+                    f"框内落点：横向{int(rx*100)}% / 纵向{int(ry*100)}%｜{full_path.name}",
+                ))
+            else:
+                items.append((
+                    "① 粘贴的完整截图（未找到，请重新截图后 Ctrl+V 框选一次）",
+                    self._marked_preview(tpl, cx, cy),
+                    "旧步骤没有保留完整原图，重新粘贴并框选后即可在此看到全图与点击位置",
+                ))
 
             # 2) 框选模板放大图 + 落点十字
             zoom = min(4.0, max(1.0, 320 / max(1, tw)))
@@ -551,7 +650,7 @@ class App:
         top.transient(self.root)
         top.grab_set()
 
-        Label(top, text="点击位置预览：红框 = 框选区域，红色十字 + 黄点 = 鼠标实际点击位置",
+        Label(top, text="点击位置预览：① 为粘贴的完整原图；红框 = 框选区域，红色十字 + 黄点 = 鼠标实际点击位置",
               fg="white", bg="#c0392b", font=("Microsoft YaHei", 10), pady=6).pack(fill=X)
 
         container = Frame(top)
@@ -597,7 +696,7 @@ class App:
         top.bind("<Escape>", lambda e: top.destroy())
         Button(top, text="关闭", command=top.destroy, fg="white", bg="#2980b9",
                font=("Microsoft YaHei", 10, "bold")).pack(pady=8)
-        top.after(50, _on_configure)
+        top.after(50, lambda: (_on_configure(), cv.yview_moveto(0)))
 
     def _on_paste(self, event=None):
         """全局 Ctrl+V：剪贴板是图片时，自动弹出框选窗口，不再走上传文件。"""
@@ -644,8 +743,18 @@ class App:
         if key == "template":
             self._editor_vars["click_rx"].set(result["rx"])
             self._editor_vars["click_ry"].set(result["ry"])
-            self._editor_vars["capture_marked"] = StringVar(value=str(ev.get("marked") or ""))
+            full_p = result.get("full_path")
+            marked_p = result.get("full_marked_path")
+            self._editor_vars["capture_full"] = StringVar(
+                value=str(full_p.relative_to(self.task_dir)).replace("\\", "/")
+                if full_p and full_p.is_relative_to(self.task_dir) else "")
+            self._editor_vars["capture_marked"] = StringVar(
+                value=str(marked_p.relative_to(self.task_dir)).replace("\\", "/")
+                if marked_p and marked_p.is_relative_to(self.task_dir)
+                else str(ev.get("marked") or ""))
             self._editor_vars["capture_orig"] = StringVar(value=str(ev.get("orig") or ""))
+            self._editor_vars["capture_box"] = list(result.get("box") or [])
+            self._editor_vars["capture_image_size"] = list(result.get("image_size") or [])
             self._update_click_point_label()
         self._commit_editor()
         self._event(
@@ -654,7 +763,9 @@ class App:
             f"框选区域 {result.get('box')}，点击点比例 ({result['rx']:.2f}, {result['ry']:.2f})",
             extra={"template": rel, "rx": result["rx"], "ry": result["ry"],
                    "box": result.get("box"), "image_size": result.get("image_size"),
-                   "click_in_image": ev.get("click"), "original_screenshot": ev.get("orig")},
+                   "click_in_image": ev.get("click"), "original_screenshot": ev.get("orig"),
+                   "full_image": self._editor_vars.get("capture_full")
+                   and self._editor_vars["capture_full"].get()},
             screenshot=ev.get("marked"), level="OK",
         )
 
@@ -690,9 +801,12 @@ class App:
             step["template"] = self._editor_vars["template"].get().strip()
             step["click_rx"] = float(self._editor_vars["click_rx"].get())
             step["click_ry"] = float(self._editor_vars["click_ry"].get())
-            for ek in ("capture_marked", "capture_orig"):
+            for ek in ("capture_full", "capture_marked", "capture_orig"):
                 if ek in self._editor_vars:
                     step[ek] = self._editor_vars[ek].get()
+            for ek in ("capture_box", "capture_image_size"):
+                if ek in self._editor_vars:
+                    step[ek] = self._editor_vars[ek]
             step["click_action"] = str(self._editor_vars["click_action"].get())
             # 同步旧字段，便于老版本任务文件/排查包识别
             step["double_click"] = step["click_action"] == "double_click"
@@ -873,6 +987,8 @@ class App:
 
     def _set_buttons_running(self, running: bool):
         self.btn_add.config(state=DISABLED if running else NORMAL)
+        for b in getattr(self, "step_save_btns", []):
+            b.config(state=DISABLED if running else NORMAL)
 
     # ---------- 日志与排查包 ----------
     def _log_ui(self, level: str, msg: str, detail: str | None = None):

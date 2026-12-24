@@ -375,7 +375,8 @@ class Executor:
                 done.append(r.message)
 
             if not done:
-                return StepResult(False, "这一步没有配置任何动作", need_choice=True)
+                self._log("DEBUG", f"第 {idx} 步 · 空白步骤，已自动跳过")
+                return StepResult(True, "空白步骤，已自动跳过")
             return StepResult(True, "；".join(done))
 
         except Exception as e:

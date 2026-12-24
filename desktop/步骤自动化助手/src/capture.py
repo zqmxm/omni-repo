@@ -22,6 +22,25 @@ from PIL import Image, ImageDraw, ImageGrab, ImageTk
 from model import context_pad
 
 
+def _draw_mark_full(img: Image.Image, box: tuple, click: tuple) -> Image.Image:
+    """在粘贴的完整原图上画红框（框选区域）+ 红色十字/黄点（实际点击位置）。"""
+    out = img.convert("RGB").copy()
+    d = ImageDraw.Draw(out)
+    w, h = out.size
+    lw = max(4, int(min(w, h) * 0.006))
+    x0, y0, x1, y1 = [int(round(v)) for v in box]
+    d.rectangle((max(0, x0), max(0, y0), min(w - 1, x1), min(h - 1, y1)),
+                outline=(255, 0, 0), width=lw + 2)
+    cx, cy = int(round(click[0])), int(round(click[1]))
+    arm = max(24, int(min(w, h) * 0.05))
+    d.line((cx - arm, cy, cx + arm, cy), fill=(255, 0, 0), width=lw)
+    d.line((cx, cy - arm, cx, cy + arm), fill=(255, 0, 0), width=lw)
+    r = max(10, lw * 2)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 200, 0),
+              outline=(255, 0, 0), width=max(2, lw // 2))
+    return out
+
+
 def _clipboard_image() -> Image.Image | None:
     """读取剪贴板中的图片；没有图片返回 None。"""
     try:
@@ -253,8 +272,15 @@ def _select_from_image(
                      min(y1, max(y0, float(raw_click[1]))))
             rx = min(1.0, max(0.0, (click[0] - x0) / max(1, x1 - x0)))
             ry = min(1.0, max(0.0, (click[1] - y0) / max(1, y1 - y0)))
+            # 保存「粘贴的完整原图」与「带红框 + 红十字/黄点标注的全图」，
+            # 随步骤一起持久化，重启软件/导入任务后点「👁 查看」始终能看到全图和落点。
+            full_out = out.with_name(out.stem + ".full.png")
+            img.convert("RGB").save(full_out)
+            full_marked_out = out.with_name(out.stem + ".full_marked.png")
+            _draw_mark_full(img, (x0, y0, x1, y1), click).save(full_marked_out)
             result["value"] = {
                 "path": out, "rx": rx, "ry": ry, "context_path": ctx_out, "context_pad": pad,
+                "full_path": full_out, "full_marked_path": full_marked_out,
                 "box": (x0, y0, x1, y1), "image_size": (iw, ih),
             }
             if evidence_cb is not None:
