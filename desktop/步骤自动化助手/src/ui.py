@@ -31,7 +31,7 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.1.4"
+APP_TITLE = "步骤自动化助手 v1.1.5"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -664,13 +664,18 @@ class App:
         win_id = cv.create_window(0, 0, window=inner, anchor="nw")
 
         photos = []
+        top._preview_photos = photos  # 窗口存活期间一直持有 PhotoImage 引用，防止被回收变白框
         max_w = max(320, min(int(880 * dpi), int(sw * 0.72)))
-        for title, im, note in items:
+        max_h = max(240, int(sh * 0.62))
+        for item_i, (title, im, note) in enumerate(items):
             Label(inner, text=title, font=("Microsoft YaHei", 10, "bold"),
                   fg="#2980b9", bg="#f4f6f7", anchor=W, justify=LEFT
                   ).pack(fill=X, padx=14, pady=(12, 4))
             scale = min(1.0, max_w / max(1, im.width))
-            if im.width < 220 and im.height < 220:
+            if item_i == 0:
+                # 首项完整原图：同时受高度限制，保证一张图 + 落点在一屏内完整可见
+                scale = min(scale, max_h / max(1, im.height))
+            elif im.width < 220 and im.height < 220:
                 scale = min(3.0, 320 / max(1, im.width))
             if abs(scale - 1.0) > 0.01:
                 disp = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))),
@@ -679,7 +684,9 @@ class App:
                 disp = im
             ph = ImageTk.PhotoImage(disp)
             photos.append(ph)
-            Label(inner, image=ph, bg="white", bd=1, relief="solid").pack(padx=14, pady=2)
+            pic_lbl = Label(inner, image=ph, bg="white", bd=1, relief="solid")
+            pic_lbl.image = ph  # Tkinter 只保存图像名，必须再绑一份 Python 引用
+            pic_lbl.pack(padx=14, pady=2)
             Label(inner, text=note, font=("Microsoft YaHei", 8), fg="#7f8c8d",
                   bg="#f4f6f7", anchor=W, justify=LEFT
                   ).pack(fill=X, padx=14, pady=(0, 6))
