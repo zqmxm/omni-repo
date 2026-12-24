@@ -12,8 +12,10 @@ import threading
 import time
 import traceback
 from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageTk
 from tkinter import (
-    Tk, Frame, Listbox, Label, Entry, Button, Text, Scrollbar, StringVar,
+    Tk, Toplevel, Frame, Listbox, Label, Entry, Button, Text, Scrollbar, StringVar,
     IntVar, DoubleVar, BooleanVar, END, messagebox,
     filedialog, ttk, SINGLE, N, S, E, W, NW, LEFT, RIGHT, TOP, BOTTOM, BOTH, X, Y,
     DISABLED, NORMAL, Canvas, VERTICAL,
@@ -22,18 +24,18 @@ from tkinter import (
 from model import (
     new_step, new_task, step_summary,
     save_task, load_task, validate_task, friendly_error,
-    get_click_action, CLICK_ACTION_UI,
+    get_click_action, CLICK_ACTION_UI, context_pad,
 )
 from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.1.2"
+APP_TITLE = "步骤自动化助手 v1.1.3"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
-    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
+    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点，点旁边「👁 查看」可看图片与红色十字落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
     "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
@@ -319,14 +321,26 @@ class App:
         # ===== 2. 粘贴截图框选鼠标动作位置 =====
         self._section("② 鼠标动作位置（截图后按 Ctrl+V 粘贴，填了才执行）")
         tpl = StringVar(value=step.get("template", ""))
-        self._row("点击位置图片：", lambda p: Entry(p, textvariable=tpl, font=("Microsoft YaHei", 9)))
-        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选落点",
+
+        def _template_row(parent):
+            f = Frame(parent)
+            Entry(f, textvariable=tpl, font=("Microsoft YaHei", 9)).pack(
+                side=LEFT, fill=X, expand=True)
+            Button(f, text="👁 查看", command=self._view_click_position,
+                   fg="white", bg="#2980b9", font=("Microsoft YaHei", 9, "bold")
+                   ).pack(side=LEFT, padx=(6, 0))
+            return f
+
+        self._row("点击位置图片：", _template_row)
+        Label(self.editor, text="　先截图（Win+Shift+S / 微信截图），点上方输入框按 Ctrl+V 粘贴，再框选落点；点「👁 查看」可看图片和红色十字落点",
               wraplength=560, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["template"] = tpl
 
         # 落点提示（在图片上框内单击可调整）
         self._editor_vars["click_rx"] = DoubleVar(value=float(step.get("click_rx", 0.5) or 0.5))
         self._editor_vars["click_ry"] = DoubleVar(value=float(step.get("click_ry", 0.5) or 0.5))
+        self._editor_vars["capture_marked"] = StringVar(value=str(step.get("capture_marked", "") or ""))
+        self._editor_vars["capture_orig"] = StringVar(value=str(step.get("capture_orig", "") or ""))
         pv = StringVar(value="")
         self._editor_vars["click_point_label"] = pv
         lbl = Label(self.editor, textvariable=pv, font=("Microsoft YaHei", 9), fg="#7f8c8d")
@@ -442,6 +456,149 @@ class App:
         self._update_click_point_label()
         self._log("INFO", "鼠标点击点已重置为框选区域中心")
 
+    @staticmethod
+    def _marked_preview(img: Image.Image, cx: float, cy: float,
+                        box: tuple | None = None) -> Image.Image:
+        """在图片副本上画红框 + 红色十字 + 黄色圆点，直观标出真实点击位置。"""
+        out = img.convert("RGB").copy()
+        d = ImageDraw.Draw(out)
+        w, h = out.size
+        lw = max(2, int(min(w, h) * 0.008))
+        if box:
+            d.rectangle((max(0, int(box[0])), max(0, int(box[1])),
+                         min(w - 1, int(box[2])), min(h - 1, int(box[3]))),
+                        outline=(255, 0, 0), width=lw + 1)
+        x, y = int(round(cx)), int(round(cy))
+        arm = max(12, int(min(w, h) * 0.08))
+        d.line((x - arm, y, x + arm, y), fill=(255, 0, 0), width=lw)
+        d.line((x, y - arm, x, y + arm), fill=(255, 0, 0), width=lw)
+        r = max(4, lw * 2)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=(255, 200, 0),
+                  outline=(255, 0, 0), width=max(1, lw // 2))
+        return out
+
+    def _view_click_position(self):
+        """查看当前步骤的点击位置图片：显示框选/落点标注、模板放大图与周围上下文图。"""
+        rel = self._editor_vars.get("template", StringVar()).get().strip()
+        if not rel:
+            messagebox.showwarning("没有可查看的图片", "请先截图后按 Ctrl+V 粘贴并框选点击位置")
+            return
+        p = Path(rel)
+        if not p.is_absolute():
+            p = self.task_dir / p
+        if not p.is_file():
+            messagebox.showwarning("图片不存在", f"找不到点击位置图片：\n{p}")
+            return
+        try:
+            rx = float(self._editor_vars.get("click_rx", DoubleVar(value=0.5)).get())
+            ry = float(self._editor_vars.get("click_ry", DoubleVar(value=0.5)).get())
+            tpl = Image.open(p)
+            tw, th = tpl.size
+            cx, cy = tw * rx, th * ry
+            items = []
+
+            # 1) 整张原始截图的框选标注（红框=框选区域，黄点=实际点击点）
+            marked_rel = self._editor_vars.get("capture_marked", StringVar()).get().strip()
+            marked_path = None
+            if marked_rel:
+                cand = Path(marked_rel)
+                if not cand.is_absolute():
+                    cand = self.runlog.dir / cand
+                if cand.is_file():
+                    marked_path = cand
+            if marked_path is None:
+                shots = getattr(self.runlog, "shots_dir", None)
+                if shots and shots.exists():
+                    cands = sorted(shots.glob("*_框选标注.jpg"),
+                                   key=lambda f: f.stat().st_mtime, reverse=True)
+                    if cands:
+                        marked_path = cands[0]
+            if marked_path is not None:
+                try:
+                    items.append(("① 原始截图框选标注（红框 = 框选区域，黄点 = 点击位置）",
+                                  Image.open(marked_path),
+                                  f"来源：{marked_path.name}｜点击点：横向{int(rx*100)}% / 纵向{int(ry*100)}%"))
+                except Exception:
+                    pass
+
+            # 2) 框选模板放大图 + 落点十字
+            zoom = min(4.0, max(1.0, 320 / max(1, tw)))
+            big = (tpl.resize((max(1, int(tw * zoom)), max(1, int(th * zoom))),
+                              Image.Resampling.LANCZOS) if zoom > 1 else tpl)
+            items.append((f"② 框选模板图（{tw}×{th} 像素；红色十字/黄点 = 实际点击位置）",
+                          self._marked_preview(big, big.width * rx, big.height * ry),
+                          f"点击点：横向{int(rx*100)}% / 纵向{int(ry*100)}%｜{p.name}"))
+
+            # 3) 周围上下文图（带红框与落点）
+            ctx_path = p.with_name(p.stem + ".ctx.png")
+            if ctx_path.is_file():
+                ctx = Image.open(ctx_path)
+                pad = context_pad((tw, th))
+                items.append(("③ 框选区域及周围环境（红框 = 匹配范围，黄点 = 点击位置）",
+                              self._marked_preview(ctx, pad + cx, pad + cy,
+                                                   (pad, pad, pad + tw, pad + th)),
+                              f"运行时识图复核会比对这块周围环境，确认点的是同一个目标｜{ctx_path.name}"))
+        except Exception as e:
+            messagebox.showerror("查看失败", f"读取点击位置图片失败：{friendly_error(e)}")
+            return
+
+        top = Toplevel(self.root)
+        top.title("查看点击位置")
+        dpi = getattr(self, "dpi_scale", 1.0)
+        sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+        top.geometry(f"{max(int(640*dpi), min(int(980*dpi), sw-int(60*dpi)))}x"
+                     f"{max(int(460*dpi), min(int(780*dpi), sh-int(100*dpi)))}")
+        top.transient(self.root)
+        top.grab_set()
+
+        Label(top, text="点击位置预览：红框 = 框选区域，红色十字 + 黄点 = 鼠标实际点击位置",
+              fg="white", bg="#c0392b", font=("Microsoft YaHei", 10), pady=6).pack(fill=X)
+
+        container = Frame(top)
+        container.pack(fill=BOTH, expand=True)
+        cv = Canvas(container, bg="#f4f6f7", highlightthickness=0)
+        sb = Scrollbar(container, orient=VERTICAL, command=cv.yview)
+        cv.config(yscrollcommand=sb.set)
+        cv.pack(side=LEFT, fill=BOTH, expand=True)
+        sb.pack(side=RIGHT, fill=Y)
+        inner = Frame(cv, bg="#f4f6f7")
+        win_id = cv.create_window(0, 0, window=inner, anchor="nw")
+
+        photos = []
+        max_w = max(320, min(int(880 * dpi), int(sw * 0.72)))
+        for title, im, note in items:
+            Label(inner, text=title, font=("Microsoft YaHei", 10, "bold"),
+                  fg="#2980b9", bg="#f4f6f7", anchor=W, justify=LEFT
+                  ).pack(fill=X, padx=14, pady=(12, 4))
+            scale = min(1.0, max_w / max(1, im.width))
+            if im.width < 220 and im.height < 220:
+                scale = min(3.0, 320 / max(1, im.width))
+            if abs(scale - 1.0) > 0.01:
+                disp = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))),
+                                 Image.Resampling.LANCZOS)
+            else:
+                disp = im
+            ph = ImageTk.PhotoImage(disp)
+            photos.append(ph)
+            Label(inner, image=ph, bg="white", bd=1, relief="solid").pack(padx=14, pady=2)
+            Label(inner, text=note, font=("Microsoft YaHei", 8), fg="#7f8c8d",
+                  bg="#f4f6f7", anchor=W, justify=LEFT
+                  ).pack(fill=X, padx=14, pady=(0, 6))
+
+        def _on_configure(_e=None):
+            cv.update_idletasks()
+            cv.itemconfigure(win_id, width=cv.winfo_width())
+            cv.config(scrollregion=(0, 0, max(1, cv.winfo_width()),
+                                    max(1, inner.winfo_height())))
+
+        inner.bind("<Configure>", _on_configure)
+        top.bind("<Configure>", _on_configure)
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        top.bind("<Escape>", lambda e: top.destroy())
+        Button(top, text="关闭", command=top.destroy, fg="white", bg="#2980b9",
+               font=("Microsoft YaHei", 10, "bold")).pack(pady=8)
+        top.after(50, _on_configure)
+
     def _on_paste(self, event=None):
         """全局 Ctrl+V：剪贴板是图片时，自动弹出框选窗口，不再走上传文件。"""
         if self._selecting:
@@ -480,15 +637,17 @@ class App:
             self._selecting = False
         if not result:
             return
+        ev = self._capture_evidence or {}
         path = result["path"]
         rel = str(path.relative_to(self.task_dir)).replace("\\", "/")
         var.set(rel)
         if key == "template":
             self._editor_vars["click_rx"].set(result["rx"])
             self._editor_vars["click_ry"].set(result["ry"])
+            self._editor_vars["capture_marked"] = StringVar(value=str(ev.get("marked") or ""))
+            self._editor_vars["capture_orig"] = StringVar(value=str(ev.get("orig") or ""))
             self._update_click_point_label()
         self._commit_editor()
-        ev = self._capture_evidence or {}
         self._event(
             "ui_paste_capture",
             f"粘贴截图并框选：{rel}，原图 {result.get('image_size')}，"
@@ -531,6 +690,9 @@ class App:
             step["template"] = self._editor_vars["template"].get().strip()
             step["click_rx"] = float(self._editor_vars["click_rx"].get())
             step["click_ry"] = float(self._editor_vars["click_ry"].get())
+            for ek in ("capture_marked", "capture_orig"):
+                if ek in self._editor_vars:
+                    step[ek] = self._editor_vars[ek].get()
             step["click_action"] = str(self._editor_vars["click_action"].get())
             # 同步旧字段，便于老版本任务文件/排查包识别
             step["double_click"] = step["click_action"] == "double_click"
