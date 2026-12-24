@@ -228,31 +228,43 @@ def _select_from_image(
         if not box:
             messagebox.showwarning("尚未框选", "请先在图片上拖拽框选一个区域")
             return
-        x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
-        crop = img.crop((x0, y0, x1, y1))
-        out = templates_dir / f"{suggested_name}_{int(time.time())}.png"
-        crop.save(out)
-        # 额外保存「框选区域 + 周围一圈」上下文图，供运行时识图复核：
-        # 区分长得相似的相邻图标/按钮（如「新建文件夹」与旁边「新建文本文档」）。
-        # 文件名与主模板一一对应：<主模板名>.ctx.png；边缘用复制填充保证尺寸固定。
-        pad = context_pad(crop.size)
-        arr = np.array(img.convert("RGB"))
-        padded = cv2.copyMakeBorder(arr, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
-        ctx = padded[y0:y1 + 2 * pad, x0:x1 + 2 * pad]
-        ctx_out = out.with_name(out.stem + ".ctx.png")
-        Image.fromarray(ctx).save(ctx_out)
-        click = state["click"] or ((x0 + x1) / 2, (y0 + y1) / 2)
-        rx = min(1.0, max(0.0, (click[0] - x0) / max(1, x1 - x0)))
-        ry = min(1.0, max(0.0, (click[1] - y0) / max(1, y1 - y0)))
-        result["value"] = {
-            "path": out, "rx": rx, "ry": ry, "context_path": ctx_out, "context_pad": pad,
-            "box": (x0, y0, x1, y1), "image_size": (iw, ih),
-        }
-        if evidence_cb is not None:
-            try:
-                evidence_cb(img, result["value"]["box"], click)
-            except Exception:
-                pass
+        try:
+            # 从 state["box"] 解包并取整；拖拽可能超出画布边界，需裁到原图范围内
+            x0, y0, x1, y1 = [int(round(v)) for v in box]
+            x0, x1 = max(0, min(x0, x1)), min(iw, max(x0, x1))
+            y0, y1 = max(0, min(y0, y1)), min(ih, max(y0, y1))
+            if x1 - x0 < 5 or y1 - y0 < 5:
+                messagebox.showwarning("框选区域过小", "请重新拖拽框选至少 5×5 像素的区域")
+                return
+            crop = img.crop((x0, y0, x1, y1))
+            out = templates_dir / f"{suggested_name}_{int(time.time() * 1000)}.png"
+            crop.save(out)
+            # 额外保存「框选区域 + 周围一圈」上下文图，供运行时识图复核：
+            # 区分长得相似的相邻图标/按钮（如「新建文件夹」与旁边「新建文本文档」）。
+            # 文件名与主模板一一对应：<主模板名>.ctx.png；边缘用复制填充保证尺寸固定。
+            pad = context_pad(crop.size)
+            arr = np.array(img.convert("RGB"))
+            padded = cv2.copyMakeBorder(arr, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+            ctx = padded[y0:y1 + 2 * pad, x0:x1 + 2 * pad]
+            ctx_out = out.with_name(out.stem + ".ctx.png")
+            Image.fromarray(ctx).save(ctx_out)
+            raw_click = state["click"] or ((x0 + x1) / 2, (y0 + y1) / 2)
+            click = (min(x1, max(x0, float(raw_click[0]))),
+                     min(y1, max(y0, float(raw_click[1]))))
+            rx = min(1.0, max(0.0, (click[0] - x0) / max(1, x1 - x0)))
+            ry = min(1.0, max(0.0, (click[1] - y0) / max(1, y1 - y0)))
+            result["value"] = {
+                "path": out, "rx": rx, "ry": ry, "context_path": ctx_out, "context_pad": pad,
+                "box": (x0, y0, x1, y1), "image_size": (iw, ih),
+            }
+            if evidence_cb is not None:
+                try:
+                    evidence_cb(img, result["value"]["box"], click)
+                except Exception:
+                    pass
+        except Exception as exc:
+            messagebox.showerror("保存框选失败", f"保存框选区域时出错：{exc}")
+            return
         top.destroy()
 
     def cancel():

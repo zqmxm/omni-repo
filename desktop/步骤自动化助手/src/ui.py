@@ -29,7 +29,7 @@ from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 
-APP_TITLE = "步骤自动化助手 v1.1.0"
+APP_TITLE = "步骤自动化助手 v1.1.1"
 TIPS = (
     "使用提示：\n"
     "1. 点「＋ 添加步骤」新增一步，下方动作按需填写，留空自动跳过。\n"
