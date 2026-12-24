@@ -57,16 +57,21 @@ class RuleTableTests(unittest.TestCase):
             p = make_rule_template(Path(td) / "替换规则表模板.xlsx")
             schemes, sheet = parse_rules(p)
             self.assertEqual(sheet, "替换规则")
-            self.assertEqual(len(schemes), 2)
-            self.assertEqual(schemes[0].name, "方案1")
-            self.assertEqual(len(schemes[0].rules), 2)
-            self.assertEqual(schemes[1].name, "方案2")
-            self.assertEqual(len(schemes[1].rules), 2)
-            self.assertEqual(schemes[0].folder_name, "01_方案1")
-            self.assertEqual(schemes[0].rules[0].old, "111")
-            self.assertEqual(schemes[0].rules[0].new, "222")
-            self.assertEqual(schemes[0].rules[1].scope, "内容")
-            self.assertEqual(schemes[1].rules[0].new, "333")
+            self.assertEqual(len(schemes), 3)
+            self.assertEqual([s.name for s in schemes], ["甲公司版", "乙公司版", "丙公司版"])
+            self.assertEqual([s.folder_name for s in schemes],
+                             ["01_甲公司版", "02_乙公司版", "03_丙公司版"])
+            for s in schemes:
+                self.assertEqual(len(s.rules), 2)
+                self.assertEqual([(r.old, r.new) for r in s.rules][0][0], "111")
+            self.assertEqual(schemes[0].rules[1].new, "李四")
+            self.assertEqual(schemes[1].rules[1].new, "王五")
+            self.assertEqual(schemes[2].rules[1].new, "赵六")
+            # 「填写示例」「填写说明」不会干扰规则解析
+            wb = openpyxl.load_workbook(p)
+            self.assertIn("填写示例", wb.sheetnames)
+            self.assertIn("填写说明", wb.sheetnames)
+            wb.close()
 
     def test_blank_scheme_auto_named_and_scope(self):
         with tempfile.TemporaryDirectory() as td:
@@ -259,6 +264,33 @@ class GenerationTests(unittest.TestCase):
             self.assertTrue((d / "报告888.docx").is_file())
             self.assertTrue((d / "表888.xlsx").is_file())
             self.assertIn("主题111", docx.Document(d / "报告888.docx").paragraphs[0].text)
+
+    def test_multi_rules_per_scheme_and_multi_schemes(self):
+        """用户场景：一个原文件，每套替换 2 条以上不同内容，生成多套各不相同的结果。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = td / "合同_111.docx"
+            make_docx(src, "客户：111；负责人：张三")
+
+            rule_path = make_rule_template(td / "规则.xlsx")
+            schemes, _ = parse_rules(rule_path)
+            res = generator.generate(generator.collect_templates([src]), schemes, td / "output")
+            self.assertEqual(len(res.errors), 0, res.errors)
+            self.assertEqual([d.name for d in res.scheme_dirs],
+                             ["01_甲公司版", "02_乙公司版", "03_丙公司版"])
+
+            expected = [
+                ("合同_甲公司.docx", "客户：甲公司；负责人：李四"),
+                ("合同_乙公司.docx", "客户：乙公司；负责人：王五"),
+                ("合同_丙公司.docx", "客户：丙公司；负责人：赵六"),
+            ]
+            for d, (fname, content) in zip(res.scheme_dirs, expected):
+                out_file = d / fname
+                self.assertTrue(out_file.is_file(), str(out_file))
+                self.assertIn(content, docx.Document(out_file).paragraphs[0].text)
+                self.assertEqual(docx.Document(out_file).tables[0].cell(0, 0).text, content)
+            # 原模板未被改动
+            self.assertIn("客户：111；负责人：张三", docx.Document(src).paragraphs[0].text)
 
 
 if __name__ == "__main__":

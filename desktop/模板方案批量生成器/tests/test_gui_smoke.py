@@ -28,8 +28,8 @@ class GuiSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             rule = make_rule_template(Path(td) / "规则.xlsx")
             win.load_rules(str(rule))
-            self.assertEqual(len(win.schemes), 2)
-            self.assertEqual(win.preview.rowCount(), 2)
+            self.assertEqual(len(win.schemes), 3)
+            self.assertEqual(win.preview.rowCount(), 3)
             win.add_templates([td])
             self.assertEqual(len(win.template_paths()), 1)
             self.assertTrue(win.out_edit.text().endswith("output"))

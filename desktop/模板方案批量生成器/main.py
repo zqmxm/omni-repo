@@ -130,30 +130,50 @@ class HelpDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("替换规则表 · 填写说明")
-        self.resize(620, 430)
+        self.resize(760, 560)
         layout = QVBoxLayout(self)
         text = QTextEdit()
         text.setReadOnly(True)
         text.setHtml("""
         <h3>替换规则表怎么填？</h3>
-        <p>规则表是一个 .xlsx 文件，使用第一个工作表「<b>替换规则</b>」，第 1 行是表头：</p>
-        <p style="background:#EFF6FF;padding:8px;border-radius:6px;">
-        <b>方案名</b> ｜ <b>原内容</b> ｜ <b>替换为</b> ｜ <b>适用范围</b>
+        <p style="background:#FEF3C7;padding:10px;border-radius:6px;color:#92400E;">
+        <b>最重要：<u>一个「方案名」＝ 一套输出</u>。</b><br>
+        同一个方案名写 2 行以上 = 这一套输出里依次执行 2 条以上替换；<br>
+        换一个方案名 = 从同一个原文件/文件夹再生成一套不一样的结果。
+        </p>
+        <p>只填工作簿第一个工作表「<b>替换规则</b>」，第 4 行是表头，第 5 行起填规则：</p>
+        <table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;font-size:12px;">
+          <tr style="background:#2563EB;color:#fff;">
+            <th>方案名</th><th>原内容</th><th>替换为</th><th>适用范围</th>
+          </tr>
+          <tr style="background:#EFF6FF;">
+            <td><b>甲公司版</b></td><td>111</td><td>甲公司</td><td>两者</td>
+          </tr>
+          <tr style="background:#EFF6FF;">
+            <td><b>甲公司版</b></td><td>张三</td><td>李四</td><td>两者</td>
+          </tr>
+          <tr style="background:#ECFDF5;">
+            <td><b>乙公司版</b></td><td>111</td><td>乙公司</td><td>两者</td>
+          </tr>
+          <tr style="background:#ECFDF5;">
+            <td><b>乙公司版</b></td><td>张三</td><td>王五</td><td>两者</td>
+          </tr>
+        </table>
+        <p style="font-size:12px;color:#4B5563;">
+        上表 = 2 套方案 × 每套 2 条替换 → 生成 <code>01_甲公司版</code> 和 <code>02_乙公司版</code> 两个文件夹；
+        每个文件夹里，文件名和内容中的「111」与「张三」都被替换掉，且两套结果各不相同。
         </p>
         <ul>
-          <li><b>每行一条替换规则</b>：「原内容」「替换为」必填；要删除原文可填一个空格。</li>
-          <li><b>多组方案用「方案名」区分</b>：同一方案连续多行时，只需第一行写方案名，
-              下面留空即自动归属该方案；也可以每行都写同一个方案名。</li>
-          <li><b>输出文件夹命名</b>：每组方案一个独立文件夹，名为
-              <code>01_方案名</code>；方案名留空则直接用序号 <code>01</code>。</li>
+          <li><b>一行一条替换</b>：「原内容」「替换为」必填；要删除原文可填一个空格。</li>
+          <li><b>强烈建议每行都写方案名</b>（留空也会自动归入上一方案，但容易看错）。</li>
+          <li><b>输出文件夹命名</b>：<code>01_方案名</code>、<code>02_方案名</code>……；方案名留空则只用序号。</li>
           <li><b>适用范围</b>：<code>两者</code>（默认，文件名+内容）／
-              <code>文件名</code>／<code>内容</code>。</li>
-          <li><b>执行顺序</b>：同一方案的规则按表格从上到下依次执行。</li>
+              <code>文件名</code>／<code>内容</code>；同一方案内按行顺序依次执行。</li>
+          <li><b>示例行</b>：模板里第 5～10 行是示例，正式使用前请改成自己的内容或删除。</li>
           <li><b>文件支持</b>：.xls、.xlsx、.doc、.docx、.pdf；PDF 仅替换可编辑文本，
-              扫描图片文字无法替换。</li>
-          <li><b>安全</b>：结果写入单独的输出根目录，不覆盖原始模板，同名自动加序号。</li>
+              扫描图片文字无法替换；结果不覆盖原模板，同名自动加序号。</li>
         </ul>
-        <p>点击主界面「<b>生成规则表模板</b>」即可获得一份带表头、示例行和填写说明的现成 xlsx。</p>
+        <p>点击主界面「<b>生成规则表模板</b>」即可获得带「填写示例」和「填写说明」的现成 xlsx。</p>
         """)
         layout.addWidget(text)
         btn = QPushButton("知道了")
