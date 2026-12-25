@@ -55,30 +55,41 @@ class RuleTableTests(unittest.TestCase):
     def test_template_parse_transposed_layout(self):
         with tempfile.TemporaryDirectory() as td:
             p = make_rule_template(Path(td) / "替换规则表模板.xlsx")
-            schemes, sheet = parse_rules(p)
-            self.assertEqual(sheet, "替换规则")
-            self.assertEqual(len(schemes), 3)
-            self.assertEqual([s.name for s in schemes], ["甲公司版", "乙公司版", "丙公司版"])
-            self.assertEqual([s.folder_name for s in schemes],
-                             ["01_甲公司版", "02_乙公司版", "03_丙公司版"])
-            for s in schemes:
-                self.assertEqual(len(s.rules), 2)
-                self.assertEqual([r.old for r in s.rules], ["111", "张三"])
-            self.assertEqual([r.new for r in schemes[0].rules], ["甲公司", "李四"])
-            self.assertEqual([r.new for r in schemes[1].rules], ["乙公司", "王五"])
-            self.assertEqual([r.new for r in schemes[2].rules], ["丙公司", "赵六"])
-            # 「填写示例」「填写说明」和「说明」列不会干扰规则解析
             wb = openpyxl.load_workbook(p)
             self.assertIn("填写示例", wb.sheetnames)
             self.assertIn("填写说明", wb.sheetnames)
             ws = wb["替换规则"]
             self.assertEqual(ws["A4"].value, "方案名↓ / 原内容→")
-            # 预置 10 列原内容列（B~K，B/C 为示例、D~K 留空），辅助列移到 L/M 不挡住往右扩展
+            # 预置 10 列原内容列（B~F 为 AAAA~EEEE 占位、G~K 留空），辅助列在 L/M
             self.assertEqual([ws.cell(row=4, column=c).value for c in range(2, 12)],
-                             ["111", "张三", *([None] * 8)])
+                             ["AAAA", "BBBB", "CCCC", "DDDD", "EEEE", *([None] * 5)])
             self.assertEqual(ws["L4"].value, "适用范围（选填）")
             self.assertEqual(ws["M4"].value, "说明（可不填）")
+            # 预置 20 行方案名（模板1~模板20），交叉格全空
+            self.assertEqual([ws.cell(row=r, column=1).value for r in range(5, 25)],
+                             [f"模板{i}" for i in range(1, 21)])
+            for r in range(5, 25):
+                self.assertEqual([ws.cell(row=r, column=c).value for c in range(2, 14)],
+                                 [None] * 12)
+            # 空模板不会解析出方案（给出清晰提示）
+            with self.assertRaises(RuleError) as cm:
+                parse_rules(p)
+            self.assertIn("没有任何有效替换规则", str(cm.exception))
+
+            # 只在模板1、模板2 的交叉格填内容，其余 18 个预置行自动跳过
+            ws["B5"], ws["C5"] = "甲公司", "李四"
+            ws["B6"], ws["C6"] = "乙公司", "王五"
+            wb.save(p)
             wb.close()
+            schemes, sheet = parse_rules(p)
+            self.assertEqual(sheet, "替换规则")
+            self.assertEqual(len(schemes), 2)
+            self.assertEqual([s.name for s in schemes], ["模板1", "模板2"])
+            self.assertEqual([s.folder_name for s in schemes], ["01_模板1", "02_模板2"])
+            for s in schemes:
+                self.assertEqual([r.old for r in s.rules], ["AAAA", "BBBB"])
+            self.assertEqual([r.new for r in schemes[0].rules], ["甲公司", "李四"])
+            self.assertEqual([r.new for r in schemes[1].rules], ["乙公司", "王五"])
 
     def test_many_old_columns_end_to_end(self):
         """用户场景：原内容可能有十几条甚至更多，每个方案行的替换都完整生效。"""
@@ -152,16 +163,29 @@ class RuleTableTests(unittest.TestCase):
                 parse_rules(bad)
             self.assertIn("重复", str(cm.exception))
 
-            bad2 = Path(td) / "bad2.xlsx"
+            # 预置了方案名但交叉格全空的行自动跳过，不会报错或生成空文件夹
+            empty_row = Path(td) / "empty_row.xlsx"
             wb3 = openpyxl.Workbook()
             ws3 = wb3.active
             ws3.append(["方案名↓ / 原内容→", "111", "张三"])
-            ws3.append(["甲方案", None, None])
-            wb3.save(bad2)
-            with self.assertRaises(RuleError) as cm2:
-                parse_rules(bad2)
-            self.assertIn("第 2 行", str(cm2.exception))
-            self.assertIn("没有填写任何替换内容", str(cm2.exception))
+            ws3.append(["模板1", None, None])
+            ws3.append(["模板2", "AAA", None])
+            wb3.save(empty_row)
+            s3, _ = parse_rules(empty_row)
+            self.assertEqual(len(s3), 1)
+            self.assertEqual(s3[0].name, "模板2")
+            self.assertEqual(s3[0].folder_name, "01_模板2")
+            # 交叉格填了内容但表头该列没填原内容 → 清晰报错
+            bad3 = Path(td) / "bad3.xlsx"
+            wb4 = openpyxl.Workbook()
+            ws4 = wb4.active
+            ws4.append(["方案名↓ / 原内容→", "111", "张三"])
+            ws4.append(["模板1", "AAA", None, "BBB"])
+            wb4.save(bad3)
+            with self.assertRaises(RuleError) as cm3:
+                parse_rules(bad3)
+            self.assertIn("第 2 行", str(cm3.exception))
+            self.assertIn("没有填写「原内容」", str(cm3.exception))
 
     def test_matrix_blank_cell_scope_and_errors(self):
         with tempfile.TemporaryDirectory() as td:
@@ -385,23 +409,33 @@ class GenerationTests(unittest.TestCase):
             self.assertIn("主题111", docx.Document(d / "报告888.docx").paragraphs[0].text)
 
     def test_multi_rules_per_scheme_and_multi_schemes(self):
-        """用户场景：一个原文件，每套替换 2 条以上不同内容，生成多套各不相同的结果。"""
+        """用户场景：一个原文件，每套替换多条不同内容，生成多套各不相同的结果。"""
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            src = td / "合同_111.docx"
-            make_docx(src, "客户：111；负责人：张三")
+            src = td / "合同_AAAA.docx"
+            make_docx(src, "客户：AAAA；负责人：BBBB；编号：CCCC")
 
             rule_path = make_rule_template(td / "规则.xlsx")
+            wb = openpyxl.load_workbook(rule_path)
+            ws = wb["替换规则"]
+            ws["D4"] = "CCCC"  # 在原模板预留列继续填第 3 处原文
+            for r, vals in ((5, ("甲公司", "李四", "A001")),
+                            (6, ("乙公司", "王五", "A002")),
+                            (7, ("丙公司", "赵六", "A003"))):
+                for c, v in enumerate(vals, 2):
+                    ws.cell(row=r, column=c, value=v)
+            wb.save(rule_path)
+            wb.close()
             schemes, _ = parse_rules(rule_path)
             res = generator.generate(generator.collect_templates([src]), schemes, td / "output")
             self.assertEqual(len(res.errors), 0, res.errors)
             self.assertEqual([d.name for d in res.scheme_dirs],
-                             ["01_甲公司版", "02_乙公司版", "03_丙公司版"])
+                             ["01_模板1", "02_模板2", "03_模板3"])
 
             expected = [
-                ("合同_甲公司.docx", "客户：甲公司；负责人：李四"),
-                ("合同_乙公司.docx", "客户：乙公司；负责人：王五"),
-                ("合同_丙公司.docx", "客户：丙公司；负责人：赵六"),
+                ("合同_甲公司.docx", "客户：甲公司；负责人：李四；编号：A001"),
+                ("合同_乙公司.docx", "客户：乙公司；负责人：王五；编号：A002"),
+                ("合同_丙公司.docx", "客户：丙公司；负责人：赵六；编号：A003"),
             ]
             for d, (fname, content) in zip(res.scheme_dirs, expected):
                 out_file = d / fname
@@ -409,7 +443,8 @@ class GenerationTests(unittest.TestCase):
                 self.assertIn(content, docx.Document(out_file).paragraphs[0].text)
                 self.assertEqual(docx.Document(out_file).tables[0].cell(0, 0).text, content)
             # 原模板未被改动
-            self.assertIn("客户：111；负责人：张三", docx.Document(src).paragraphs[0].text)
+            self.assertIn("客户：AAAA；负责人：BBBB；编号：CCCC",
+                          docx.Document(src).paragraphs[0].text)
 
 
 if __name__ == "__main__":

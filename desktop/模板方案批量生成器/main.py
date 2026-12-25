@@ -138,35 +138,36 @@ class HelpDialog(QDialog):
         <h3>替换规则表怎么填？</h3>
         <p style="background:#FEF3C7;padding:10px;border-radius:6px;color:#92400E;">
         <b>第一行横着列原内容，第一列竖着列方案；一行 = 一个输出文件夹。</b><br>
-        模板已预置 <b>10 列</b>原内容（不够可继续往右加列，条数不限）；同一行所有非空交叉格一起放进这一个文件夹。
+        模板已预置 <b>10 列</b>原内容（AAAA～EEEE + 5 列空白）和 <b>20 行方案名</b>（模板1～模板20）；
+        同一行所有非空交叉格一起放进这一个文件夹，交叉格全空的行自动跳过。
         </p>
-        <p>只填工作簿第一个工作表「<b>替换规则</b>」，第 4 行蓝色列填各处原内容，第 5 行起每行一个方案：</p>
+        <p>只填工作簿第一个工作表「<b>替换规则</b>」，第 4 行蓝色列填各处原内容，第 5 行起每行一个方案（示例）：</p>
         <table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;font-size:12px;">
           <tr style="background:#2563EB;color:#fff;">
-            <th>方案名↓ / 原内容→</th><th>111</th><th>张三</th><th>适用范围</th>
+            <th>方案名↓ / 原内容→</th><th>AAAA</th><th>BBBB</th><th>CCCC</th><th>适用范围</th>
           </tr>
           <tr style="background:#EFF6FF;">
-            <td><b>甲公司版</b></td><td>甲公司</td><td>李四</td><td>两者</td>
+            <td><b>模板1</b></td><td>甲公司</td><td>李四</td><td>…</td><td>两者</td>
           </tr>
           <tr style="background:#ECFDF5;">
-            <td><b>乙公司版</b></td><td>乙公司</td><td>王五</td><td>两者</td>
+            <td><b>模板2</b></td><td>乙公司</td><td>王五</td><td>…</td><td>两者</td>
           </tr>
           <tr style="background:#FFFBEB;">
-            <td><b>丙公司版</b></td><td>丙公司</td><td>赵六</td><td>两者</td>
+            <td><b>模板3</b></td><td>丙公司</td><td>赵六</td><td>…</td><td>两者</td>
           </tr>
         </table>
         <p style="font-size:12px;color:#4B5563;">
-        上表会生成 <code>01_甲公司版</code>、<code>02_乙公司版</code>、<code>03_丙公司版</code> 三个文件夹：
-        每个文件夹里，文件名和内容中的「111」与「张三」都被替换成<b>同一行</b>的文字，三套结果各不相同。
+        上表会生成 <code>01_模板1</code>、<code>02_模板2</code>、<code>03_模板3</code> 三个文件夹：
+        每个文件夹里，文件名和内容中的各处原文都被替换成<b>同一行</b>的文字，三套结果各不相同。
         </p>
         <ul>
-          <li><b>替换很多条不同原文</b>：第 4 行 B~K 已预置 10 列蓝色原内容列，直接逐列填原文；
-              超过 10 条继续往右加列即可，数量不限。</li>
-          <li><b>生成多个不同结果</b>：往下加行，A 列填方案名（即输出文件夹名），数量不限。</li>
+          <li><b>替换很多条不同原文</b>：第 4 行 B~F 预置 AAAA～EEEE 占位，G~K 留空；
+              把 B~F 改成你的真实原文，超过 10 条在 L 列前插入新列继续填，数量不限。</li>
+          <li><b>生成很多套不同结果</b>：A5~A24 已预置「模板1～模板20」，在哪行填交叉格就生成哪套；
+              不够继续往下加行，行数不限；没填的行自动跳过，不用删。</li>
           <li><b>交叉格留空</b>：该方案不替换这一处原文；要删除原文请填一个空格。</li>
           <li><b>适用范围</b>：<code>两者</code>（默认，文件名+内容）／
               <code>文件名</code>／<code>内容</code>；对本行所有替换生效，同一行按列从左到右依次执行。</li>
-          <li><b>示例行</b>：模板里第 5～7 行是示例，正式使用前请改成自己的内容或删除。</li>
           <li><b>文件支持</b>：.xls、.xlsx、.doc、.docx、.pdf；PDF 仅替换可编辑文本，
               扫描图片文字无法替换；结果不覆盖原模板，同名自动加序号。</li>
         </ul>

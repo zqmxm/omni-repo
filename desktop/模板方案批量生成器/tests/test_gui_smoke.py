@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtWidgets import QApplication
+import openpyxl
 
 import generator
 import main as app_main
@@ -27,8 +28,16 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(win.windowTitle(), "模板方案批量生成器")
         with tempfile.TemporaryDirectory() as td:
             rule = make_rule_template(Path(td) / "规则.xlsx")
+            wb = openpyxl.load_workbook(rule)
+            ws = wb["替换规则"]
+            for r, vals in ((5, ("甲公司", "李四")), (6, ("乙公司", "王五")), (7, ("丙公司", "赵六"))):
+                ws.cell(row=r, column=2, value=vals[0])
+                ws.cell(row=r, column=3, value=vals[1])
+            wb.save(rule)
+            wb.close()
             win.load_rules(str(rule))
             self.assertEqual(len(win.schemes), 3)
+            self.assertEqual([s.name for s in win.schemes], ["模板1", "模板2", "模板3"])
             self.assertEqual(win.preview.rowCount(), 3)
             win.add_templates([td])
             self.assertEqual(len(win.template_paths()), 1)
