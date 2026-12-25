@@ -71,8 +71,47 @@ class RuleTableTests(unittest.TestCase):
             wb = openpyxl.load_workbook(p)
             self.assertIn("填写示例", wb.sheetnames)
             self.assertIn("填写说明", wb.sheetnames)
-            self.assertEqual(wb["替换规则"]["A4"].value, "方案名↓ / 原内容→")
+            ws = wb["替换规则"]
+            self.assertEqual(ws["A4"].value, "方案名↓ / 原内容→")
+            # 预置 10 列原内容列（B~K，B/C 为示例、D~K 留空），辅助列移到 L/M 不挡住往右扩展
+            self.assertEqual([ws.cell(row=4, column=c).value for c in range(2, 12)],
+                             ["111", "张三", *([None] * 8)])
+            self.assertEqual(ws["L4"].value, "适用范围（选填）")
+            self.assertEqual(ws["M4"].value, "说明（可不填）")
             wb.close()
+
+    def test_many_old_columns_end_to_end(self):
+        """用户场景：原内容可能有十几条甚至更多，每个方案行的替换都完整生效。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            olds = [f"OLD_{i:02d}" for i in range(1, 13)]
+            src = td / "合同_OLD_01.docx"
+            make_docx(src, " / ".join(olds))
+
+            rule_path = td / "many.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["方案名↓ / 原内容→", *olds, "适用范围（选填）", "说明（可不填）"])
+            for idx, name in enumerate(("甲公司版", "乙公司版", "丙公司版"), 1):
+                ws.append([name, *[f"{name}_{i:02d}" for i in range(1, 13)], "两者", ""])
+            wb.save(rule_path)
+
+            schemes, _ = parse_rules(rule_path)
+            self.assertEqual(len(schemes), 3)
+            for s in schemes:
+                self.assertEqual(len(s.rules), 12)
+            res = generator.generate(generator.collect_templates([src]), schemes, td / "output")
+            self.assertEqual(len(res.errors), 0, res.errors)
+            for d, name in zip(res.scheme_dirs, ("甲公司版", "乙公司版", "丙公司版")):
+                self.assertEqual(d.name, f"{d.name[:2]}_{name}")
+                out = d / f"合同_{name}_01.docx"
+                self.assertTrue(out.is_file(), str(out))
+                text = docx.Document(out).paragraphs[0].text
+                self.assertIn(f"{name}_01", text)
+                self.assertIn(f"{name}_12", text)
+                self.assertNotIn("OLD_01", text)
+                self.assertNotIn("OLD_12", text)
 
     def test_transposed_blank_cell_scope_and_errors(self):
         with tempfile.TemporaryDirectory() as td:

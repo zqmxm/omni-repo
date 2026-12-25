@@ -133,31 +133,34 @@ def _find_header(ws) -> tuple[int, dict[str, int]]:
       旧矩阵式：包含「原内容」列，右侧有若干方案列（无「替换为」列）
       旧纵向式：包含「原内容」和「替换为」列
     """
-    for row in ws.iter_rows(min_row=1, max_row=min(10, ws.max_row or 1)):
+    for row_no in range(1, min(10, ws.max_row or 1) + 1):
+        row = next(ws.iter_rows(min_row=row_no, max_row=row_no))
         mapping: dict[str, int] = {}
         right_non_empty = 0
-        first_col = row[0].column if row else 1
-        for col, cell in enumerate(row, first_col):
+        for col, cell in enumerate(row, 1):
             text = _norm_header(cell.value)
             if not text:
                 continue
-            if col > first_col:
+            if col > 1:
                 right_non_empty += 1
             # 左上角表头形如「方案名↓/原内容→」；用长度限制避免把顶部口诀行误判为表头
             if len(text) <= 20 and "方案" in text and ("原内容" in text or "原文" in text or "查找" in text):
                 mapping["corner"] = col
                 continue
+            if "ignore" not in mapping and _is_ignore_header(text):
+                mapping["ignore"] = col
+                continue
             for key, aliases in HEADER_ALIASES.items():
                 if key not in mapping and text in {_norm_header(a) for a in aliases}:
                     mapping[key] = col
         if "corner" in mapping:
-            return row[0].row, mapping
+            return row_no, mapping
         # 手写横表头兜底：A 列写「方案名」，右侧直接列各处原文（≥2 列）
         if "scheme" in mapping and "old" not in mapping and "new" not in mapping and right_non_empty >= 2:
             mapping["corner"] = mapping["scheme"]
-            return row[0].row, mapping
+            return row_no, mapping
         if "old" in mapping:
-            return row[0].row, mapping
+            return row_no, mapping
     return 0, {}
 
 
@@ -199,11 +202,15 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
     header_cells = next(ws.iter_rows(min_row=header_row, max_row=header_row))
     old_cols: list[tuple[int, str]] = []
     seen_old: dict[str, int] = {}
+    ignore_cols: set[int] = set()
     for col, cell in enumerate(header_cells, 1):
         if col <= corner_col or col in reserved:
             continue
         old = _text_value(cell)
-        if not old or _is_ignore_header(old):
+        if _is_ignore_header(old):
+            ignore_cols.add(col)
+            continue
+        if not old:
             continue
         if old in seen_old:
             raise RuleError(
@@ -229,6 +236,16 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
         }
         if not (name or raw_scope or any(values.values())):
             continue
+        defined = {c for c, _ in old_cols} | reserved | ignore_cols
+        for col, cell in enumerate(row, 1):
+            if col <= corner_col or col in defined:
+                continue
+            if _text_value(cell):
+                raise RuleError(
+                    f"工作表「{ws.title}」第 {row_no} 行：{get_column_letter(col)} 列填了替换内容，"
+                    f"但第 {header_row} 行这一列没有填写「原内容」。\n"
+                    "请先在表头行该列填模板里要被替换的原文，或清空这个交叉格。"
+                )
         scope = _SCOPE_MAP.get(raw_scope.lower())
         if scope is None:
             raise RuleError(
@@ -451,27 +468,34 @@ def make_rule_template(path: str | Path) -> Path:
     thin = Side(style="thin", color="D1D5DB")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
+    # 预置 10 列空白原内容列（B~K），右侧 L/M 为可选辅助列；原内容列可继续往右无限加
+    OLD_RESERVED = 10
+    SCOPE_COL = OLD_RESERVED + 2   # L
+    NOTE_COL = OLD_RESERVED + 3    # M
+    LAST_COL = NOTE_COL
+    aux_fill = PatternFill("solid", fgColor="64748B")
+    aux_row_fill = PatternFill("solid", fgColor="F1F5F9")
+
     # 顶部三行醒目填写口诀（表头在第 4 行，程序会自动定位）
-    ws.merge_cells("A1:E1")
+    for r in (1, 2, 3):
+        ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=LAST_COL)
     ws["A1"] = "替换规则表 · 只填本页（第一行横着列原内容，第一列竖着列方案；一行 = 一个输出文件夹）"
     ws["A1"].fill = title_fill
     ws["A1"].font = Font(name="微软雅黑", size=13, bold=True, color="FFFFFF")
     ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
     ws.row_dimensions[1].height = 34
 
-    ws.merge_cells("A2:E2")
     ws["A2"] = (
-        "怎么填：第 4 行从左到右填模板里的各处「原内容」 → A 列从上到下填方案名（甲公司、乙公司…）"
-        " → 交叉格填这一套要替换成什么"
+        "怎么填：第 4 行蓝色列逐列填一处「原内容」（B、C 是示例，D~K 预留 8 列空白，不够继续往右加列，条数不限）"
+        " → A 列每行填一个方案名（甲公司、乙公司…） → 交叉格填这一套要替换成什么"
     )
     ws["A2"].fill = tip_fill
     ws["A2"].font = Font(name="微软雅黑", size=10, bold=True, color="92400E")
     ws["A2"].alignment = Alignment(horizontal="left", vertical="center", indent=1, wrap_text=True)
     ws.row_dimensions[2].height = 30
 
-    ws.merge_cells("A3:E3")
     ws["A3"] = (
-        "一行 = 一个输出文件夹（同一行所有替换一起生效）；要替换几处原文就往右加几列，"
+        "一行 = 一个输出文件夹（同一行所有替换一起生效）；要替换多少条原文就填多少列，"
         "要生成几套结果就往下加几行。交叉格留空＝这套不改这处原文。第 5～7 行是示例，请先改掉或删除。"
     )
     ws["A3"].fill = tip2_fill
@@ -479,10 +503,15 @@ def make_rule_template(path: str | Path) -> Path:
     ws["A3"].alignment = Alignment(horizontal="left", vertical="center", indent=1, wrap_text=True)
     ws.row_dimensions[3].height = 30
 
-    headers = ["方案名↓ / 原内容→", "111", "张三", "适用范围（选填）", "说明（可不填）"]
-    for col, title in enumerate(headers, 1):
-        cell = ws.cell(row=4, column=col, value=title)
-        cell.fill = header_fill if 2 <= col <= 3 else corner_fill
+    ws.cell(row=4, column=1, value="方案名↓ / 原内容→").fill = corner_fill
+    for col in range(2, OLD_RESERVED + 2):
+        ws.cell(row=4, column=col).fill = header_fill
+    ws.cell(row=4, column=2, value="111")   # 示例原文 1
+    ws.cell(row=4, column=3, value="张三")  # 示例原文 2；D~K 留空，供用户继续填
+    ws.cell(row=4, column=SCOPE_COL, value="适用范围（选填）").fill = aux_fill
+    ws.cell(row=4, column=NOTE_COL, value="说明（可不填）").fill = aux_fill
+    for col in range(1, LAST_COL + 1):
+        cell = ws.cell(row=4, column=col)
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center")
         cell.border = border
@@ -492,40 +521,49 @@ def make_rule_template(path: str | Path) -> Path:
         "左上角表头，请勿改动文字。\n"
         "从本列第 5 行起，每行填一个方案名（即输出文件夹名），一行就是一套结果。", "模板说明")
     ws["B4"].comment = Comment(
-        "这里填模板里的一处原内容（文件名和文件内部都会查找）。\n"
-        "要替换 2 处以上不同原文，就往右加列，每列一处。", "模板说明")
-    ws["C4"].comment = Comment("第 2 处原内容；继续往右加列即可增加要替换的原文。", "模板说明")
-    ws["D4"].comment = Comment("可选：填 文件名 / 内容 / 两者；留空等于「两者」，对本行所有替换生效。", "模板说明")
-    ws["E4"].comment = Comment("给你自己看的备注列，软件不会读取。", "模板说明")
+        "蓝色表头列全部用来填模板里的「原内容」（文件名和文件内部都会查找）。\n"
+        "已预置 10 处，超过 10 处直接在右侧继续填新列即可，数量不限；每列填一处不同原文。", "模板说明")
+    ws.cell(row=4, column=SCOPE_COL).comment = Comment(
+        "可选：填 文件名 / 内容 / 两者；留空等于「两者」，对本行所有替换生效。", "模板说明")
+    ws.cell(row=4, column=NOTE_COL).comment = Comment("给你自己看的备注列，软件不会读取。", "模板说明")
 
-    # 示例：3 个方案行 × 2 处原内容列，直观演示「一行 = 一个输出文件夹」
+    # 示例：3 个方案行 × 2 处原内容（其余 8 列留空演示「可填很多条」）
     examples = [
-        ("甲公司版", "甲公司", "李四", "两者", "第 1 套：本行两处替换一起放进 01_甲公司版"),
-        ("乙公司版", "乙公司", "王五", "两者", "第 2 套：本行两处替换一起放进 02_乙公司版"),
-        ("丙公司版", "丙公司", "赵六", "两者", "第 3 套：本行两处替换一起放进 03_丙公司版"),
+        ("甲公司版", ["甲公司", "李四"], "两者", "第 1 套：本行所有替换一起放进 01_甲公司版"),
+        ("乙公司版", ["乙公司", "王五"], "两者", "第 2 套：本行所有替换一起放进 02_乙公司版"),
+        ("丙公司版", ["丙公司", "赵六"], "两者", "第 3 套：本行所有替换一起放进 03_丙公司版"),
     ]
-    for r, values in enumerate(examples, 5):
-        fill = PatternFill("solid", fgColor=scheme_colors[(r - 5) % len(scheme_colors)][1])
-        for c, val in enumerate(values, 1):
-            cell = ws.cell(row=r, column=c, value=val)
-            cell.font = bold_font if c == 1 else (note_font if c == 5 else body_font)
-            cell.fill = fill
+    for r, (name, olds, scope, note) in enumerate(examples, 5):
+        row_fill = PatternFill("solid", fgColor=scheme_colors[(r - 5) % len(scheme_colors)][1])
+        for c in range(1, LAST_COL + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.fill = aux_row_fill if c >= SCOPE_COL else row_fill
+            cell.font = body_font
             cell.border = border
-            cell.alignment = Alignment(vertical="center", wrap_text=(c == 5))
+            cell.alignment = Alignment(vertical="center", wrap_text=(c == NOTE_COL))
+        ws.cell(row=r, column=1, value=name).font = bold_font
+        for i, val in enumerate(olds, 2):
+            ws.cell(row=r, column=i, value=val)
+        ws.cell(row=r, column=SCOPE_COL, value=scope)
+        note_cell = ws.cell(row=r, column=NOTE_COL, value=note)
+        note_cell.font = note_font
         ws.row_dimensions[r].height = 26
 
     # 空白可填行（按方案行循环配色，方便看出「一行是一套」）
     for r in range(8, 41):
-        fill = PatternFill("solid", fgColor=scheme_colors[(r - 5) % len(scheme_colors)][1])
-        for c in range(1, 6):
+        row_fill = PatternFill("solid", fgColor=scheme_colors[(r - 5) % len(scheme_colors)][1])
+        for c in range(1, LAST_COL + 1):
             cell = ws.cell(row=r, column=c)
             cell.font = body_font
             cell.border = border
-            cell.fill = fill
+            cell.fill = aux_row_fill if c >= SCOPE_COL else row_fill
         ws.row_dimensions[r].height = 22
 
-    for col, width in enumerate((24, 22, 22, 18, 56), 1):
-        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.column_dimensions["A"].width = 24
+    for col in range(2, SCOPE_COL):
+        ws.column_dimensions[get_column_letter(col)].width = 18
+    ws.column_dimensions[get_column_letter(SCOPE_COL)].width = 18
+    ws.column_dimensions[get_column_letter(NOTE_COL)].width = 52
     ws.freeze_panes = "B5"
 
     dv = DataValidation(type="list", formula1='"两者,文件名,内容"', allow_blank=True)
@@ -534,7 +572,7 @@ def make_rule_template(path: str | Path) -> Path:
     dv.prompt = "留空默认为「两者」，对本行所有替换生效"
     dv.promptTitle = "适用范围"
     ws.add_data_validation(dv)
-    dv.add("D5:D1000")
+    dv.add(f"{get_column_letter(SCOPE_COL)}5:{get_column_letter(SCOPE_COL)}1000")
 
     # 第二页：对照示例（软件不读取本页）
     demo = wb.create_sheet(EXAMPLE_SHEET)
@@ -552,9 +590,9 @@ def make_rule_template(path: str | Path) -> Path:
         c.alignment = Alignment(vertical="center", wrap_text=True, indent=1)
         demo.row_dimensions[row].height = height
 
-    demo_line(3, "场景：1 个模板文件，要生成 3 套不同结果，每套都要改 2 处不同原文。", "1E3A8A", True)
+    demo_line(3, "场景：1 个模板文件，要生成 3 套不同结果，每套都要改多处不同原文（条数不限）。", "1E3A8A", True)
     demo_line(4, "① 模板：合同_111.docx，内容是「客户：111；负责人：张三」")
-    demo_line(5, "② 在「替换规则」工作表里按下面这张表填（第 4 行列原内容，A 列行方案名）：", "1E3A8A", True)
+    demo_line(5, "② 在「替换规则」工作表里按下面这张表填（蓝色列填原内容，A 列填方案名）：", "1E3A8A", True)
 
     demo_headers = ["方案名↓ / 原内容→", "111", "张三", "适用范围"]
     for col, title in enumerate(demo_headers, 1):
@@ -565,10 +603,10 @@ def make_rule_template(path: str | Path) -> Path:
         c.border = border
     demo.row_dimensions[6].height = 28
 
-    for i, row_vals in enumerate(examples):
+    for i, (name, olds, scope, _note) in enumerate(examples):
         r = 7 + i
         fill = PatternFill("solid", fgColor=scheme_colors[i % len(scheme_colors)][1])
-        for c, val in enumerate(row_vals[:4], 1):
+        for c, val in enumerate((name, olds[0], olds[1], scope), 1):
             cell = demo.cell(row=r, column=c, value=val)
             cell.font = bold_font if c == 1 else body_font
             cell.fill = fill
@@ -581,8 +619,8 @@ def make_rule_template(path: str | Path) -> Path:
     demo_line(13, "output/02_乙公司版/合同_乙公司.docx　→　客户：乙公司；负责人：王五")
     demo_line(14, "output/03_丙公司版/合同_丙公司.docx　→　客户：丙公司；负责人：赵六", height=28)
     demo_line(16, "常见问法对照：", "1E3A8A", True)
-    demo_line(17, "问：模板里有 2 处或更多不同原文要替换？", bold=True)
-    demo_line(18, "答：往右加列，每列填一处「原内容」，每一行方案对着填各自的替换文字。", height=30)
+    demo_line(17, "问：模板里有 2 处、10 处甚至更多不同原文要替换？", bold=True)
+    demo_line(18, "答：模板已预置 10 列蓝色原内容列，直接在第 4 行逐列填原文；不够再往右加列，数量不限。", height=30)
     demo_line(19, "问：同一个模板要生成多个不一样的结果？", bold=True)
     demo_line(20, "答：往下加行，每行填一个方案名（甲公司、乙公司…）；一行就是一个输出文件夹。", height=30)
     demo_line(21, "问：某个方案不想改其中某一处原文？", bold=True)
@@ -600,13 +638,15 @@ def make_rule_template(path: str | Path) -> Path:
          "第一行横着列各处「原内容」，第一列竖着列各「方案名」；一行 = 一个输出文件夹，"
          "同一行所有非空交叉格一起放进这一个文件夹。"),
         ("1. 只填第一个工作表「替换规则」", "第 4 行是表头，请勿删除 A4「方案名↓ / 原内容→」；第 5 行起每行一个方案。第 5～7 行是示例，请改成自己的内容或删除。"),
-        ("2. 要替换 2 处以上不同原文怎么办", "往右加列，第 4 行每列填一处模板原文（如 111、张三、日期…）；每列原文不能重复。"),
+        ("2. 要替换很多条（10 条以上）不同原文怎么办",
+         "第 4 行 B~K 已预置 10 列蓝色空白原内容列，直接在每列填一处模板原文（如 111、张三、日期…）；"
+         "不够就继续往右加列，条数不限；每列原文不能重复。"),
         ("3. 要生成多个不同结果怎么办", "往下加行，每行 A 列填一个方案名（如 甲公司版、乙公司版）；一行就是一个输出文件夹，行数不限。"),
         ("4. 交叉格留空是什么意思", "表示这个方案不替换这一处原文，其他方案不受影响；若要删除原文，请填一个空格。"),
         ("5. 输出文件夹怎么命名", "按行从上到下编号：01_方案名、02_方案名……，方案名取自 A 列，例如「01_甲公司版」；A 列留空则只用序号。"),
-        ("6. 适用范围", "第 4 列可选：两者（默认，同时替换文件名和文件内容）／文件名／内容；对本行所有替换生效。"),
+        ("6. 适用范围", "第 12 列（L 列）可选：两者（默认，同时替换文件名和文件内容）／文件名／内容；对本行所有替换生效。"),
         ("7. 执行顺序", "同一行按列从左到右依次执行；前一条替换后的文本会继续被后一条处理，请留意顺序。"),
-        ("8. 说明列", "第 5 列「说明」只给自己看，软件不会读取；含「说明」「备注」字样的列都会被忽略。"),
+        ("8. 说明列", "第 13 列（M 列）「说明」只给自己看，软件不会读取；含「说明」「备注」字样的列都会被忽略。"),
         ("9. 支持的文件", "模板支持 .xls、.xlsx、.doc、.docx、.pdf；文件夹会保持原有目录结构，其他格式原样复制。"),
         ("10. PDF 说明", "只替换 PDF 中可编辑的文本层与文档属性；扫描件图片里的文字无法直接替换。"),
         ("11. 安全保证", "结果写入单独的输出根目录，不覆盖原始模板；同名文件自动加序号。"),
