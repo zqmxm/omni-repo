@@ -183,9 +183,9 @@ class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(980, 740)
+        self.resize(1020, 820)
         self.setMinimumWidth(860)
-        self.setMinimumHeight(620)
+        self.setMinimumHeight(700)
         self.setAcceptDrops(True)
         self.schemes: list[Scheme] = []
         self.rule_path = ""
@@ -528,8 +528,10 @@ class SchemeTable(QTableWidget):
         self.setHorizontalHeaderLabels(["序号", "方案名", "输出文件夹", "规则预览"])
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionBehavior(QTableWidget.SelectRows)
-        self.setMaximumHeight(120)
+        self.setMinimumHeight(130)
+        self.setMaximumHeight(190)
         self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(30)
         hh = self.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
