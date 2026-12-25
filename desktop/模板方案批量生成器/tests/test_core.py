@@ -124,6 +124,38 @@ class RuleTableTests(unittest.TestCase):
                 self.assertNotIn("OLD_01", text)
                 self.assertNotIn("OLD_12", text)
 
+    def test_date_formatted_old_cell(self):
+        """用户场景：Excel/WPS 把「2026年12月」自动转成日期，应按显示文本读取并替换。"""
+        import datetime
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = td / "AAAA-竣工技术资料.docx"
+            make_docx(src, "编制日期：2026年12月；编号：18957722573")
+
+            rule_path = td / "date.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "替换规则"
+            ws.append(["方案名↓ / 原内容→", 18957722573,
+                       datetime.datetime(2026, 12, 1), "适用范围（选填）", "说明（可不填）"])
+            ws["C1"].number_format = 'yyyy"年"m"月"'
+            ws.append(["模板1", "哈哈哈哈哈哈", "哈哈哈红红火火恍恍惚惚", "两者", ""])
+            wb.save(rule_path)
+
+            schemes, _ = parse_rules(rule_path)
+            self.assertEqual(len(schemes), 1)
+            self.assertEqual([r.old for r in schemes[0].rules],
+                             ["18957722573", "2026年12月"])
+            res = generator.generate(generator.collect_templates([src]), schemes, td / "output")
+            self.assertEqual(len(res.errors), 0, res.errors)
+            out = res.scheme_dirs[0] / "AAAA-竣工技术资料.docx"
+            self.assertTrue(out.is_file(), str(out))
+            text = docx.Document(out).paragraphs[0].text
+            self.assertNotIn("2026年12月", text)
+            self.assertNotIn("18957722573", text)
+            self.assertIn("哈哈哈红红火火恍恍惚惚", text)
+            self.assertIn("哈哈哈哈哈哈", text)
+
     def test_transposed_blank_cell_scope_and_errors(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "t.xlsx"

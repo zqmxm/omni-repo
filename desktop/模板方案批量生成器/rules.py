@@ -17,9 +17,12 @@
 """
 from __future__ import annotations
 
+import datetime
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import doc_engine
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
@@ -165,12 +168,28 @@ def _find_header(ws) -> tuple[int, dict[str, int]]:
     return 0, {}
 
 
+def _looks_like_date_format(fmt: str) -> bool:
+    """粗判 Excel 自定义格式是否为日期格式（如 yyyy"年"m"月"）。"""
+    head = re.sub(r'"[^"]*"', "", (fmt or "").split(";")[0])
+    return bool(re.search(r"[ymdhsYMDHS]", head))
+
+
 def _text_value(cell) -> str:
+    """按「用户看到的样子」读取单元格，避免日期被读成 46357 这类序列号。"""
     val = cell.value
     if val is None:
         return ""
-    if isinstance(val, float) and val.is_integer():
-        return str(int(val))
+    fmt = getattr(cell, "number_format", "") or ""
+    if isinstance(val, (datetime.datetime, datetime.date)):
+        return doc_engine._format_excel_date(val, fmt)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        # read_only 模式下，带日期格式的单元格直接返回序列号（如 46357）
+        if _looks_like_date_format(fmt):
+            dt = doc_engine._serial_to_datetime(val)
+            if dt is not None:
+                return doc_engine._format_excel_date(dt, fmt)
+        if isinstance(val, float) and val.is_integer():
+            return str(int(val))
     return str(val).strip()
 
 
