@@ -8,8 +8,8 @@
 - 本目录保存的是与 v1.0.1 修复版 exe 一一对应的还原资料：
   - `bytecode/app.pyc`、`bytecode/matcher_core.pyc`：从修复版 exe 的 PyInstaller 归档中精确提取的 Python 3.11 字节码（已补 16 字节 pyc 文件头）。
   - `bytecode/app.asm`、`bytecode/matcher_core.asm`：完整反汇编清单，便于逐条核对与重建。
-  - `src/`：由上述字节码反编译还原的等价 Python 源码（非原厂逐字源码，可能存在个别反编译差异；以 `bytecode/*.pyc` 与修复版 exe 为准）。
   - `legacy/`：Git 历史 `82393489c1` 中曾存在、后于 `e66319c464` 删除的简化重建实现，供参考（与成品 exe 并非同一次编译产物）。
+  - 说明：现有开源反编译器对 Python 3.11 的 `PUSH_EXC_INFO`、`POP_JUMP_FORWARD_IF_NOT_NONE` 等指令支持不完整，无法可靠还原出可直接运行的 `.py` 源码，故以精确 `.pyc` + 完整反汇编 `.asm` 作为源码级备份；如后续有完整反编译工具，可从 `bytecode/*.pyc` 直接重建。
 - `修复说明.md`：v1.0.1 修复内容、字节级补丁与校验值。
 
 ## v1.0.1 修复
@@ -24,7 +24,7 @@
 
 ## 使用
 
-从本工具 Release 下载 `excelduotiaojianpipaigongju-windows-x64.exe` 直接运行；或用 `build.bat` 从 `src/` 重新打包。
+从本工具 Release 下载 `excelduotiaojianpipaigongju-windows-x64.exe` 直接运行。
 
 1. 分别载入目标表与数据源表，选择各自工作表。
 2. 添加一个或多个条件列对（左表条件列 ↔ 右表条件列），选择要搬回的值列和写入列。
