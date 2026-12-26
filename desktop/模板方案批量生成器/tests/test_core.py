@@ -504,6 +504,55 @@ class GenerationTests(unittest.TestCase):
             self.assertTrue(out.is_file())
             self.assertIn("编制日期：99999", docx.Document(out).paragraphs[0].text)
 
+    def test_excel_float_noise_and_display_number(self):
+        """WPS 把 27.858371 存成 27.858371000000002 时仍能命中，长数字按文本保真。"""
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            tpl = td / "资料_AAAA.xlsx"
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws["A1"] = 27.858371000000002
+            ws["A2"] = 46357
+            ws["A2"].number_format = 'yyyy"年"m"月"'
+            wb.save(tpl)
+            # 直接把 A1 底层写成浮点尾差形式（openpyxl 会自行压缩）
+            with zipfile.ZipFile(tpl) as z:
+                parts = {n: z.read(n) for n in z.namelist()}
+            sheet = parts["xl/worksheets/sheet1.xml"].decode("utf-8")
+            import re
+            sheet = re.sub(r'(<c r="A1"[^>]*><v>)[^<]*(</v>)',
+                           r'\g<1>27.858371000000002\g<2>', sheet)
+            parts["xl/worksheets/sheet1.xml"] = sheet.encode("utf-8")
+            with zipfile.ZipFile(tpl, "w", zipfile.ZIP_DEFLATED) as z:
+                for n, data in parts.items():
+                    z.writestr(n, data)
+
+            rule = make_rule_template(td / "规则.xlsx")
+            wb = openpyxl.load_workbook(rule)
+            ws = wb["替换规则"]
+            ws["B4"] = "27.858371"
+            ws["C4"] = "2026年12月"
+            ws["B5"] = "好好干哈哈3443443"
+            ws["C5"] = "330322908000000000"
+            wb.save(rule)
+            schemes, _ = parse_rules(rule)
+
+            res = generator.generate(generator.collect_templates([tpl]), schemes, td / "output")
+            self.assertEqual(res.errors, [])
+            out = res.scheme_dirs[0] / "资料_AAAA.xlsx"
+            with zipfile.ZipFile(out) as z:
+                xml = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            self.assertIn("好好干哈哈3443443", xml)
+            self.assertIn('t="str"><v>330322908000000000</v>', xml)
+            self.assertNotIn("27.858371000000002", xml)
+            self.assertNotIn("<v>46357</v>", xml)
+            # 原模板未被改动
+            with zipfile.ZipFile(tpl) as z:
+                self.assertIn("27.858371000000002",
+                              z.read("xl/worksheets/sheet1.xml").decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

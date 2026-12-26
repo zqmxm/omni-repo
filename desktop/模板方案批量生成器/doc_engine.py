@@ -102,15 +102,33 @@ def _variants(text: str):
     return sorted(result, key=len, reverse=True)
 
 
+NUMERIC_RE = re.compile(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?')
+
+
+def _num_sig(text: str):
+    """把数值归一到 Excel 的 15 位有效数字，消除 27.858371000000002 这类浮点尾差。"""
+    s = str(text).strip()
+    if not NUMERIC_RE.fullmatch(s):
+        return None
+    try:
+        return '%.15g' % float(s)
+    except (ValueError, OverflowError):
+        return None
+
+
 class Context:
     def __init__(self, rules, case_sensitive: bool = False):
         self.rules = [(r[0], r[1]) for r in rules if r and r[0]]
         self.case_sensitive = case_sensitive
         self.patterns = []
+        self.numeric_rules = []
         for idx, (old, _new) in enumerate(self.rules):
             variants = [old] if case_sensitive else _variants(old)
             for v in variants:
                 self.patterns.append((re.compile(re.escape(v)), idx))
+            sig = _num_sig(old)
+            if sig is not None:
+                self.numeric_rules.append((sig, idx))
         self.patterns.sort(key=lambda p: len(p[0].pattern), reverse=True)
         self.total = 0
         self.notes = []
@@ -142,6 +160,13 @@ class Context:
             if pat.fullmatch(text):
                 self.total += 1
                 return _ph(idx), 1
+        # 浮点尾差兜底：Excel 常把 27.858371 存成 27.858371000000002
+        sig = _num_sig(text)
+        if sig is not None:
+            for nsig, idx in self.numeric_rules:
+                if nsig == sig:
+                    self.total += 1
+                    return _ph(idx), 1
         return text, 0
 
     def apply_slots(self, slots):
@@ -414,6 +439,61 @@ def _excel_date_formats(styles_xml: str):
     return result
 
 
+def _excel_num_formats(styles_xml: str):
+    """返回 {样式索引: 格式串}，用于按单元格显示的数字文本匹配（如 0.00 显示 27.86）。"""
+    result = {}
+    if not styles_xml:
+        return result
+    custom = {}
+    for m in re.finditer(r'<numFmt\b([^>]*)/>', styles_xml):
+        attrs = m.group(1)
+        fid = re.search(r'numFmtId="(\d+)"', attrs)
+        code = re.search(r'formatCode="([^"]*)"', attrs)
+        if fid and code:
+            custom[int(fid.group(1))] = html.unescape(code.group(1))
+    cellxfs = re.search(r'<cellXfs\b[^>]*>(.*?)</cellXfs>', styles_xml, re.S)
+    if not cellxfs:
+        return result
+    for i, m in enumerate(re.finditer(r'<xf\b([^>]*)/?>', cellxfs.group(1))):
+        fidm = re.search(r'numFmtId="(\d+)"', m.group(1))
+        if not fidm:
+            continue
+        fid = int(fidm.group(1))
+        code = custom.get(fid, '')
+        if code and not _looks_like_date_format(code):
+            result[i] = code
+    return result
+
+
+def _format_excel_number(raw: str, code: str):
+    """按常见 Excel 数字格式渲染显示文本；无法可靠渲染时返回 None。"""
+    if not code:
+        return None
+    c = re.sub(r'_.', '', code)
+    c = re.sub(r'\[[^\]]*\]', '', c)
+    c = c.split(';')[0]
+    if any(ch in c.lower() for ch in ('y', 'm', 'd', 'h', 's', 'e+', 'e-')):
+        return None
+    c = re.sub(r'"[^"]*"', '', c)
+    c = re.sub(r'\\.', '', c)
+    if '%' in c:
+        return None
+    m = re.fullmatch(r'([#0,]*)(?:\.([0#]+))?', c)
+    if not m:
+        return None
+    frac = len(m.group(2) or '')
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    text = f'{val:.{frac}f}'
+    if ',' in m.group(1):
+        intpart, dec = text.split('.') if frac else (text, '')
+        intpart = re.sub(r'\B(?=(\d{3})+(?!\d))', ',', intpart)
+        text = intpart + ('.' + dec if frac else '')
+    return text
+
+
 def _looks_like_date_format(code: str) -> bool:
     """判断自定义格式是否含年月日时分秒标记（忽略引号内的字面量）。"""
     if not code:
@@ -522,7 +602,7 @@ def _format_excel_date(dt, code: str):
 
 
 def _process_xlsx_numbers(xml_text: str, ctx: Context, date_styles: dict,
-                         date1904: bool = False):
+                         date1904: bool = False, num_styles: dict = None):
     """扫描 worksheet 的数值单元格 <v>，对数值本身及日期显示文本应用替换。
 
     替换计数统一由 ctx.total 承担（调用方用 before/after 差值统计）。
@@ -542,26 +622,35 @@ def _process_xlsx_numbers(xml_text: str, ctx: Context, date_styles: dict,
         if not raw or not re.fullmatch(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', raw):
             return m.group(0)
 
+        sm = re.search(r'\bs="(\d+)"', attrs)
+        sid = int(sm.group(1)) if sm else None
         new_raw = raw
         matched = False
-        # 1) 显示的数字文本【整串精确】匹配（如 18957722573、120.786671）
+        # 1) 显示的数字文本【整串精确】匹配（含 15 位有效数字浮点尾差兜底，
+        #    如规则 27.858371 命中底层 27.858371000000002）
         replaced, n = ctx.apply_exact(raw)
         if n:
             new_raw = replaced
             matched = True
 
-        # 2) 日期序列号：按格式渲染成显示文本后再匹配（如 2026年9月1日）
-        if not matched:
-            sm = re.search(r'\bs="(\d+)"', attrs)
-            sid = int(sm.group(1)) if sm else None
-            if sid in date_styles:
-                dt = _serial_to_datetime(raw, date1904)
-                if dt:
-                    shown = _format_excel_date(dt, date_styles[sid])
-                    rep_shown, n2 = ctx.apply_exact(shown)
-                    if n2:
-                        new_raw = rep_shown
-                        matched = True
+        # 2) 按单元格数字格式渲染显示文本后再匹配（如 0.00 显示 27.86）
+        if not matched and num_styles and sid in num_styles:
+            shown = _format_excel_number(raw, num_styles[sid])
+            if shown and shown != raw:
+                rep_shown, n1 = ctx.apply_exact(shown)
+                if n1:
+                    new_raw = rep_shown
+                    matched = True
+
+        # 3) 日期序列号：按格式渲染成显示文本后再匹配（如 2026年9月1日）
+        if not matched and sid in date_styles:
+            dt = _serial_to_datetime(raw, date1904)
+            if dt:
+                shown = _format_excel_date(dt, date_styles[sid])
+                rep_shown, n2 = ctx.apply_exact(shown)
+                if n2:
+                    new_raw = rep_shown
+                    matched = True
 
         if not matched:
             return m.group(0)
@@ -571,8 +660,12 @@ def _process_xlsx_numbers(xml_text: str, ctx: Context, date_styles: dict,
         plain = ctx.restore(new_raw, escape=False)
         new_body = body[:vm.start(1)] + new_raw + body[vm.end(1):]
         new_attrs = attrs
-        # 替换结果不是纯数字 -> 标记为字符串，避免 Excel/WPS 当成数字解析出错
-        if not re.fullmatch(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', plain):
+        # 替换结果不是纯数字 / 超过 15 位有效数字（Excel 会丢精度）/ 原单元格是日期格式
+        # -> 标记为字符串，避免 Excel/WPS 显示科学计数法或错位日期
+        digits = re.sub(r'[-.]', '', plain)
+        force_str = (not re.fullmatch(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', plain)
+                     or len(digits) >= 15 or sid in date_styles)
+        if force_str:
             if re.search(r'\bt="', new_attrs):
                 new_attrs = re.sub(r'\bt="[^"]*"', 't="str"', new_attrs)
             else:
@@ -596,16 +689,17 @@ def process_ooxml(src: str, dst: str, ctx: Context):
     tmp = dst + '.tmp'
     try:
         with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(tmp, 'w') as zout:
-            # styles.xml 的日期格式 + workbook.xml 的 1904 日期系统
-            date_styles, date1904 = {}, False
+            # styles.xml 的日期/数字格式 + workbook.xml 的 1904 日期系统
+            date_styles, num_styles, date1904 = {}, {}, False
             for name in zin.namelist():
                 low = name.lower()
                 if low.endswith('xl/styles.xml'):
                     try:
-                        date_styles = _excel_date_formats(
-                            zin.read(name).decode('utf-8', errors='replace'))
+                        styles_text = zin.read(name).decode('utf-8', errors='replace')
+                        date_styles = _excel_date_formats(styles_text)
+                        num_styles = _excel_num_formats(styles_text)
                     except Exception:
-                        date_styles = {}
+                        date_styles, num_styles = {}, {}
                 elif low.endswith('xl/workbook.xml'):
                     try:
                         wb = zin.read(name).decode('utf-8', errors='replace')
@@ -625,7 +719,7 @@ def process_ooxml(src: str, dst: str, ctx: Context):
                                                     codecs.BOM_UTF16_BE))):
                         before2 = ctx.total
                         text = data.decode('utf-8', errors='replace')
-                        text = _process_xlsx_numbers(text, ctx, date_styles, date1904)
+                        text = _process_xlsx_numbers(text, ctx, date_styles, date1904, num_styles)
                         text = ctx.restore(text, escape=True)
                         try:
                             ET.fromstring(_strip_decl_encoding(text))

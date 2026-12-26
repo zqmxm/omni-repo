@@ -579,7 +579,8 @@ def make_rule_template(path: str | Path) -> Path:
         "蓝色表头列全部用来填模板里的「原内容」（文件名和文件内部都会查找）。\n"
         "B~F 预置了 AAAA~EEEE 作占位，请改成你的真实原文；G~K 预留空白列；"
         "超过 10 条在 L 列前插入新列即可，数量不限；每列填一处不同原文。"
-        "本列已预设为文本格式，粘贴日期（如 2026年12月）不会被自动转成日期序列号。", "模板说明")
+        "本列及所有交叉格已预设为文本格式，粘贴日期（如 2026年12月）或 18 位长编码"
+        "不会被自动转成日期序列号或科学计数法。", "模板说明")
     ws.cell(row=4, column=SCOPE_COL).comment = Comment(
         "可选：填 文件名 / 内容 / 两者；留空等于「两者」，对本行所有替换生效。", "模板说明")
     ws.cell(row=4, column=NOTE_COL).comment = Comment("给你自己看的备注列，软件不会读取。", "模板说明")
@@ -606,8 +607,9 @@ def make_rule_template(path: str | Path) -> Path:
             cell.fill = aux_row_fill if c >= SCOPE_COL else row_fill
         ws.row_dimensions[r].height = 22
 
-    # 原内容表头与交叉格预设为「文本」格式，避免 WPS/Excel 把「2026年12月」自动转成日期序列号
-    for r in range(4, 201):
+    # 原内容表头与交叉格预设为「文本」格式，避免 WPS/Excel 把「2026年12月」自动转成日期序列号、
+    # 把 18 位站点编码转成科学计数法
+    for r in range(4, 1001):
         for c in range(2, SCOPE_COL):
             ws.cell(row=r, column=c).number_format = "@"
 
