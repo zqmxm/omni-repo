@@ -1,19 +1,27 @@
-# Excel 多条件匹配工具 v1.0.1
+# Excel 多条件匹配工具 v1.0.2
 
 给两张 Excel/CSV 表指定多列作为匹配条件，把右表指定列的值补回左表，支持预览匹配结果、另存结果或写入原表。
 
 ## 来源与源码说明
 
 - 本工具原版于 2026-12-14 以成品 exe 形式发布（Release `Excel多条件匹配工具-v1.0.0-20261214-160812-346163004`），**原厂源码从未入库**。
-- 本目录保存的是与 v1.0.1 修复版 exe 一一对应的还原资料：
-  - `bytecode/app.pyc`、`bytecode/matcher_core.pyc`：从修复版 exe 的 PyInstaller 归档中精确提取的 Python 3.11 字节码（已补 16 字节 pyc 文件头）。
-  - `bytecode/app.asm`、`bytecode/matcher_core.asm`：完整反汇编清单，便于逐条核对与重建。
+- 本目录保存的是与 v1.0.2 修复版 exe 一一对应的还原资料：
+  - `bytecode/app.pyc`：从 v1.0.2 修复版 exe 的 PyInstaller 归档中精确提取的主脚本字节码（已补 16 字节 pyc 文件头）。
+  - `bytecode/app.asm`：完整反汇编清单，便于逐条核对与重建。
+  - `bytecode/matcher_core.pyc`：核心匹配逻辑字节码（与 v1.0.1 相同）。
+  - `source/matcher_core.py`：从 exe 归档中直接提取的核心匹配逻辑 Python 源码（原样、可阅读）。
   - `legacy/`：Git 历史 `82393489c1` 中曾存在、后于 `e66319c464` 删除的简化重建实现，供参考（与成品 exe 并非同一次编译产物）。
-  - 说明：现有开源反编译器对 Python 3.11 的 `PUSH_EXC_INFO`、`POP_JUMP_FORWARD_IF_NOT_NONE` 等指令支持不完整，无法可靠还原出可直接运行的 `.py` 源码，故以精确 `.pyc` + 完整反汇编 `.asm` 作为源码级备份；如后续有完整反编译工具，可从 `bytecode/*.pyc` 直接重建。
-- `修复说明.md`：v1.0.1 修复内容、字节级补丁与校验值。
+  - 说明：现有开源反编译器对 Python 3.11 的 `PUSH_EXC_INFO`、`POP_JUMP_FORWARD_IF_NOT_NONE` 等指令支持不完整，无法可靠还原出可直接运行的完整 `.py` 源码，故主脚本以精确 `.pyc` + 完整反汇编 `.asm` 作为源码级备份；如后续有完整反编译工具，可从 `bytecode/app.pyc` 直接重建。
+- `修复说明.md`：v1.0.1 与 v1.0.2 修复内容、字节级补丁与校验值。
 
-## v1.0.1 修复
+## 版本修复
 
+### v1.0.2
+- 「覆盖目标列已有内容」「写入原表」两个选项改为**默认勾选**（`BooleanVar(value=True)`），减少重复操作。
+- 注意：默认写入原表后点击「开始匹配并生成文件」会直接修改目标文件，运行前请自行备份或取消勾选。
+- 另确认：数据源工作簿中的隐藏工作表（如 `机房、地址.xlsx` 的空 `Sheet2`，`state="hidden"`）会被下拉框一并列出，属正常读取行为，选择可见工作表即可。
+
+### v1.0.1
 修复「切换工作表后条件下拉框仍显示旧表表头」的问题：工作表切换回调现在同时调用 `_reload_headers()` 与 `on_file_loaded(self)`，刷新表头及所有列下拉框。详见 `修复说明.md`。
 
 ## 环境
@@ -37,3 +45,4 @@
 |---|---|---|
 | 原版 exe（Release v1.0.0） | 12,958,541 | `16896b18f7ba76fe378b7b04c8ce493f45fe6c373b171ace3b4a636be8360d72` |
 | 修复版 exe（Release v1.0.1） | 12,977,934 | `73d3fb1aaa8c0ae37673b86745c2fe3eca46e7415506f5b8c35d597a0a435c28` |
+| 修复版 exe（Release v1.0.2） | 12,958,540 | `40ba74aa85013d4d83f3cf8286460e1efd1eb61e834b4f5594842dcf9b34f9c1` |

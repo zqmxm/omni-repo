@@ -29,18 +29,18 @@
 #   13: 'str'
 #   14: 'return'
 #   15: 'bool'
-#   16: <Code311 code object is_excel at 0x244329d2e40, file app.py>, line 31
+#   16: <Code311 code object is_excel at 0x17275622e40, file app.py>, line 31
 #   17: 'data'
 #   18: 'list[str]'
-#   19: <Code311 code object clean_dnd_path at 0x24432b89950, file app.py>, line 35
-#   20: <Code311 code object TablePanel at 0x24432be0160, file app.py>, line 60
+#   19: <Code311 code object clean_dnd_path at 0x17275fe1a90, file app.py>, line 35
+#   20: <Code311 code object TablePanel at 0x17276034380, file app.py>, line 60
 #   21: 'TablePanel'
-#   22: <Code311 code object ConditionRow at 0x24432be05a0, file app.py>, line 166
+#   22: <Code311 code object ConditionRow at 0x172760347c0, file app.py>, line 166
 #   23: 'ConditionRow'
-#   24: <Code311 code object App at 0x24432be2be0, file app.py>, line 191
+#   24: <Code311 code object App at 0x17276036e00, file app.py>, line 191
 #   25: 'App'
-#   26: <Code311 code object _selftest at 0x24432be2f10, file app.py>, line 522
-#   27: <Code311 code object main at 0x24432be2e00, file app.py>, line 558
+#   26: <Code311 code object _selftest at 0x17276037130, file app.py>, line 522
+#   27: <Code311 code object main at 0x17276037020, file app.py>, line 558
 #   28: '__main__'
 #   29: ('path', 'str', 'return', 'bool')
 #   30: ('data', 'str', 'return', 'list[str]')
@@ -201,18 +201,18 @@
              186 STORE_NAME           (SUPPORTED_EXT)
 
  31:         188 LOAD_CONST           (('path', 'str', 'return', 'bool'))
-             190 LOAD_CONST           (<Code311 code object is_excel at 0x244329d2e40, file app.py>, line 31)
+             190 LOAD_CONST           (<Code311 code object is_excel at 0x17275622e40, file app.py>, line 31)
              192 MAKE_FUNCTION        (annotation)
              194 STORE_NAME           (is_excel)
 
  35:         196 LOAD_CONST           (('data', 'str', 'return', 'list[str]'))
-             198 LOAD_CONST           (<Code311 code object clean_dnd_path at 0x24432b89950, file app.py>, line 35)
+             198 LOAD_CONST           (<Code311 code object clean_dnd_path at 0x17275fe1a90, file app.py>, line 35)
              200 MAKE_FUNCTION        (annotation)
              202 STORE_NAME           (clean_dnd_path)
 
  60:         204 PUSH_NULL
              206 LOAD_BUILD_CLASS
-             208 LOAD_CONST           (<Code311 code object TablePanel at 0x24432be0160, file app.py>, line 60)
+             208 LOAD_CONST           (<Code311 code object TablePanel at 0x17276034380, file app.py>, line 60)
              210 MAKE_FUNCTION        (No arguments)
              212 LOAD_CONST           ("TablePanel")
              214 LOAD_NAME            (ttk)
@@ -223,7 +223,7 @@
 
 166:         242 PUSH_NULL
              244 LOAD_BUILD_CLASS
-             246 LOAD_CONST           (<Code311 code object ConditionRow at 0x24432be05a0, file app.py>, line 166)
+             246 LOAD_CONST           (<Code311 code object ConditionRow at 0x172760347c0, file app.py>, line 166)
              248 MAKE_FUNCTION        (No arguments)
              250 LOAD_CONST           ("ConditionRow")
              252 LOAD_NAME            (ttk)
@@ -234,7 +234,7 @@
 
 191:         280 PUSH_NULL
              282 LOAD_BUILD_CLASS
-             284 LOAD_CONST           (<Code311 code object App at 0x24432be2be0, file app.py>, line 191)
+             284 LOAD_CONST           (<Code311 code object App at 0x17276036e00, file app.py>, line 191)
              286 MAKE_FUNCTION        (No arguments)
              288 LOAD_CONST           ("App")
              290 LOAD_NAME            (DND_AVAILABLE)
@@ -248,11 +248,11 @@
              324 CALL                 3
              334 STORE_NAME           (App)
 
-522:         336 LOAD_CONST           (<Code311 code object _selftest at 0x24432be2f10, file app.py>, line 522)
+522:         336 LOAD_CONST           (<Code311 code object _selftest at 0x17276037130, file app.py>, line 522)
              338 MAKE_FUNCTION        (No arguments)
              340 STORE_NAME           (_selftest)
 
-558:         342 LOAD_CONST           (<Code311 code object main at 0x24432be2e00, file app.py>, line 558)
+558:         342 LOAD_CONST           (<Code311 code object main at 0x17276037020, file app.py>, line 558)
              344 MAKE_FUNCTION        (No arguments)
              346 STORE_NAME           (main)
 
@@ -327,7 +327,7 @@ ExceptionTable:
 #    4: True
 #    5: '}'
 #    6: ' '
-#    7: <Code311 code object <listcomp> at 0x24432b896d0, file app.py>, line 57
+#    7: <Code311 code object <listcomp> at 0x17275fe1810, file app.py>, line 57
 # Names:
 #    0: append
 # Varnames:
@@ -427,7 +427,7 @@ ExceptionTable:
              226 CALL                 1
              236 POP_TOP
 
- 57:     >>  238 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432b896d0, file app.py>, line 57)
+ 57:     >>  238 LOAD_CONST           (<Code311 code object <listcomp> at 0x17275fe1810, file app.py>, line 57)
              240 MAKE_FUNCTION        (No arguments)
              242 LOAD_FAST            (paths)
              244 GET_ITER
@@ -451,21 +451,21 @@ ExceptionTable:
 #    2: 'title'
 #    3: 'str'
 #    4: 'role'
-#    5: <Code311 code object __init__ at 0x24432b816e0, file app.py>, line 63
-#    6: <Code311 code object _build at 0x24432b6e7b0, file app.py>, line 73
-#    7: <Code311 code object _browse at 0x24432b1f8a0, file app.py>, line 98
-#    8: <Code311 code object _on_drop at 0x24432b1f680, file app.py>, line 106
+#    5: <Code311 code object __init__ at 0x17275fdd6e0, file app.py>, line 63
+#    6: <Code311 code object _build at 0x17275fc67b0, file app.py>, line 73
+#    7: <Code311 code object _browse at 0x17275f57ac0, file app.py>, line 98
+#    8: <Code311 code object _on_drop at 0x17275f578a0, file app.py>, line 106
 #    9: 'path'
-#   10: <Code311 code object load_file at 0x24432b1f9b0, file app.py>, line 111
-#   11: <Code311 code object _reload_headers at 0x24432b1fac0, file app.py>, line 137
+#   10: <Code311 code object load_file at 0x17275f57bd0, file app.py>, line 111
+#   11: <Code311 code object _reload_headers at 0x17275f57ce0, file app.py>, line 137
 #   12: 'return'
 #   13: 'list[str]'
-#   14: <Code311 code object column_options at 0x24432b1fce0, file app.py>, line 146
+#   14: <Code311 code object column_options at 0x17275f57f00, file app.py>, line 146
 #   15: 'display'
-#   16: <Code311 code object col_letter_from_display at 0x24432b1fdf0, file app.py>, line 151
-#   17: <Code311 code object sheet at 0x24432b1ff00, file app.py>, line 156
+#   16: <Code311 code object col_letter_from_display at 0x17276034050, file app.py>, line 151
+#   17: <Code311 code object sheet at 0x17276034160, file app.py>, line 156
 #   18: 'int'
-#   19: <Code311 code object header_rows at 0x24432be0050, file app.py>, line 160
+#   19: <Code311 code object header_rows at 0x17276034270, file app.py>, line 160
 #   20: ('title', 'str', 'role', 'str')
 #   21: ('path', 'str')
 #   22: ('return', 'list[str]')
@@ -505,45 +505,45 @@ ExceptionTable:
  63:          16 LOAD_CONST           (('title', 'str', 'role', 'str'))
               18 LOAD_CLOSURE         (__class__)
               20 BUILD_TUPLE          1
-              22 LOAD_CONST           (<Code311 code object __init__ at 0x24432b816e0, file app.py>, line 63)
+              22 LOAD_CONST           (<Code311 code object __init__ at 0x17275fdd6e0, file app.py>, line 63)
               24 MAKE_FUNCTION        (annotation, closure)
               26 STORE_NAME           (__init__)
 
- 73:          28 LOAD_CONST           (<Code311 code object _build at 0x24432b6e7b0, file app.py>, line 73)
+ 73:          28 LOAD_CONST           (<Code311 code object _build at 0x17275fc67b0, file app.py>, line 73)
               30 MAKE_FUNCTION        (No arguments)
               32 STORE_NAME           (_build)
 
- 98:          34 LOAD_CONST           (<Code311 code object _browse at 0x24432b1f8a0, file app.py>, line 98)
+ 98:          34 LOAD_CONST           (<Code311 code object _browse at 0x17275f57ac0, file app.py>, line 98)
               36 MAKE_FUNCTION        (No arguments)
               38 STORE_NAME           (_browse)
 
-106:          40 LOAD_CONST           (<Code311 code object _on_drop at 0x24432b1f680, file app.py>, line 106)
+106:          40 LOAD_CONST           (<Code311 code object _on_drop at 0x17275f578a0, file app.py>, line 106)
               42 MAKE_FUNCTION        (No arguments)
               44 STORE_NAME           (_on_drop)
 
 111:          46 LOAD_CONST           (('path', 'str'))
-              48 LOAD_CONST           (<Code311 code object load_file at 0x24432b1f9b0, file app.py>, line 111)
+              48 LOAD_CONST           (<Code311 code object load_file at 0x17275f57bd0, file app.py>, line 111)
               50 MAKE_FUNCTION        (annotation)
               52 STORE_NAME           (load_file)
 
-137:          54 LOAD_CONST           (<Code311 code object _reload_headers at 0x24432b1fac0, file app.py>, line 137)
+137:          54 LOAD_CONST           (<Code311 code object _reload_headers at 0x17275f57ce0, file app.py>, line 137)
               56 MAKE_FUNCTION        (No arguments)
               58 STORE_NAME           (_reload_headers)
 
 146:          60 LOAD_CONST           (('return', 'list[str]'))
-              62 LOAD_CONST           (<Code311 code object column_options at 0x24432b1fce0, file app.py>, line 146)
+              62 LOAD_CONST           (<Code311 code object column_options at 0x17275f57f00, file app.py>, line 146)
               64 MAKE_FUNCTION        (annotation)
               66 STORE_NAME           (column_options)
 
 151:          68 LOAD_CONST           (('display', 'str', 'return', 'str'))
-              70 LOAD_CONST           (<Code311 code object col_letter_from_display at 0x24432b1fdf0, file app.py>, line 151)
+              70 LOAD_CONST           (<Code311 code object col_letter_from_display at 0x17276034050, file app.py>, line 151)
               72 MAKE_FUNCTION        (annotation)
               74 STORE_NAME           (col_letter_from_display)
 
 156:          76 LOAD_NAME            (property)
 
 157:          78 LOAD_CONST           (('return', 'str'))
-              80 LOAD_CONST           (<Code311 code object sheet at 0x24432b1ff00, file app.py>, line 156)
+              80 LOAD_CONST           (<Code311 code object sheet at 0x17276034160, file app.py>, line 156)
               82 MAKE_FUNCTION        (annotation)
 
 156:          84 PRECALL              0
@@ -554,7 +554,7 @@ ExceptionTable:
 160:         100 LOAD_NAME            (property)
 
 161:         102 LOAD_CONST           (('return', 'int'))
-             104 LOAD_CONST           (<Code311 code object header_rows at 0x24432be0050, file app.py>, line 160)
+             104 LOAD_CONST           (<Code311 code object header_rows at 0x17276034270, file app.py>, line 160)
              106 MAKE_FUNCTION        (annotation)
 
 160:         108 PRECALL              0
@@ -579,11 +579,11 @@ ExceptionTable:
 # Constants:
 #    0: 'ConditionRow'
 #    1: '一行条件：A列 == B列。'
-#    2: <Code311 code object __init__ at 0x24432be0270, file app.py>, line 168
-#    3: <Code311 code object refresh at 0x24432be0380, file app.py>, line 183
+#    2: <Code311 code object __init__ at 0x17276034490, file app.py>, line 168
+#    3: <Code311 code object refresh at 0x172760345a0, file app.py>, line 183
 #    4: 'return'
 #    5: 'tuple[str, str]'
-#    6: <Code311 code object get_pair at 0x24432be0490, file app.py>, line 187
+#    6: <Code311 code object get_pair at 0x172760346b0, file app.py>, line 187
 #    7: ('return', 'tuple[str, str]')
 # Names:
 #    0: __name__
@@ -609,16 +609,16 @@ ExceptionTable:
 
 168:          16 LOAD_CLOSURE         (__class__)
               18 BUILD_TUPLE          1
-              20 LOAD_CONST           (<Code311 code object __init__ at 0x24432be0270, file app.py>, line 168)
+              20 LOAD_CONST           (<Code311 code object __init__ at 0x17276034490, file app.py>, line 168)
               22 MAKE_FUNCTION        (closure)
               24 STORE_NAME           (__init__)
 
-183:          26 LOAD_CONST           (<Code311 code object refresh at 0x24432be0380, file app.py>, line 183)
+183:          26 LOAD_CONST           (<Code311 code object refresh at 0x172760345a0, file app.py>, line 183)
               28 MAKE_FUNCTION        (No arguments)
               30 STORE_NAME           (refresh)
 
 187:          32 LOAD_CONST           (('return', 'tuple[str, str]'))
-              34 LOAD_CONST           (<Code311 code object get_pair at 0x24432be0490, file app.py>, line 187)
+              34 LOAD_CONST           (<Code311 code object get_pair at 0x172760346b0, file app.py>, line 187)
               36 MAKE_FUNCTION        (annotation)
               38 STORE_NAME           (get_pair)
               40 LOAD_CLOSURE         (__class__)
@@ -638,35 +638,35 @@ ExceptionTable:
 # First Line:        191
 # Constants:
 #    0: 'App'
-#    1: <Code311 code object __init__ at 0x24432be06b0, file app.py>, line 192
-#    2: <Code311 code object _build_style at 0x24432be07c0, file app.py>, line 208
-#    3: <Code311 code object _build_ui at 0x24432be08d0, file app.py>, line 219
-#    4: <Code311 code object _browse_save at 0x24432be09e0, file app.py>, line 309
-#    5: <Code311 code object _on_write_mode_change at 0x24432be0af0, file app.py>, line 319
-#    6: <Code311 code object _a_opts at 0x24432be0c00, file app.py>, line 327
-#    7: <Code311 code object _b_opts at 0x24432be0d10, file app.py>, line 330
-#    8: <Code311 code object add_condition at 0x24432be0f30, file app.py>, line 333
-#    9: <Code311 code object _remove_condition at 0x24432be1040, file app.py>, line 343
-#   10: <Code311 code object remove_last_condition at 0x24432be1150, file app.py>, line 348
+#    1: <Code311 code object __init__ at 0x172760348d0, file app.py>, line 192
+#    2: <Code311 code object _build_style at 0x172760349e0, file app.py>, line 208
+#    3: <Code311 code object _build_ui at 0x17276034af0, file app.py>, line 219
+#    4: <Code311 code object _browse_save at 0x17276034c00, file app.py>, line 309
+#    5: <Code311 code object _on_write_mode_change at 0x17276034d10, file app.py>, line 319
+#    6: <Code311 code object _a_opts at 0x17276034e20, file app.py>, line 327
+#    7: <Code311 code object _b_opts at 0x17276034f30, file app.py>, line 330
+#    8: <Code311 code object add_condition at 0x17276035150, file app.py>, line 333
+#    9: <Code311 code object _remove_condition at 0x17276035260, file app.py>, line 343
+#   10: <Code311 code object remove_last_condition at 0x17276035370, file app.py>, line 348
 #   11: 'return'
 #   12: 'list[str]'
-#   13: <Code311 code object _full_col_display at 0x24432be1370, file app.py>, line 354
+#   13: <Code311 code object _full_col_display at 0x17276035590, file app.py>, line 354
 #   14: 'letter'
 #   15: 'str'
-#   16: <Code311 code object _display_for at 0x24432be1480, file app.py>, line 365
-#   17: <Code311 code object _on_file_loaded at 0x24432be17b0, file app.py>, line 372
+#   16: <Code311 code object _display_for at 0x172760356a0, file app.py>, line 365
+#   17: <Code311 code object _on_file_loaded at 0x172760359d0, file app.py>, line 372
 #   18: 'MatchConfig | None'
-#   19: <Code311 code object build_config at 0x24432be1ae0, file app.py>, line 394
+#   19: <Code311 code object build_config at 0x17276035d00, file app.py>, line 394
 #   20: 'busy'
 #   21: 'bool'
-#   22: <Code311 code object _set_busy at 0x24432be1bf0, file app.py>, line 438
-#   23: <Code311 code object on_preview at 0x24432be2140, file app.py>, line 443
-#   24: <Code311 code object _show_preview at 0x24432be2250, file app.py>, line 460
-#   25: <Code311 code object on_run at 0x24432be28b0, file app.py>, line 470
+#   22: <Code311 code object _set_busy at 0x17276035e10, file app.py>, line 438
+#   23: <Code311 code object on_preview at 0x17276036360, file app.py>, line 443
+#   24: <Code311 code object _show_preview at 0x17276036470, file app.py>, line 460
+#   25: <Code311 code object on_run at 0x17276036ad0, file app.py>, line 470
 #   26: '另存'
-#   27: <Code311 code object _show_done at 0x24432be29c0, file app.py>, line 507
+#   27: <Code311 code object _show_done at 0x17276036be0, file app.py>, line 507
 #   28: 'msg'
-#   29: <Code311 code object _log at 0x24432be2ad0, file app.py>, line 517
+#   29: <Code311 code object _log at 0x17276036cf0, file app.py>, line 517
 #   30: ('return', 'list[str]')
 #   31: ('letter', 'str', 'return', 'str')
 #   32: ('return', 'MatchConfig | None')
@@ -710,89 +710,89 @@ ExceptionTable:
 
 192:          12 LOAD_CLOSURE         (__class__)
               14 BUILD_TUPLE          1
-              16 LOAD_CONST           (<Code311 code object __init__ at 0x24432be06b0, file app.py>, line 192)
+              16 LOAD_CONST           (<Code311 code object __init__ at 0x172760348d0, file app.py>, line 192)
               18 MAKE_FUNCTION        (closure)
               20 STORE_NAME           (__init__)
 
-208:          22 LOAD_CONST           (<Code311 code object _build_style at 0x24432be07c0, file app.py>, line 208)
+208:          22 LOAD_CONST           (<Code311 code object _build_style at 0x172760349e0, file app.py>, line 208)
               24 MAKE_FUNCTION        (No arguments)
               26 STORE_NAME           (_build_style)
 
-219:          28 LOAD_CONST           (<Code311 code object _build_ui at 0x24432be08d0, file app.py>, line 219)
+219:          28 LOAD_CONST           (<Code311 code object _build_ui at 0x17276034af0, file app.py>, line 219)
               30 MAKE_FUNCTION        (No arguments)
               32 STORE_NAME           (_build_ui)
 
-309:          34 LOAD_CONST           (<Code311 code object _browse_save at 0x24432be09e0, file app.py>, line 309)
+309:          34 LOAD_CONST           (<Code311 code object _browse_save at 0x17276034c00, file app.py>, line 309)
               36 MAKE_FUNCTION        (No arguments)
               38 STORE_NAME           (_browse_save)
 
-319:          40 LOAD_CONST           (<Code311 code object _on_write_mode_change at 0x24432be0af0, file app.py>, line 319)
+319:          40 LOAD_CONST           (<Code311 code object _on_write_mode_change at 0x17276034d10, file app.py>, line 319)
               42 MAKE_FUNCTION        (No arguments)
               44 STORE_NAME           (_on_write_mode_change)
 
-327:          46 LOAD_CONST           (<Code311 code object _a_opts at 0x24432be0c00, file app.py>, line 327)
+327:          46 LOAD_CONST           (<Code311 code object _a_opts at 0x17276034e20, file app.py>, line 327)
               48 MAKE_FUNCTION        (No arguments)
               50 STORE_NAME           (_a_opts)
 
-330:          52 LOAD_CONST           (<Code311 code object _b_opts at 0x24432be0d10, file app.py>, line 330)
+330:          52 LOAD_CONST           (<Code311 code object _b_opts at 0x17276034f30, file app.py>, line 330)
               54 MAKE_FUNCTION        (No arguments)
               56 STORE_NAME           (_b_opts)
 
-333:          58 LOAD_CONST           (<Code311 code object add_condition at 0x24432be0f30, file app.py>, line 333)
+333:          58 LOAD_CONST           (<Code311 code object add_condition at 0x17276035150, file app.py>, line 333)
               60 MAKE_FUNCTION        (No arguments)
               62 STORE_NAME           (add_condition)
 
-343:          64 LOAD_CONST           (<Code311 code object _remove_condition at 0x24432be1040, file app.py>, line 343)
+343:          64 LOAD_CONST           (<Code311 code object _remove_condition at 0x17276035260, file app.py>, line 343)
               66 MAKE_FUNCTION        (No arguments)
               68 STORE_NAME           (_remove_condition)
 
-348:          70 LOAD_CONST           (<Code311 code object remove_last_condition at 0x24432be1150, file app.py>, line 348)
+348:          70 LOAD_CONST           (<Code311 code object remove_last_condition at 0x17276035370, file app.py>, line 348)
               72 MAKE_FUNCTION        (No arguments)
               74 STORE_NAME           (remove_last_condition)
 
 354:          76 LOAD_CONST           (('return', 'list[str]'))
-              78 LOAD_CONST           (<Code311 code object _full_col_display at 0x24432be1370, file app.py>, line 354)
+              78 LOAD_CONST           (<Code311 code object _full_col_display at 0x17276035590, file app.py>, line 354)
               80 MAKE_FUNCTION        (annotation)
               82 STORE_NAME           (_full_col_display)
 
 365:          84 LOAD_CONST           (('letter', 'str', 'return', 'str'))
-              86 LOAD_CONST           (<Code311 code object _display_for at 0x24432be1480, file app.py>, line 365)
+              86 LOAD_CONST           (<Code311 code object _display_for at 0x172760356a0, file app.py>, line 365)
               88 MAKE_FUNCTION        (annotation)
               90 STORE_NAME           (_display_for)
 
-372:          92 LOAD_CONST           (<Code311 code object _on_file_loaded at 0x24432be17b0, file app.py>, line 372)
+372:          92 LOAD_CONST           (<Code311 code object _on_file_loaded at 0x172760359d0, file app.py>, line 372)
               94 MAKE_FUNCTION        (No arguments)
               96 STORE_NAME           (_on_file_loaded)
 
 394:          98 LOAD_CONST           (('return', 'MatchConfig | None'))
-             100 LOAD_CONST           (<Code311 code object build_config at 0x24432be1ae0, file app.py>, line 394)
+             100 LOAD_CONST           (<Code311 code object build_config at 0x17276035d00, file app.py>, line 394)
              102 MAKE_FUNCTION        (annotation)
              104 STORE_NAME           (build_config)
 
 438:         106 LOAD_CONST           (('busy', 'bool'))
-             108 LOAD_CONST           (<Code311 code object _set_busy at 0x24432be1bf0, file app.py>, line 438)
+             108 LOAD_CONST           (<Code311 code object _set_busy at 0x17276035e10, file app.py>, line 438)
              110 MAKE_FUNCTION        (annotation)
              112 STORE_NAME           (_set_busy)
 
-443:         114 LOAD_CONST           (<Code311 code object on_preview at 0x24432be2140, file app.py>, line 443)
+443:         114 LOAD_CONST           (<Code311 code object on_preview at 0x17276036360, file app.py>, line 443)
              116 MAKE_FUNCTION        (No arguments)
              118 STORE_NAME           (on_preview)
 
-460:         120 LOAD_CONST           (<Code311 code object _show_preview at 0x24432be2250, file app.py>, line 460)
+460:         120 LOAD_CONST           (<Code311 code object _show_preview at 0x17276036470, file app.py>, line 460)
              122 MAKE_FUNCTION        (No arguments)
              124 STORE_NAME           (_show_preview)
 
-470:         126 LOAD_CONST           (<Code311 code object on_run at 0x24432be28b0, file app.py>, line 470)
+470:         126 LOAD_CONST           (<Code311 code object on_run at 0x17276036ad0, file app.py>, line 470)
              128 MAKE_FUNCTION        (No arguments)
              130 STORE_NAME           (on_run)
 
 507:         132 LOAD_CONST           (('另存',))
-             134 LOAD_CONST           (<Code311 code object _show_done at 0x24432be29c0, file app.py>, line 507)
+             134 LOAD_CONST           (<Code311 code object _show_done at 0x17276036be0, file app.py>, line 507)
              136 MAKE_FUNCTION        (default)
              138 STORE_NAME           (_show_done)
 
 517:         140 LOAD_CONST           (('msg', 'str'))
-             142 LOAD_CONST           (<Code311 code object _log at 0x24432be2ad0, file app.py>, line 517)
+             142 LOAD_CONST           (<Code311 code object _log at 0x17276036cf0, file app.py>, line 517)
              144 MAKE_FUNCTION        (annotation)
              146 STORE_NAME           (_log)
              148 LOAD_CLOSURE         (__class__)
@@ -835,7 +835,7 @@ ExceptionTable:
 #   21: 'matched=%d/%d'
 #   22: 'stats'
 #   23: 'match'
-#   24: <Code311 code object <listcomp> at 0x24432be2cf0, file app.py>, line 550
+#   24: <Code311 code object <listcomp> at 0x17276036f10, file app.py>, line 550
 #   25: 'previews'
 #   26: 'sample'
 #   27: 'C:/Users/Administrator/WorkBuddy/2026-11-20-22-52-20/exe_selftest_result.txt'
@@ -1068,7 +1068,7 @@ ExceptionTable:
              598 LOAD_CONST           ("match")
              600 STORE_SUBSCR
 
-550:         604 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432be2cf0, file app.py>, line 550)
+550:         604 LOAD_CONST           (<Code311 code object <listcomp> at 0x17276036f10, file app.py>, line 550)
              606 MAKE_FUNCTION        (No arguments)
              608 LOAD_FAST            (res)
              610 LOAD_CONST           ("previews")
@@ -1395,7 +1395,7 @@ ExceptionTable:
 #   29: (4, 12)
 #   30: ('side', 'padx')
 #   31: '<<ComboboxSelected>>'
-#   32: <Code311 code object <lambda> at 0x24432b81940, file app.py>, line 96
+#   32: <Code311 code object <lambda> at 0x17275fdd940, file app.py>, line 96
 # Names:
 #    0: tk
 #    1: Label
@@ -1612,7 +1612,7 @@ ExceptionTable:
             1094 LOAD_CONST           ("<<ComboboxSelected>>")
             1096 LOAD_CLOSURE         (self)
             1098 BUILD_TUPLE          1
-            1100 LOAD_CONST           (<Code311 code object <lambda> at 0x24432b81940, file app.py>, line 96)
+            1100 LOAD_CONST           (<Code311 code object <lambda> at 0x17275fdd940, file app.py>, line 96)
             1102 MAKE_FUNCTION        (closure)
             1104 PRECALL              2
             1108 CALL                 2
@@ -2059,7 +2059,7 @@ ExceptionTable:
 # First Line:        146
 # Constants:
 #    0: "显示形如 'A（电池整治）'：列字母 + 该列第一个非空值。\n        read_headers 固定扫描前5行取首个非空文本，避免首行为空时括号空白。"
-#    1: <Code311 code object <listcomp> at 0x24432b1fbd0, file app.py>, line 149
+#    1: <Code311 code object <listcomp> at 0x17275f57df0, file app.py>, line 149
 # Names:
 #    0: headers
 # Varnames:
@@ -2069,7 +2069,7 @@ ExceptionTable:
 
 146:           0 RESUME               0
 
-149:           2 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432b1fbd0, file app.py>, line 149)
+149:           2 LOAD_CONST           (<Code311 code object <listcomp> at 0x17275f57df0, file app.py>, line 149)
                4 MAKE_FUNCTION        (No arguments)
                6 LOAD_FAST            (self)
                8 LOAD_ATTR            (headers)
@@ -3413,7 +3413,7 @@ ExceptionTable:
 
 278:        3434 LOAD_GLOBAL          (NULL + tk)
             3446 LOAD_ATTR            (BooleanVar)
-            3456 LOAD_CONST           (False)
+            3456 LOAD_CONST           (True)
             3458 KW_NAMES             (('value',))
             3460 PRECALL              1
             3464 CALL                 1
@@ -3431,7 +3431,7 @@ ExceptionTable:
 
 280:        3538 LOAD_GLOBAL          (NULL + tk)
             3550 LOAD_ATTR            (BooleanVar)
-            3560 LOAD_CONST           (False)
+            3560 LOAD_CONST           (True)
             3562 KW_NAMES             (('value',))
             3564 PRECALL              1
             3568 CALL                 1
@@ -3914,7 +3914,7 @@ ExceptionTable:
 # First Line:        333
 # Constants:
 #    0: None
-#    1: <Code311 code object <lambda> at 0x24432be0e20, file app.py>, line 337
+#    1: <Code311 code object <lambda> at 0x17276035040, file app.py>, line 337
 #    2: 'row'
 #    3: ('fill',)
 # Names:
@@ -3956,7 +3956,7 @@ ExceptionTable:
               58 BUILD_TUPLE          1
               60 LOAD_CLOSURE         (self)
               62 BUILD_TUPLE          1
-              64 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be0e20, file app.py>, line 337)
+              64 LOAD_CONST           (<Code311 code object <lambda> at 0x17276035040, file app.py>, line 337)
               66 MAKE_FUNCTION        (default, closure)
 
 336:          68 PRECALL              4
@@ -4109,7 +4109,7 @@ ExceptionTable:
 #    0: "A~Z 的显示项：有内容的列显示 '字母（内容）'，空列只显示字母。"
 #    1: 0
 #    2: ('idx_to_col',)
-#    3: <Code311 code object <dictcomp> at 0x24432be1260, file app.py>, line 357
+#    3: <Code311 code object <dictcomp> at 0x17276035480, file app.py>, line 357
 #    4: 1
 #    5: 27
 #    6: ''
@@ -4143,7 +4143,7 @@ ExceptionTable:
               10 STORE_FAST           (idx_to_col)
               12 POP_TOP
 
-357:          14 LOAD_CONST           (<Code311 code object <dictcomp> at 0x24432be1260, file app.py>, line 357)
+357:          14 LOAD_CONST           (<Code311 code object <dictcomp> at 0x17276035480, file app.py>, line 357)
               16 MAKE_FUNCTION        (No arguments)
               18 LOAD_FAST            (panel)
               20 LOAD_ATTR            (headers)
@@ -4272,9 +4272,9 @@ ExceptionTable:
 #    1: 'values'
 #    2: 0
 #    3: ('idx_to_col',)
-#    4: <Code311 code object <listcomp> at 0x24432be1590, file app.py>, line 382
+#    4: <Code311 code object <listcomp> at 0x172760357b0, file app.py>, line 382
 #    5: 1
-#    6: <Code311 code object <listcomp> at 0x24432be16a0, file app.py>, line 386
+#    6: <Code311 code object <listcomp> at 0x172760358c0, file app.py>, line 386
 #    7: 'E'
 #    8: ''
 #    9: ('text',)
@@ -4375,7 +4375,7 @@ ExceptionTable:
              268 STORE_FAST           (idx_to_col)
              270 POP_TOP
 
-382:         272 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432be1590, file app.py>, line 382)
+382:         272 LOAD_CONST           (<Code311 code object <listcomp> at 0x172760357b0, file app.py>, line 382)
              274 MAKE_FUNCTION        (No arguments)
              276 LOAD_FAST            (self)
              278 LOAD_ATTR            (target_panel)
@@ -4426,7 +4426,7 @@ ExceptionTable:
              542 CALL                 0
              552 POP_JUMP_FORWARD_IF_TRUE (to 736)
 
-386:         554 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432be16a0, file app.py>, line 386)
+386:         554 LOAD_CONST           (<Code311 code object <listcomp> at 0x172760358c0, file app.py>, line 386)
              556 MAKE_FUNCTION        (No arguments)
              558 LOAD_FAST            (self)
              560 LOAD_ATTR            (source_panel)
@@ -4532,8 +4532,8 @@ ExceptionTable:
 #    6: '请填写取值列和写入列。'
 #    7: '列字母无效'
 #    8: '列名请填 A、B、C 这样的字母。'
-#    9: <Code311 code object <listcomp> at 0x24432be18c0, file app.py>, line 425
-#   10: <Code311 code object <listcomp> at 0x24432be19d0, file app.py>, line 426
+#    9: <Code311 code object <listcomp> at 0x17276035ae0, file app.py>, line 425
+#   10: <Code311 code object <listcomp> at 0x17276035bf0, file app.py>, line 426
 #   11: 'sequential'
 #   12: ('a_path', 'b_path', 'a_sheet', 'b_sheet', 'a_key_cols', 'b_key_cols', 'b_value_col', 'a_target_col', 'a_header_rows', 'b_header_rows', 'duplicate_policy', 'ignore_case', 'trim', 'overwrite_target')
 # Names:
@@ -4778,14 +4778,14 @@ ExceptionTable:
             1090 LOAD_ATTR            (source_panel)
             1100 LOAD_ATTR            (sheet)
 
-425:        1110 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432be18c0, file app.py>, line 425)
+425:        1110 LOAD_CONST           (<Code311 code object <listcomp> at 0x17276035ae0, file app.py>, line 425)
             1112 MAKE_FUNCTION        (No arguments)
             1114 LOAD_FAST            (pairs)
             1116 GET_ITER
             1118 PRECALL              0
             1122 CALL                 0
 
-426:        1132 LOAD_CONST           (<Code311 code object <listcomp> at 0x24432be19d0, file app.py>, line 426)
+426:        1132 LOAD_CONST           (<Code311 code object <listcomp> at 0x17276035bf0, file app.py>, line 426)
             1134 MAKE_FUNCTION        (No arguments)
             1136 LOAD_FAST            (pairs)
             1138 GET_ITER
@@ -4906,7 +4906,7 @@ ExceptionTable:
 #    1: True
 #    2: '正在预览…'
 #    3: '\n=== 预览匹配 ==='
-#    4: <Code311 code object work at 0x24432be2030, file app.py>, line 450
+#    4: <Code311 code object work at 0x17276036250, file app.py>, line 450
 #    5: ('target', 'daemon')
 # Names:
 #    0: build_config
@@ -4968,7 +4968,7 @@ ExceptionTable:
 450:         190 LOAD_CLOSURE         (cfg)
              192 LOAD_CLOSURE         (self)
              194 BUILD_TUPLE          2
-             196 LOAD_CONST           (<Code311 code object work at 0x24432be2030, file app.py>, line 450)
+             196 LOAD_CONST           (<Code311 code object work at 0x17276036250, file app.py>, line 450)
              198 MAKE_FUNCTION        (closure)
              200 STORE_FAST           (work)
 
@@ -5152,7 +5152,7 @@ ExceptionTable:
 #    8: '\n=== 开始匹配（'
 #    9: '） -> '
 #   10: ' ==='
-#   11: <Code311 code object work at 0x24432be27a0, file app.py>, line 495
+#   11: <Code311 code object work at 0x172760369c0, file app.py>, line 495
 #   12: ('target', 'daemon')
 # Names:
 #    0: build_config
@@ -5341,7 +5341,7 @@ ExceptionTable:
              746 LOAD_CLOSURE         (out)
              748 LOAD_CLOSURE         (self)
              750 BUILD_TUPLE          4
-             752 LOAD_CONST           (<Code311 code object work at 0x24432be27a0, file app.py>, line 495)
+             752 LOAD_CONST           (<Code311 code object work at 0x172760369c0, file app.py>, line 495)
              754 MAKE_FUNCTION        (closure)
              756 STORE_FAST           (work)
 
@@ -5850,9 +5850,9 @@ ExceptionTable:
 #    1: 12
 #    2: ('max_preview',)
 #    3: 0
-#    4: <Code311 code object <lambda> at 0x24432be1d00, file app.py>, line 453
-#    5: <Code311 code object <lambda> at 0x24432be1e10, file app.py>, line 455
-#    6: <Code311 code object <lambda> at 0x24432be1f20, file app.py>, line 457
+#    4: <Code311 code object <lambda> at 0x17276035f20, file app.py>, line 453
+#    5: <Code311 code object <lambda> at 0x17276036030, file app.py>, line 455
+#    6: <Code311 code object <lambda> at 0x17276036140, file app.py>, line 457
 # Names:
 #    0: preview_match
 #    1: after
@@ -5885,7 +5885,7 @@ ExceptionTable:
               70 LOAD_CLOSURE         (res)
               72 LOAD_CLOSURE         (self)
               74 BUILD_TUPLE          2
-              76 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be1d00, file app.py>, line 453)
+              76 LOAD_CONST           (<Code311 code object <lambda> at 0x17276035f20, file app.py>, line 453)
               78 MAKE_FUNCTION        (closure)
               80 PRECALL              2
               84 CALL                 2
@@ -5904,7 +5904,7 @@ ExceptionTable:
              144 LOAD_CLOSURE         (e)
              146 LOAD_CLOSURE         (self)
              148 BUILD_TUPLE          2
-             150 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be1e10, file app.py>, line 455)
+             150 LOAD_CONST           (<Code311 code object <lambda> at 0x17276036030, file app.py>, line 455)
              152 MAKE_FUNCTION        (closure)
              154 PRECALL              2
              158 CALL                 2
@@ -5929,7 +5929,7 @@ ExceptionTable:
              220 LOAD_CONST           (0)
              222 LOAD_CLOSURE         (self)
              224 BUILD_TUPLE          1
-             226 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be1f20, file app.py>, line 457)
+             226 LOAD_CONST           (<Code311 code object <lambda> at 0x17276036140, file app.py>, line 457)
              228 MAKE_FUNCTION        (closure)
              230 PRECALL              2
              234 CALL                 2
@@ -5942,7 +5942,7 @@ ExceptionTable:
              276 LOAD_CONST           (0)
              278 LOAD_CLOSURE         (self)
              280 BUILD_TUPLE          1
-             282 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be1f20, file app.py>, line 457)
+             282 LOAD_CONST           (<Code311 code object <lambda> at 0x17276036140, file app.py>, line 457)
              284 MAKE_FUNCTION        (closure)
              286 PRECALL              2
              290 CALL                 2
@@ -5974,10 +5974,10 @@ ExceptionTable:
 # Constants:
 #    0: None
 #    1: 0
-#    2: <Code311 code object <lambda> at 0x24432be2360, file app.py>, line 498
-#    3: <Code311 code object <lambda> at 0x24432be2470, file app.py>, line 500
-#    4: <Code311 code object <lambda> at 0x24432be2580, file app.py>, line 502
-#    5: <Code311 code object <lambda> at 0x24432be2690, file app.py>, line 504
+#    2: <Code311 code object <lambda> at 0x17276036580, file app.py>, line 498
+#    3: <Code311 code object <lambda> at 0x17276036690, file app.py>, line 500
+#    4: <Code311 code object <lambda> at 0x172760367a0, file app.py>, line 502
+#    5: <Code311 code object <lambda> at 0x172760368b0, file app.py>, line 504
 # Names:
 #    0: execute_match
 #    1: after
@@ -6014,7 +6014,7 @@ ExceptionTable:
               72 LOAD_CLOSURE         (self)
               74 LOAD_CLOSURE         (stats)
               76 BUILD_TUPLE          4
-              78 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be2360, file app.py>, line 498)
+              78 LOAD_CONST           (<Code311 code object <lambda> at 0x17276036580, file app.py>, line 498)
               80 MAKE_FUNCTION        (closure)
               82 PRECALL              2
               86 CALL                 2
@@ -6032,7 +6032,7 @@ ExceptionTable:
              144 LOAD_CONST           (0)
              146 LOAD_CLOSURE         (self)
              148 BUILD_TUPLE          1
-             150 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be2470, file app.py>, line 500)
+             150 LOAD_CONST           (<Code311 code object <lambda> at 0x17276036690, file app.py>, line 500)
              152 MAKE_FUNCTION        (closure)
              154 PRECALL              2
              158 CALL                 2
@@ -6051,7 +6051,7 @@ ExceptionTable:
              218 LOAD_CLOSURE         (e)
              220 LOAD_CLOSURE         (self)
              222 BUILD_TUPLE          2
-             224 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be2580, file app.py>, line 502)
+             224 LOAD_CONST           (<Code311 code object <lambda> at 0x172760367a0, file app.py>, line 502)
              226 MAKE_FUNCTION        (closure)
              228 PRECALL              2
              232 CALL                 2
@@ -6076,7 +6076,7 @@ ExceptionTable:
              294 LOAD_CONST           (0)
              296 LOAD_CLOSURE         (self)
              298 BUILD_TUPLE          1
-             300 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be2690, file app.py>, line 504)
+             300 LOAD_CONST           (<Code311 code object <lambda> at 0x172760368b0, file app.py>, line 504)
              302 MAKE_FUNCTION        (closure)
              304 PRECALL              2
              308 CALL                 2
@@ -6089,7 +6089,7 @@ ExceptionTable:
              350 LOAD_CONST           (0)
              352 LOAD_CLOSURE         (self)
              354 BUILD_TUPLE          1
-             356 LOAD_CONST           (<Code311 code object <lambda> at 0x24432be2690, file app.py>, line 504)
+             356 LOAD_CONST           (<Code311 code object <lambda> at 0x172760368b0, file app.py>, line 504)
              358 MAKE_FUNCTION        (closure)
              360 PRECALL              2
              364 CALL                 2
