@@ -175,8 +175,12 @@ def _looks_like_date_format(fmt: str) -> bool:
     return bool(re.search(r"[ymdhsYMDHS]", head))
 
 
-def _text_value(cell) -> str:
-    """按「用户看到的样子」读取单元格，避免日期被读成 46357 这类序列号。"""
+def _text_value(cell, *, keep_space: bool = False) -> str:
+    """按「用户看到的样子」读取单元格，避免日期被读成 46357 这类序列号。
+
+    keep_space=True 用于替换值（交叉格）：用户输入空格就是要替换成空格，
+    不能 strip 掉，否则「填一个空格清空原文」会被当成空单元格直接跳过。
+    """
     val = cell.value
     if val is None:
         return ""
@@ -191,7 +195,8 @@ def _text_value(cell) -> str:
                 return doc_engine._format_excel_date(dt, fmt)
         if isinstance(val, float) and val.is_integer():
             return str(int(val))
-    return str(val).strip()
+    text = str(val)
+    return text if keep_space else text.strip()
 
 
 def _date_aliases(cell) -> tuple[str, ...]:
@@ -270,7 +275,7 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
 
     schemes: dict[tuple, Scheme] = {}
     for row_no, row in enumerate(ws.iter_rows(min_row=header_row + 1), header_row + 1):
-        if not any(_text_value(cell) for cell in row):
+        if not any(_text_value(cell, keep_space=True) for cell in row):
             continue  # 完全空白行
         name = _text_value(row[corner_col - 1]) if len(row) >= corner_col else ""
         raw_scope = _text_value(row[scope_col - 1]) if scope_col and len(row) >= scope_col else ""
@@ -278,14 +283,14 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
         for col, cell in enumerate(row, 1):
             if col <= corner_col or col in defined:
                 continue
-            if _text_value(cell):
+            if _text_value(cell, keep_space=True):
                 raise RuleError(
                     f"工作表「{ws.title}」第 {row_no} 行：{get_column_letter(col)} 列填了替换内容，"
                     f"但第 {header_row} 行这一列没有填写「原内容」。\n"
                     "请先在表头行该列填模板里要被替换的原文，或清空这个交叉格。"
                 )
         values = {
-            col: (_text_value(row[col - 1]) if len(row) >= col else "")
+            col: (_text_value(row[col - 1], keep_space=True) if len(row) >= col else "")
             for col, _, _ in old_cols
         }
         if not any(values.values()):
@@ -334,7 +339,7 @@ def _parse_matrix_rules(ws, header_row: int, cols: dict[str, int]) -> list[Schem
         old_aliases = _date_aliases(row[cols["old"] - 1])
         raw_scope = _text_value(row[scope_col - 1]) if scope_col else ""
         cell_values = {
-            col: (_text_value(row[col - 1]) if len(row) >= col else "")
+            col: (_text_value(row[col - 1], keep_space=True) if len(row) >= col else "")
             for col, _ in scheme_cols
         }
         if not (raw_old or raw_scope or any(cell_values.values())):
@@ -428,7 +433,7 @@ def parse_rules(path: str | Path) -> tuple[list[Scheme], str]:
             raw_name = _text_value(row[cols["scheme"] - 1]) if "scheme" in cols else ""
             raw_old = _text_value(row[cols["old"] - 1])
             old_aliases = _date_aliases(row[cols["old"] - 1])
-            raw_new = _text_value(row[cols["new"] - 1])
+            raw_new = _text_value(row[cols["new"] - 1], keep_space=True)
             raw_scope = _text_value(row[scope_col - 1]) if scope_col else ""
 
             # 完全空白行直接跳过

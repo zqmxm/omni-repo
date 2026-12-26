@@ -553,6 +553,45 @@ class GenerationTests(unittest.TestCase):
                 self.assertIn("27.858371000000002",
                               z.read("xl/worksheets/sheet1.xml").decode("utf-8"))
 
+    def test_space_replacement_not_stripped(self):
+        """用户填一个空格是要把原文替换成空格（清空文字），不能被当成空单元格跳过。"""
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            old_text = "电池各类线缆连接正确，电源线、接地线连接方式一致"
+            src_docx = td / "资料_AAAA.docx"
+            make_docx(src_docx, old_text)
+            src_xlsx = td / "清单_AAAA.xlsx"
+            wb0 = openpyxl.Workbook()
+            wb0.active["A1"] = old_text
+            wb0.save(src_xlsx)
+
+            rule = make_rule_template(td / "规则.xlsx")
+            wb = openpyxl.load_workbook(rule)
+            ws = wb["替换规则"]
+            ws["B4"] = old_text
+            ws["B5"] = " "
+            wb.save(rule)
+            schemes, _ = parse_rules(rule)
+            self.assertEqual(len(schemes), 1)
+            self.assertEqual(schemes[0].rules[0].new, " ")
+
+            res = generator.generate(generator.collect_templates([src_docx, src_xlsx]),
+                                     schemes, td / "output")
+            self.assertEqual(res.errors, [])
+            out_docx = res.scheme_dirs[0] / "资料_AAAA.docx"
+            out_xlsx = res.scheme_dirs[0] / "清单_AAAA.xlsx"
+            self.assertEqual(docx.Document(out_docx).paragraphs[0].text, " ")
+            with zipfile.ZipFile(out_docx) as z:
+                self.assertIn('xml:space="preserve"',
+                              z.read("word/document.xml").decode("utf-8"))
+            with zipfile.ZipFile(out_xlsx) as z:
+                xml = "".join(z.read(n).decode("utf-8")
+                              for n in z.namelist() if n.endswith(".xml"))
+            self.assertNotIn(old_text, xml)
+            self.assertIn('<t xml:space="preserve"> </t>', xml)
+
 
 if __name__ == "__main__":
     unittest.main()

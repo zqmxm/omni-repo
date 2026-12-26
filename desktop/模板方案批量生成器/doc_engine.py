@@ -289,6 +289,12 @@ def _process_text_attrs(xml_text: str, ctx: Context) -> str:
     return TEXT_ATTR_RE.sub(one, xml_text)
 
 
+def _needs_xml_space(text: str, ctx: Context) -> bool:
+    """替换结果以空格开头/结尾时，Word 需要 xml:space="preserve" 才不会吞掉空格。"""
+    plain = ctx.restore(text, escape=False)
+    return bool(plain) and (plain[:1].isspace() or plain[-1:].isspace())
+
+
 def _process_text_nodes(xml_text: str, ctx: Context, block_spans=None):
     """处理文本节点；block_spans 给出结构区间，在区间内合并跨 run 文本。"""
     count = 0
@@ -307,7 +313,7 @@ def _process_text_nodes(xml_text: str, ctx: Context, block_spans=None):
         if not n:
             return m.group(0)
         open_tag = m.group('open')
-        if decoded[:1].isspace() or decoded[-1:].isspace():
+        if decoded[:1].isspace() or decoded[-1:].isspace() or _needs_xml_space(new, ctx):
             if 'xml:space' not in open_tag:
                 open_tag = open_tag[:-1] + ' xml:space="preserve">'
         return open_tag + _escape_ph_text(new) + m.group('close')
@@ -339,7 +345,7 @@ def _process_text_nodes(xml_text: str, ctx: Context, block_spans=None):
             out.append(block[last:nd.start()])
             text = rebuilt[i]
             open_tag = nd.group('open')
-            if text[:1].isspace() or text[-1:].isspace():
+            if text[:1].isspace() or text[-1:].isspace() or _needs_xml_space(text, ctx):
                 if 'xml:space' not in open_tag:
                     open_tag = open_tag[:-1] + ' xml:space="preserve">'
             out.append(open_tag + _escape_ph_text(text) + nd.group('close'))
