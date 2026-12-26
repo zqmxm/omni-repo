@@ -146,20 +146,27 @@ def _write_cache(cache_file: Path | None, data: bytes) -> None:
         pass
 
 
-def resolve_m3u8(
+def resolve_m3u8_candidates(
     start_url: str,
     referer: str,
     listener: DownloadListener | None = None,
     token: CancelToken | None = None,
-) -> str | None:
-    """从粘贴的地址一路解析出真正的 m3u8 / 直链视频地址。
+) -> list[str]:
+    """从粘贴地址解析出所有可用的 m3u8 / 直链候选（按页面出现顺序去重）。
 
-    支持：① 直接就是 m3u8 → 原样返回；② 网页源码里直接有 m3u8/mp4；
-    ③ 网页里只有中转播放地址 → 跟进中转页继续解析。最多跟进 3 层防死循环。
+    与 resolve_m3u8 同样的抓取/中转逻辑，但保留页面提供的全部线路，
+    供首选线路出现缺失分段时自动切换到备用线路。
     """
     visited: set[str] = set()
     queue = [start_url]
     last_pages: list[tuple[str, str]] = []  # (页面URL, 源码) 用于失败时诊断
+    candidates: list[str] = []
+
+    def add_all(urls: list[str] | str) -> None:
+        for u in ([urls] if isinstance(urls, str) else urls):
+            if u and u not in candidates:
+                candidates.append(u)
+
     for depth in range(3):
         if not queue:
             break
@@ -171,7 +178,8 @@ def resolve_m3u8(
             token.check()
 
         if urlkit.is_m3u8(current) or urlkit.is_direct_video(current):
-            return current
+            add_all(current)
+            return candidates
 
         if listener:
             listener.on_status(
@@ -185,7 +193,8 @@ def resolve_m3u8(
         try:
             probe = http.get_text(current, referer, 4 * 1024 * 1024, token=token)
             if probe and probe.lstrip().startswith("#EXTM3U"):
-                return current
+                add_all(current)
+                return candidates
         except Exception:
             if token:
                 token.check()
@@ -207,13 +216,15 @@ def resolve_m3u8(
             if page and len(page) > 200:
                 last_pages.append((current, page))
             direct = urlkit.extract_candidates(page, current)
-            hit = urlkit.pick_best(direct)
-            if hit:
-                return hit
+            found = [u for u in direct if urlkit.is_m3u8(u) or urlkit.is_direct_video(u)]
+            if found:
+                add_all(found)
+                return candidates
 
             in_player = urlkit.extract_m3u8_in_player(page, current)
             if in_player:
-                return in_player[0]
+                add_all(in_player)
+                return candidates
 
             player_urls = urlkit.extract_player_urls(page, current)
             if player_urls:
@@ -228,7 +239,18 @@ def resolve_m3u8(
     LAST_DIAGNOSIS = "\n\n".join(
         urlkit.diagnose_page(page, url) for url, page in last_pages[:3]
     ) or f"未能抓取到页面源码：{start_url}（可能是网络不通、域名解析失败或站点屏蔽）"
-    return None
+    return candidates
+
+
+def resolve_m3u8(
+    start_url: str,
+    referer: str,
+    listener: DownloadListener | None = None,
+    token: CancelToken | None = None,
+) -> str | None:
+    """从粘贴的地址一路解析出首选的 m3u8 / 直链视频地址。"""
+    candidates = resolve_m3u8_candidates(start_url, referer, listener, token)
+    return candidates[0] if candidates else None
 
 
 def _fetch_chunk(
@@ -285,7 +307,7 @@ def _fetch_chunk(
     raise last_exc if last_exc else OSError(f"分段下载失败：{seg.url}")
 
 
-def download_video(
+def _download_video_impl(
     input_url: str,
     output_file: str | os.PathLike[str],
     referer: str | None = None,
@@ -297,6 +319,8 @@ def download_video(
     cap_provider: Callable[[], int] | None = None,
     resume: bool = True,
     _segments_override: list[Segment] | None = None,
+    _resolved_url: str | None = None,
+    _tried_urls: frozenset[str] = frozenset(),
 ) -> str:
     """执行下载，返回最终输出文件的绝对路径。
 
@@ -325,7 +349,7 @@ def download_video(
         # TS 分段列表入口：分段已从抓包链接整理好，跳过网页抓址/直链判断。
         m3u8_url = page_url
     else:
-        m3u8_url = resolve_m3u8(page_url, ref, listener, token)
+        m3u8_url = _resolved_url or resolve_m3u8(page_url, ref, listener, token)
         if not m3u8_url:
             # 把页面诊断写到保存目录，便于用户把该文件发回来做精确适配
             diag_file = out.parent / "视频地址诊断.txt"
@@ -584,6 +608,78 @@ def download_video(
     if listener:
         listener.on_done(str(out.resolve()), final_size if need_remux else bytes_written)
     return str(out.resolve())
+
+
+def download_video(
+    input_url: str,
+    output_file: str | os.PathLike[str],
+    referer: str | None = None,
+    listener: DownloadListener | None = None,
+    token: CancelToken | None = None,
+    concurrency: int | None = None,
+    concurrency_cap: int = AUTO_MAX,
+    output_format: str = "ts",
+    cap_provider: Callable[[], int] | None = None,
+    resume: bool = True,
+    _segments_override: list[Segment] | None = None,
+    _resolved_url: str | None = None,
+    _tried_urls: frozenset[str] = frozenset(),
+) -> str:
+    """执行下载；首选线路缺段/损坏时自动切换到同页面的备用线路重下。"""
+    token = token or CancelToken()
+    page_url = input_url.strip()
+    ref = referer or page_url
+
+    if _resolved_url is None and _segments_override is None:
+        try:
+            candidates = resolve_m3u8_candidates(page_url, ref, listener, token)
+        except Exception:
+            candidates = []
+        if candidates:
+            _resolved_url = candidates[0]
+            _tried_urls = frozenset({candidates[0]})
+    else:
+        candidates = []
+
+    try:
+        return _download_video_impl(
+            input_url, output_file, referer=referer, listener=listener, token=token,
+            concurrency=concurrency, concurrency_cap=concurrency_cap,
+            output_format=output_format, cap_provider=cap_provider, resume=resume,
+            _segments_override=_segments_override,
+            _resolved_url=_resolved_url, _tried_urls=_tried_urls,
+        )
+    except CanceledError:
+        raise
+    except Exception as exc:
+        if _segments_override is not None:
+            raise
+        tried = set(_tried_urls)
+        if _resolved_url:
+            tried.add(_resolved_url)
+        if not candidates:
+            try:
+                candidates = resolve_m3u8_candidates(page_url, ref, listener, token)
+            except Exception:
+                candidates = []
+        alt = next((u for u in candidates if u not in tried), None)
+        if not alt:
+            raise
+        out = Path(output_file).expanduser()
+        merge_path = out.with_name(out.stem + ".downloading.ts")
+        merge_path.unlink(missing_ok=True)
+        cache_dir = _cache_dir_for(page_url, out.parent)
+        if cache_dir.exists():
+            _clear_cache(cache_dir)
+        if listener:
+            listener.on_status(f"当前线路下载失败（{exc}），自动切换备用线路重试…")
+        return download_video(
+            input_url, output_file, referer=referer, listener=listener, token=token,
+            concurrency=concurrency, concurrency_cap=concurrency_cap,
+            output_format=output_format, cap_provider=cap_provider, resume=resume,
+            _segments_override=None, _resolved_url=alt,
+            _tried_urls=frozenset(tried | {alt}),
+        )
 
 
 def build_ts_segments(urls: list[str]) -> list[Segment]:

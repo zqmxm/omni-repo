@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from urlkit import resolve
 
 _ATTR_VALUE_RE = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]+)')
+# 部分视频站会在播放列表里插入「广告跳转占位段」（如 /video/adjump/time/xxx.ts），
+# 它们只供网页播放器做广告插播、服务器上并不存在（请求一律 404），
+# 若当成正常分段下载会导致整集失败，需要跳过。
+_AD_JUMP_RE = re.compile(r"(?i)(?:^|/)adjump(?:[/_-]|$)")
 
 
 @dataclass(frozen=True)
@@ -121,6 +125,8 @@ def parse_media(content: str, base_url: str) -> list[Segment]:
             continue  # 其它标签（EXTINF、TARGETDURATION 等）忽略
 
         seg_url = resolve(base_url, line)
+        if _AD_JUMP_RE.search(seg_url):
+            continue  # 跳过广告跳转占位段，避免 404 导致整集失败
         segments.append(Segment(seg_url, key_uri, iv, media_seq + index, map_uri))
         index += 1
 

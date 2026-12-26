@@ -160,6 +160,22 @@ seg102.ts
         segs = m3u8_parser.parse_media(content, "https://a.com/v/index.m3u8")
         self.assertEqual(segs[0].map_uri, "https://a.com/v/init.mp4")
 
+    def test_parse_media_skips_adjump_placeholder(self):
+        """跳过 /video/adjump/ 广告跳转占位段（服务器上不存在，请求会 404）。"""
+        content = (
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n"
+            "#EXTINF:3,\n0000000.ts\n"
+            "#EXT-X-DISCONTINUITY\n#EXTINF:0,\n/video/adjump/time/17969107498490000000.ts\n"
+            "#EXTINF:0,\n/video/adjump/time/17969107498500000001.ts\n"
+            "#EXT-X-DISCONTINUITY\n#EXTINF:3,\n0000001.ts\n"
+        )
+        segs = m3u8_parser.parse_media(content, "https://cdn.com/v/index.m3u8")
+        self.assertEqual([s.url for s in segs], [
+            "https://cdn.com/v/0000000.ts",
+            "https://cdn.com/v/0000001.ts",
+        ])
+        self.assertEqual([s.sequence for s in segs], [0, 1])
+
 
 class TestCrypto(unittest.TestCase):
     def test_hex_to_bytes(self):
