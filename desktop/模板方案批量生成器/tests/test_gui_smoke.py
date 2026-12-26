@@ -65,6 +65,27 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertEqual(win2.pos().y(), 40)
             win2.close()
 
+    def test_clear_rules_and_rule_table_excluded_from_templates(self):
+        with tempfile.TemporaryDirectory() as td:
+            rule = make_rule_template(Path(td) / "规则.xlsx")
+            wb = openpyxl.load_workbook(rule)
+            ws = wb["替换规则"]
+            ws["B5"] = "甲公司"
+            wb.save(rule)
+            wb.close()
+
+            win = app_main.MainWindow()
+            win.add_templates([str(rule)])
+            self.assertEqual(len(win.template_paths()), 1)
+            win.load_rules(str(rule))
+            self.assertEqual(win.schemes[0].rules[0].new, "甲公司")
+            self.assertEqual(win.template_paths(), [])  # 规则表自动从模板区移除
+            win.clear_rules()
+            self.assertEqual(win.schemes, [])
+            self.assertEqual(win.rule_path, "")
+            self.assertEqual(win.preview.rowCount(), 0)
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

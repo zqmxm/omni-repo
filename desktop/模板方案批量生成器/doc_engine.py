@@ -233,6 +233,13 @@ def _p_block_spans(text: str):
             start = stack.pop()
             if not stack:
                 spans.append((start, pos + len('</w:p>')))
+    # 部分 WPS 文档存在未闭合的 <w:p>，栈到文末仍未清空；
+    # 按「下一个未闭合 <w:p> 起点 / 文末」补齐，避免后半段失去跨 run 替换能力。
+    rest = sorted(stack)
+    for i, start in enumerate(rest):
+        end = rest[i + 1] if i + 1 < len(rest) else len(text)
+        if end > start:
+            spans.append((start, end))
     return spans
 
 

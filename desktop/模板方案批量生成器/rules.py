@@ -84,6 +84,7 @@ class Rule:
     new: str
     scope: str = SCOPE_BOTH
     row: int = 0
+    old_aliases: tuple[str, ...] = ()
 
     def affects_name(self, replace_name: bool = True) -> bool:
         return replace_name and self.scope in (SCOPE_BOTH, SCOPE_NAME)
@@ -193,6 +194,27 @@ def _text_value(cell) -> str:
     return str(val).strip()
 
 
+def _date_aliases(cell) -> tuple[str, ...]:
+    """WPS/Excel 把「2026年12月」存成 46357 且格式丢失时，补充常见日期写法用于兜底匹配。"""
+    val = cell.value
+    fmt = getattr(cell, "number_format", "") or ""
+    if _looks_like_date_format(fmt):
+        return ()  # 已按显示文本读取，无需别名
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return ()
+    if not (20000 <= val <= 80000):  # 约 1954~2119 年，避开手机号等长数字
+        return ()
+    dt = doc_engine._serial_to_datetime(val)
+    if dt is None:
+        return ()
+    out: list[str] = []
+    for code in ('yyyy"年"m"月"d"日"', 'yyyy"年"m"月"', "yyyy/m/d", "yyyy-m-d"):
+        s = doc_engine._format_excel_date(dt, code)
+        if s and s not in out:
+            out.append(s)
+    return tuple(out)
+
+
 def _finalize_schemes(schemes: dict[tuple, Scheme], title: str) -> list[Scheme]:
     """按出现顺序编号并生成输出文件夹名。"""
     result = [s for s in schemes.values() if s.rules]
@@ -220,7 +242,7 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
     reserved = {v for v in cols.values() if v != corner_col}
 
     header_cells = next(ws.iter_rows(min_row=header_row, max_row=header_row))
-    old_cols: list[tuple[int, str]] = []
+    old_cols: list[tuple[int, str, tuple[str, ...]]] = []
     seen_old: dict[str, int] = {}
     ignore_cols: set[int] = set()
     for col, cell in enumerate(header_cells, 1):
@@ -239,7 +261,7 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
                 "每一列请填一处不同的模板原文。"
             )
         seen_old[old] = col
-        old_cols.append((col, old))
+        old_cols.append((col, old, _date_aliases(cell)))
     if not old_cols:
         raise RuleError(
             f"工作表「{ws.title}」第 {header_row} 行：表头右侧没有填写任何「原内容」。\n"
@@ -252,7 +274,7 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
             continue  # 完全空白行
         name = _text_value(row[corner_col - 1]) if len(row) >= corner_col else ""
         raw_scope = _text_value(row[scope_col - 1]) if scope_col and len(row) >= scope_col else ""
-        defined = {c for c, _ in old_cols} | reserved | ignore_cols
+        defined = {c for c, _, _ in old_cols} | reserved | ignore_cols
         for col, cell in enumerate(row, 1):
             if col <= corner_col or col in defined:
                 continue
@@ -264,7 +286,7 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
                 )
         values = {
             col: (_text_value(row[col - 1]) if len(row) >= col else "")
-            for col, _ in old_cols
+            for col, _, _ in old_cols
         }
         if not any(values.values()):
             continue  # 预置了方案名但尚未填替换内容的行，自动跳过
@@ -275,8 +297,8 @@ def _parse_transposed_rules(ws, header_row: int, cols: dict[str, int]) -> list[S
                 "只能填写：文件名 / 内容 / 两者（留空默认为「两者」）。"
             )
         rules = [
-            Rule(old=old, new=values[col], scope=scope, row=row_no)
-            for col, old in old_cols if values[col]
+            Rule(old=old, new=values[col], scope=scope, row=row_no, old_aliases=aliases)
+            for col, old, aliases in old_cols if values[col]
         ]
         schemes[("row", row_no)] = Scheme(0, name, "", rules)
     return _finalize_schemes(schemes, ws.title)
@@ -309,6 +331,7 @@ def _parse_matrix_rules(ws, header_row: int, cols: dict[str, int]) -> list[Schem
     schemes: dict[tuple, Scheme] = {}
     for row_no, row in enumerate(ws.iter_rows(min_row=header_row + 1), header_row + 1):
         raw_old = _text_value(row[cols["old"] - 1])
+        old_aliases = _date_aliases(row[cols["old"] - 1])
         raw_scope = _text_value(row[scope_col - 1]) if scope_col else ""
         cell_values = {
             col: (_text_value(row[col - 1]) if len(row) >= col else "")
@@ -334,7 +357,9 @@ def _parse_matrix_rules(ws, header_row: int, cols: dict[str, int]) -> list[Schem
             key = ("col", col)
             if key not in schemes:
                 schemes[key] = Scheme(0, name, "")
-            schemes[key].rules.append(Rule(old=raw_old, new=new, scope=scope, row=row_no))
+            schemes[key].rules.append(
+                Rule(old=raw_old, new=new, scope=scope, row=row_no, old_aliases=old_aliases)
+            )
     return _finalize_schemes(schemes, ws.title)
 
 
@@ -402,6 +427,7 @@ def parse_rules(path: str | Path) -> tuple[list[Scheme], str]:
             row_no = offset
             raw_name = _text_value(row[cols["scheme"] - 1]) if "scheme" in cols else ""
             raw_old = _text_value(row[cols["old"] - 1])
+            old_aliases = _date_aliases(row[cols["old"] - 1])
             raw_new = _text_value(row[cols["new"] - 1])
             raw_scope = _text_value(row[scope_col - 1]) if scope_col else ""
 
@@ -448,7 +474,8 @@ def parse_rules(path: str | Path) -> tuple[list[Scheme], str]:
             if key not in schemes:
                 schemes[key] = Scheme(0, "" if key[0] == "auto" else key[1], "")
             schemes[key].rules.append(
-                Rule(old=raw_old, new=raw_new, scope=scope, row=row_no)
+                Rule(old=raw_old, new=raw_new, scope=scope, row=row_no,
+                     old_aliases=old_aliases)
             )
 
         return _finalize_schemes(schemes, ws.title), ws.title
@@ -551,7 +578,8 @@ def make_rule_template(path: str | Path) -> Path:
     ws["B4"].comment = Comment(
         "蓝色表头列全部用来填模板里的「原内容」（文件名和文件内部都会查找）。\n"
         "B~F 预置了 AAAA~EEEE 作占位，请改成你的真实原文；G~K 预留空白列；"
-        "超过 10 条在 L 列前插入新列即可，数量不限；每列填一处不同原文。", "模板说明")
+        "超过 10 条在 L 列前插入新列即可，数量不限；每列填一处不同原文。"
+        "本列已预设为文本格式，粘贴日期（如 2026年12月）不会被自动转成日期序列号。", "模板说明")
     ws.cell(row=4, column=SCOPE_COL).comment = Comment(
         "可选：填 文件名 / 内容 / 两者；留空等于「两者」，对本行所有替换生效。", "模板说明")
     ws.cell(row=4, column=NOTE_COL).comment = Comment("给你自己看的备注列，软件不会读取。", "模板说明")
@@ -577,6 +605,11 @@ def make_rule_template(path: str | Path) -> Path:
             cell.border = border
             cell.fill = aux_row_fill if c >= SCOPE_COL else row_fill
         ws.row_dimensions[r].height = 22
+
+    # 原内容表头与交叉格预设为「文本」格式，避免 WPS/Excel 把「2026年12月」自动转成日期序列号
+    for r in range(4, 201):
+        for c in range(2, SCOPE_COL):
+            ws.cell(row=r, column=c).number_format = "@"
 
     ws.column_dimensions["A"].width = 24
     for col in range(2, SCOPE_COL):
@@ -677,6 +710,7 @@ def make_rule_template(path: str | Path) -> Path:
         ("11. PDF 说明", "只替换 PDF 中可编辑的文本层与文档属性；扫描件图片里的文字无法直接替换。"),
         ("12. 安全保证", "结果写入单独的输出根目录，不覆盖原始模板；同名文件自动加序号。"),
         ("13. 读表失败怎么办", "软件会提示具体工作表名、行号和出错原因，按提示修改后重新导入即可。"),
+        ("14. 日期与长数字怎么填", "原内容列与交叉格已预设为「文本」格式，直接粘贴「2026年12月」或手机号不会被自动转成日期/科学计数法；若从别处复制导致格式丢失，软件也会按常见日期写法兜底匹配。"),
     ]
     title_font = Font(name="微软雅黑", size=14, bold=True, color="1E3A8A")
     key_font = Font(name="微软雅黑", size=10, bold=True, color="1F2937")

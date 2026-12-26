@@ -478,6 +478,32 @@ class GenerationTests(unittest.TestCase):
             self.assertIn("客户：AAAA；负责人：BBBB；编号：CCCC",
                           docx.Document(src).paragraphs[0].text)
 
+    def test_date_serial_general_fallback_and_text_template(self):
+        """WPS 把「2026年12月」存成 46357 且丢掉日期格式时仍能命中，模板预设文本格式。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            src = td / "资料_AAAA.docx"
+            make_docx(src, "编制日期：2026年12月")
+
+            rule = make_rule_template(td / "规则.xlsx")
+            wb = openpyxl.load_workbook(rule)
+            ws = wb["替换规则"]
+            self.assertEqual(ws["B4"].number_format, "@")
+            self.assertEqual(ws["H20"].number_format, "@")
+            ws["B4"] = 46357
+            ws["B4"].number_format = "General"
+            ws["B5"] = "99999"
+            wb.save(rule)
+
+            schemes, _ = parse_rules(rule)
+            self.assertEqual(schemes[0].rules[0].old, "46357")
+            self.assertIn("2026年12月", schemes[0].rules[0].old_aliases)
+            res = generator.generate(generator.collect_templates([src]), schemes, td / "output")
+            self.assertEqual(res.errors, [])
+            out = res.scheme_dirs[0] / "资料_AAAA.docx"
+            self.assertTrue(out.is_file())
+            self.assertIn("编制日期：99999", docx.Document(out).paragraphs[0].text)
+
 
 if __name__ == "__main__":
     unittest.main()

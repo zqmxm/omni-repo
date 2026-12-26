@@ -261,7 +261,8 @@ class MainWindow(QWidget):
         h2 = QHBoxLayout()
         h2.addWidget(QLabel("二、替换规则区"))
         h2.addStretch()
-        for text, slot in (("选择规则表", self.pick_rules),
+        for text, slot in (("清空规则表", self.clear_rules),
+                           ("选择规则表", self.pick_rules),
                            ("生成规则表模板", self.export_template),
                            ("填写说明", self.show_help)):
             b = QPushButton(text)
@@ -406,9 +407,22 @@ class MainWindow(QWidget):
             return
         self.schemes = schemes
         self.rule_path = path
+        # 规则表本身不应当被当作模板参与生成
+        target = Path(path).resolve()
+        for i in range(self.tpl_list.count() - 1, -1, -1):
+            p = self.tpl_list.item(i).data(Qt.UserRole)
+            if p and Path(p).resolve() == target:
+                self.tpl_list.takeItem(i)
         self.rule_label.setText(f"已加载：{os.path.basename(path)}　（工作表：{sheet}，共 {len(schemes)} 组方案）")
         self.preview.set_schemes(schemes)
         self.log(f"✓ 已读取规则表：{path}，共 {len(schemes)} 组方案")
+
+    def clear_rules(self):
+        self.schemes = []
+        self.rule_path = ""
+        self.rule_label.setText("把 .xlsx 替换规则表拖到这里，或点击「选择规则表」")
+        self.preview.set_schemes([])
+        self.log("✓ 已清空规则表")
 
     def pick_rules(self):
         p, _ = QFileDialog.getOpenFileName(self, "选择替换规则表", "", "Excel 规则表 (*.xlsx)")

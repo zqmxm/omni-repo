@@ -132,11 +132,19 @@ def unique_path(path: Path, is_dir: bool = False) -> Path:
 def _content_rules(scheme: Scheme, options: Options) -> list[tuple[str, str]]:
     if not options.replace_content:
         return []
-    return [(r.old, r.new) for r in scheme.rules if r.affects_content()]
+    return [
+        (old, r.new)
+        for r in scheme.rules if r.affects_content()
+        for old in (r.old, *r.old_aliases)
+    ]
 
 
 def _name_rules(scheme: Scheme) -> list[Rule]:
-    return [r for r in scheme.rules if r.scope in ("两者", "文件名")]
+    return [
+        Rule(old=old, new=r.new, scope=r.scope, row=r.row)
+        for r in scheme.rules if r.scope in ("两者", "文件名")
+        for old in (r.old, *r.old_aliases)
+    ]
 
 
 def _apply_content(src: Path, dst: Path, ext: str, pairs: list[tuple[str, str]],
