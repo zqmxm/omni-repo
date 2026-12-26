@@ -10,6 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 import openpyxl
 
@@ -45,6 +46,24 @@ class GuiSmokeTests(unittest.TestCase):
             opts = win.options()
             self.assertIsInstance(opts, generator.Options)
         win.close()
+
+    def test_window_size_and_position_persist(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "window.ini"
+            s1 = QSettings(str(state), QSettings.IniFormat)
+            win1 = app_main.MainWindow(s1)
+            win1.resize(1200, 900)
+            win1.move(60, 40)
+            win1.close()
+            s1.sync()
+
+            s2 = QSettings(str(state), QSettings.IniFormat)
+            win2 = app_main.MainWindow(s2)
+            self.assertEqual(win2.size().width(), 1200)
+            self.assertEqual(win2.size().height(), 900)
+            self.assertEqual(win2.pos().x(), 60)
+            self.assertEqual(win2.pos().y(), 40)
+            win2.close()
 
 
 if __name__ == "__main__":

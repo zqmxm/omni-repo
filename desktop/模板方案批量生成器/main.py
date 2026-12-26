@@ -9,7 +9,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QSettings, QThread, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
@@ -180,12 +180,14 @@ class HelpDialog(QDialog):
 
 
 class MainWindow(QWidget):
-    def __init__(self):
+    def __init__(self, settings: QSettings | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.resize(1020, 820)
         self.setMinimumWidth(860)
         self.setMinimumHeight(700)
+        self._settings = settings if settings is not None else QSettings("omni-repo", "template-batch-generator")
+        self._restore_geometry()
         self.setAcceptDrops(True)
         self.schemes: list[Scheme] = []
         self.rule_path = ""
@@ -194,6 +196,30 @@ class MainWindow(QWidget):
 
         self._build_ui()
         self._set_empty_schemes()
+
+    # ---------- 窗口大小记忆 ----------
+    def _restore_geometry(self):
+        """恢复上次关闭时的窗口大小和位置；首次运行使用默认尺寸。"""
+        geo = self._settings.value("windowGeometry")
+        if isinstance(geo, (list, tuple)) and len(geo) == 4:
+            try:
+                x, y, w, h = (int(v) for v in geo)
+                self.resize(w, h)
+                self.move(x, y)
+            except (TypeError, ValueError):
+                pass
+        if self._settings.value("maximized", False, type=bool):
+            self.showMaximized()
+
+    def closeEvent(self, event):
+        if not self.isMaximized():
+            pos = self.pos()
+            self._settings.setValue(
+                "windowGeometry", [pos.x(), pos.y(), self.width(), self.height()]
+            )
+        self._settings.setValue("maximized", self.isMaximized())
+        self._settings.sync()
+        super().closeEvent(event)
 
     # ---------- 界面 ----------
     def _build_ui(self):
