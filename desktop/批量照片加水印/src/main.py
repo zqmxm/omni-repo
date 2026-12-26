@@ -539,7 +539,7 @@ class MainWindow(QMainWindow):
         self.lbl_badge_bottom = QLabel(f"{self.sld_badge_bottom.value()}%")
         hbb = QHBoxLayout(); hbb.addWidget(QLabel("右下角标大小"), 0); hbb.addWidget(self.sld_badge_bottom, 1); hbb.addWidget(self.lbl_badge_bottom, 0)
         sv.addLayout(hbb)
-        sv.addWidget(QLabel("水印字体（图中同款＝微软雅黑粗体）"))
+        sv.addWidget(QLabel("水印字体（原图细体＝今日水印同款·等线）"))
         self.cmb_font = QComboBox()
         for label, fkey in core.WATERMARK_FONTS:
             self.cmb_font.addItem(label, fkey)
