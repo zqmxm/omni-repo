@@ -133,13 +133,16 @@ class UrlPlainTextEdit(QPlainTextEdit):
         self._update_line_number_width()
 
     def _three_line_height(self) -> int:
-        # 3 行正文 + 上下内边距，保证初始正好显示 3 条网址
-        return self.fontMetrics().height() * self.MIN_VISIBLE_LINES + 24
+        # 3 行正文 + 上下内边距；留足高度以兼容高 DPI / 大字体，确保 3 条完整露出
+        return max(100, self.fontMetrics().lineSpacing() * self.MIN_VISIBLE_LINES + 30)
 
     def sizeHint(self) -> QSize:
         size = super().sizeHint()
-        line_height = self.fontMetrics().height()
-        content_h = line_height * max(self.MIN_VISIBLE_LINES, self.blockCount()) + 24
+        line_height = self.fontMetrics().lineSpacing()
+        content_h = max(
+            self._three_line_height(),
+            line_height * max(self.MIN_VISIBLE_LINES, self.blockCount()) + 30,
+        )
         size.setHeight(content_h)
         return size
 
@@ -176,7 +179,7 @@ class UrlPlainTextEdit(QPlainTextEdit):
         painter.fillRect(self._line_no.rect(), QColor("#f5f7fa"))
         painter.setPen(QColor("#aeb8c7"))
         painter.setFont(self.font())
-        line_height = self.fontMetrics().height()
+        line_height = self.fontMetrics().lineSpacing()
 
         def draw_number(num: int, top: float, height: float) -> None:
             if top + height < 0 or top > self._line_no.height():
@@ -200,8 +203,8 @@ class UrlPlainTextEdit(QPlainTextEdit):
             top = bottom
             bottom = top + self.blockBoundingRect(block).height()
             number += 1
-        # 不足 3 行时补画占位序号，让序号栏铺满 3 行高度
-        while number < self.MIN_VISIBLE_LINES and top <= self._line_no.height():
+        # 补画占位序号，让序号栏铺满整个输入框高度
+        while top <= self._line_no.height() and number < 40:
             draw_number(number + 1, top, line_height)
             top += line_height
             number += 1
@@ -433,7 +436,7 @@ class MainWindow(QMainWindow):
             "https://www.example.com/watch/1.html\n"
             "或 https://.../index.m3u8（也可粘贴一堆 .ts 分段）"
         )
-        self.url_edit.setMaximumHeight(160)
+        self.url_edit.setMaximumHeight(200)
         url_layout.addWidget(self.url_edit)
         m3u8_row = QHBoxLayout()
         self.btn_add_m3u8 = QPushButton("＋ 添加 M3U8 链接")
