@@ -58,7 +58,7 @@ from http_client import CancelToken, CanceledError
 from urlkit import is_m3u8
 
 APP_TITLE = "一键视频下载电脑版"
-APP_VERSION = "1.0.21"
+APP_VERSION = "1.0.22"
 SETTINGS_ORG = "zqmxm"
 SETTINGS_APP = APP_TITLE
 MAX_PARALLEL = 3          # 同时下载的最大链接数
