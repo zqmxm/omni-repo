@@ -26,6 +26,13 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIn(APP_TITLE, window.windowTitle())
         self.assertIn(APP_VERSION, window.windowTitle())
         self.assertIsNotNone(window.url_edit)
+        # 网址框左侧显示序号，默认高度至少容纳 3 条
+        self.assertEqual(window.url_edit.MIN_VISIBLE_LINES, 3)
+        self.assertIsNotNone(window.url_edit._line_no)
+        self.assertGreaterEqual(
+            window.url_edit.sizeHint().height(),
+            window.url_edit.fontMetrics().height() * 3,
+        )
         self.assertIsNotNone(window.btn_start)
         self.assertIsNotNone(window.btn_cancel)
         # v1.0.18：M3U8 直链入口
