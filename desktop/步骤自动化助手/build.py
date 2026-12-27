@@ -77,6 +77,7 @@ def main() -> int:
         "--hidden-import", "numpy",
         "--hidden-import", "tkinter",
         "--hidden-import", "runlog",
+        "--hidden-import", "openpyxl",
         str(ENTRY),
     ]
     # 运行时钩子：处理冻结后的路径问题

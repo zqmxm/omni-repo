@@ -24,6 +24,14 @@ def export_task(task: dict, task_dir: Path, zip_path: str | Path) -> Path:
             for f in templates_dir.rglob("*"):
                 if f.is_file():
                     zf.write(f, f"templates/{f.name}")
+        # 附带已关联的多轮输入内容表格
+        sheet_rel = str(task.get("input_sheet", "") or "")
+        if sheet_rel:
+            sp = Path(sheet_rel)
+            if not sp.is_absolute():
+                sp = task_dir / sp
+            if sp.is_file() and sp.suffix.lower() == ".xlsx":
+                zf.write(sp, "input_sheet.xlsx")
     return zip_path
 
 
@@ -44,6 +52,11 @@ def import_task(source: str | Path, target_dir: Path) -> dict:
         if src_templates.exists():
             for f in src_templates.glob("*.png"):
                 (templates_dir / f.name).write_bytes(f.read_bytes())
+        src_sheet = source / "input_sheet.xlsx"
+        if src_sheet.is_file():
+            dst = target_dir / "input_sheet.xlsx"
+            dst.write_bytes(src_sheet.read_bytes())
+            task["input_sheet"] = str(dst)
     elif source.suffix.lower() == ".zip":
         with zipfile.ZipFile(source) as zf:
             names = zf.namelist()
@@ -57,6 +70,11 @@ def import_task(source: str | Path, target_dir: Path) -> dict:
                 if n.startswith("templates/") and n.lower().endswith((".png", ".jpg", ".jpeg")):
                     fname = Path(n).name
                     (templates_dir / fname).write_bytes(zf.read(n))
+            # 还原多轮输入内容表格
+            if "input_sheet.xlsx" in names:
+                sheet_path = target_dir / "input_sheet.xlsx"
+                sheet_path.write_bytes(zf.read("input_sheet.xlsx"))
+                task["input_sheet"] = str(sheet_path)
     else:
         raise ValueError("请选择 zip 压缩包或任务文件夹")
 

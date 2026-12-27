@@ -245,14 +245,43 @@ class StepResult:
 
 
 class Executor:
-    def __init__(self, task_dir: Path, log_cb=None, stop_cb=None, on_failure=None, logger=None):
+    def __init__(self, task_dir: Path, log_cb=None, stop_cb=None, on_failure=None,
+                 logger=None, input_overrides: dict | None = None):
         self.task_dir = Path(task_dir)
         self.log_cb = log_cb or (lambda level, msg, detail=None: None)
         self.stop_cb = stop_cb or (lambda: False)
         self.on_failure = on_failure or (lambda idx, step, err: "stop")
         self.logger = logger
+        self.input_overrides: dict[int, dict[int, str]] = {}
+        for loop_no, mapping in (input_overrides or {}).items():
+            try:
+                ln = int(loop_no)
+                self.input_overrides[ln] = {
+                    int(step_no): str(v) for step_no, v in mapping.items()
+                    if str(v if v is not None else "").strip()
+                }
+            except (TypeError, ValueError):
+                continue
         self.loop_i = 0
         self.step_idx = 0
+
+    def _step_for_loop(self, loop_i: int, idx: int, step: dict) -> dict:
+        """按导入的输入表格替换当前轮、当前步的「输入内容」；留空则保持默认。"""
+        ov = self.input_overrides
+        if not ov:
+            return step
+        keys = sorted(ov)
+        row_key = loop_i if loop_i in ov else keys[(loop_i - 1) % len(keys)]
+        text = ov.get(row_key, {}).get(idx)
+        if text is None or not str(text).strip():
+            return step
+        effective = dict(step)
+        effective["text"] = str(text)
+        self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 输入内容来自导入表格（第 {row_key} 轮行）：{text!r}")
+        self._event("input_override",
+                    f"第 {loop_i} 轮 · 第 {idx} 步 · 按导入表格输入：{text!r}",
+                    extra={"loop": loop_i, "sheet_row": row_key, "step": idx, "text": text})
+        return effective
 
     def _log(self, level: str, msg: str, detail: str | None = None) -> None:
         try:
@@ -291,6 +320,8 @@ class Executor:
             self.logger.start_run(task, loops)
         else:
             self._log("INFO", f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(steps)}｜循环次数：{loop_desc}")
+        if self.input_overrides:
+            self._log("INFO", f"已导入多轮输入内容表格：{len(self.input_overrides)} 轮，每轮按表格对应行输入")
         try:
             loop_i = 0
             while infinite or loop_i < loops:
@@ -308,10 +339,11 @@ class Executor:
                         return stats
                     self.step_idx = idx
                     stats["steps"] += 1
+                    eff_step = self._step_for_loop(loop_i, idx, step)
                     self._event("step_start", f"第 {loop_i} 轮 · 第 {idx} 步开始",
-                                extra={"loop": loop_i, "step": idx, "config": step})
+                                extra={"loop": loop_i, "step": idx, "config": eff_step})
                     t0 = time.perf_counter()
-                    result = self._execute_one(idx, step)
+                    result = self._execute_one(idx, eff_step)
                     cost = time.perf_counter() - t0
                     if result.ok:
                         stats["ok"] += 1
@@ -321,7 +353,7 @@ class Executor:
                                     screenshot=shot)
                         self._log("OK", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}")
                     else:
-                        choice = self.on_failure(idx, step, result.message)
+                        choice = self.on_failure(idx, eff_step, result.message)
                         if choice == "skip":
                             stats["skipped"] += 1
                             self._event("step_skip", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}",
