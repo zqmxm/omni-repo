@@ -295,8 +295,14 @@ def _needs_xml_space(text: str, ctx: Context) -> bool:
     return bool(plain) and (plain[:1].isspace() or plain[-1:].isspace())
 
 
-def _process_text_nodes(xml_text: str, ctx: Context, block_spans=None):
-    """处理文本节点；block_spans 给出结构区间，在区间内合并跨 run 文本。"""
+def _process_text_nodes(xml_text: str, ctx: Context, block_spans=None,
+                        block_kind: str = ""):
+    """处理文本节点；block_spans 给出结构区间，在区间内合并跨 run 文本。
+
+    block_kind="p"/"si" 时在 first_pass 之后重新计算区间：单节点替换可能插入
+    xml:space="preserve" 或把 "&" 转义成 "&amp;"，使文本长度变化，继续沿用
+    替换前的偏移会导致后续段落错位、跨 run 原文漏替换。
+    """
     count = 0
 
     def one_node(m):
@@ -353,6 +359,10 @@ def _process_text_nodes(xml_text: str, ctx: Context, block_spans=None):
         out.append(block[last:])
         return ''.join(out)
 
+    if not block_spans and block_kind == "p":
+        block_spans = _p_block_spans(first_pass)
+    elif not block_spans and block_kind == "si":
+        block_spans = _regex_spans(first_pass, SI_BLOCK_RE)
     if not block_spans:
         return first_pass
     return _apply_spans(first_pass, block_spans, block_sub)
@@ -380,10 +390,10 @@ def process_xml(data: bytes, ctx: Context):
 
     before = ctx.total
     try:
-        # 1) 文本节点（先单节点，再按结构区间做跨 run 合并）
-        new_text = _process_text_nodes(text, ctx, _p_block_spans(text))
-        new_text = _process_text_nodes(new_text, ctx,
-                                       _regex_spans(new_text, SI_BLOCK_RE))
+        # 1) 文本节点（先单节点，再按结构区间做跨 run 合并；
+        #    区间在 first_pass 之后计算，避免 XML 转义/属性插入引起偏移错位）
+        new_text = _process_text_nodes(text, ctx, block_kind="p")
+        new_text = _process_text_nodes(new_text, ctx, block_kind="si")
         # 2) 白名单属性里的显示文字
         new_text = _process_text_attrs(new_text, ctx)
         # 3) 占位符 -> 新内容（XML 文本需转义）
@@ -667,15 +677,19 @@ def _process_xlsx_numbers(xml_text: str, ctx: Context, date_styles: dict,
         new_body = body[:vm.start(1)] + new_raw + body[vm.end(1):]
         new_attrs = attrs
         # 替换结果不是纯数字 / 超过 15 位有效数字（Excel 会丢精度）/ 原单元格是日期格式
-        # -> 标记为字符串，避免 Excel/WPS 显示科学计数法或错位日期
+        # -> 写成标准内联字符串，避免 Excel/WPS 显示科学计数法或错位日期
         digits = re.sub(r'[-.]', '', plain)
         force_str = (not re.fullmatch(r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', plain)
                      or len(digits) >= 15 or sid in date_styles)
         if force_str:
+            # t="str" 在 OOXML 中专属「公式字符串结果」，用于普通单元格可能被 Excel
+            # 判定为文件格式异常；t="inlineStr" + <is><t> 才是标准写法。
+            body_no_v = re.sub(r'<v\b[^>]*>.*?</v>', '', body, count=1, flags=re.S)
+            new_body = body_no_v + '<is><t>' + html.escape(plain, quote=False) + '</t></is>'
             if re.search(r'\bt="', new_attrs):
-                new_attrs = re.sub(r'\bt="[^"]*"', 't="str"', new_attrs)
+                new_attrs = re.sub(r'\bt="[^"]*"', 't="inlineStr"', new_attrs)
             else:
-                new_attrs = new_attrs.rstrip() + ' t="str"'
+                new_attrs = new_attrs.rstrip() + ' t="inlineStr"'
         return '<c' + new_attrs + '>' + new_body + '</c>'
 
     return CELL_RE.sub(one_cell, xml_text)

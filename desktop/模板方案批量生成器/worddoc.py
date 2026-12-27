@@ -246,7 +246,10 @@ def _replace_via_docx(path: str, rules, case_sensitive: bool):
     core 的 OOXML 替换引擎经过完整回归测试，对表格内文字也可靠。
     返回 (替换处数, 实际写入路径)。
     """
-    import core
+    try:
+        import doc_engine as core
+    except ImportError:
+        import core  # 兼容仓库原「文档批量替换工具」目录
     tmpdir = tempfile.mkdtemp(prefix='docbatch_docx_')
     try:
         base = os.path.splitext(os.path.basename(path))[0]

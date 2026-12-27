@@ -63,14 +63,15 @@ class GeneratorError(ValueError):
 def collect_templates(paths: list[str | Path]) -> list[TemplateItem]:
     """整理用户拖入的文件/文件夹：去重、忽略被其他已选文件夹包含的路径。"""
     items: list[TemplateItem] = []
-    seen: set[Path] = set()
+    seen: set[str] = set()
     for raw in paths:
         p = Path(raw).expanduser().resolve()
         if not p.exists():
             raise GeneratorError(f"模板路径不存在：{p}")
-        if p in seen:
+        key = os.path.normcase(str(p))  # Windows 盘符/路径大小写不敏感
+        if key in seen:
             continue
-        seen.add(p)
+        seen.add(key)
         items.append(TemplateItem(path=p, is_dir=p.is_dir()))
     # 去掉被已选文件夹包含的子路径
     dirs = [i.path for i in items if i.is_dir]
@@ -94,13 +95,15 @@ def apply_name_rules(text: str, rules: list[Rule], case_sensitive: bool = True,
     """顺序执行文件名规则（可根据大小写开关匹配）。"""
     out = text
     for rule in rules:
-        if not rule.affects_name():
+        if not rule.affects_name() or not rule.old:
             continue
         if case_sensitive:
             out = out.replace(rule.old, rule.new)
         else:
             low = out.lower()
             old = rule.old.lower()
+            if not old:
+                continue
             start = 0
             chunks = []
             while True:
@@ -194,8 +197,14 @@ def generate(
     options: Options | None = None,
     log: LogFn | None = None,
     progress: Callable[[int, int, str], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
+    item_progress: Callable[[int, int, str], None] | None = None,
 ) -> GenerateResult:
-    """按每组方案生成一套完整输出目录。"""
+    """按每组方案生成一套完整输出目录。
+
+    cancel 返回 True 时立即停止并保留已完成的结果；
+    item_progress 按「实际处理文件数」回调，便于界面平滑显示进度。
+    """
     options = options or Options()
     if not templates:
         raise GeneratorError("请先添加模板文件或文件夹")
@@ -216,11 +225,34 @@ def generate(
     content_rules = [_content_rules(s, options) for s in schemes]
     total_steps = len(schemes)
 
+    # 预估实际要处理的文件总数（用于按文件推进进度）
+    per_scheme_files = 0
+    for item in templates:
+        if item.is_dir:
+            per_scheme_files += sum(
+                1 for p in item.path.rglob("*")
+                if p.is_file() and not any(p.name.startswith(s) for s in SKIP_NAMES)
+            )
+        else:
+            per_scheme_files += 1
+    total_files = max(1, per_scheme_files * len(schemes))
+    done_files = 0
+
     def emit(msg: str) -> None:
         if log:
             log(msg)
 
+    def tick_file(name: str = "") -> None:
+        nonlocal done_files
+        done_files += 1
+        if item_progress:
+            item_progress(done_files, total_files, name)
+
+    cancelled = False
     for s_idx, scheme in enumerate(schemes):
+        if cancel and cancel():
+            cancelled = True
+            break
         scheme_dir = unique_path(root / scheme.folder_name, is_dir=True)
         scheme_dir.mkdir(parents=True, exist_ok=True)
         result.scheme_dirs.append(scheme_dir)
@@ -251,6 +283,9 @@ def generate(
                     d.mkdir(parents=True, exist_ok=True)
 
                 for src in sorted(p for p in item.path.rglob("*") if p.is_file()):
+                    if cancel and cancel():
+                        cancelled = True
+                        break
                     parts = src.relative_to(item.path).parts
                     dir_parts = parts[:-1]
                     mapped_dirs = [
@@ -262,15 +297,21 @@ def generate(
                     dest_dir.mkdir(parents=True, exist_ok=True)
                     _process_one_file(
                         src, dest_dir, scheme, name_rules[s_idx], content_rules[s_idx],
-                        options, result, emit,
+                        options, result, emit, tick=lambda n=src.name: tick_file(n),
                     )
+                if cancelled:
+                    break
             else:
+                if cancel and cancel():
+                    cancelled = True
+                    break
                 stem, ext = os.path.splitext(item.name)
                 ext = ext.lower()
                 if ext not in SUPPORTED_EXTS:
                     msg = f"跳过不支持的散文件：{item.name}（仅支持 .xls/.xlsx/.doc/.docx/.pdf）"
                     result.warnings.append(msg)
                     emit("  ⚠ " + msg)
+                    tick_file(item.name)
                     continue
                 new_stem = apply_name_rules(stem, name_rules[s_idx], options.case_sensitive)
                 dest = unique_path(scheme_dir / (new_stem + ext))
@@ -285,10 +326,18 @@ def generate(
                     emit("  ✗ " + msg)
                     if dest.exists():
                         dest.unlink(missing_ok=True)
+                tick_file(item.name)
+            if cancelled:
+                break
 
         if progress:
             progress(s_idx + 1, total_steps, scheme.label)
+        if cancelled:
+            break
 
+    if cancelled:
+        result.warnings.append("已按用户要求取消生成，已完成的部分结果保留在输出目录中。")
+        emit("⚠ 已取消生成")
     return result
 
 
@@ -301,6 +350,7 @@ def _process_one_file(
     options: Options,
     result: GenerateResult,
     emit: LogFn | None,
+    tick: Callable[[str], None] | None = None,
 ) -> None:
     if any(src.name.startswith(s) for s in SKIP_NAMES):
         return
@@ -308,14 +358,19 @@ def _process_one_file(
     ext = ext.lower()
     if ext not in SUPPORTED_EXTS:
         if not options.copy_other_files:
+            if tick:
+                tick(src.name)
             return
         dest = unique_path(dest_dir / src.name)
         try:
             shutil.copy2(src, dest)
             result.files_written += 1
-            emit(f"  · {src.name}（非支持格式，原样复制）")
+            if emit:
+                emit(f"  · {src.name}（非支持格式，原样复制）")
         except Exception as exc:
             result.errors.append(f"{src.name} 复制失败：{exc}")
+        if tick:
+            tick(src.name)
         return
 
     new_stem = apply_name_rules(stem, name_rules, options.case_sensitive)
@@ -324,7 +379,8 @@ def _process_one_file(
         _apply_content(src, dest, ext, pairs, options, result)
         result.files_written += 1
         rel = dest.relative_to(dest_dir)
-        emit(f"  ✓ {rel}")
+        if emit:
+            emit(f"  ✓ {rel}")
     except Exception as exc:
         msg = f"{src.name} 处理失败：{exc}"
         result.errors.append(msg)
@@ -332,3 +388,5 @@ def _process_one_file(
             emit("  ✗ " + msg)
         if dest.exists():
             dest.unlink(missing_ok=True)
+    if tick:
+        tick(src.name)

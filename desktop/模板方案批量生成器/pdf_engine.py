@@ -30,11 +30,13 @@ def _font_for(text: str, base_font: str = "") -> str:
     return "helv"
 
 
-def _span_style(page, rect):
+def _span_style(page, rect, page_dict=None):
     """取与矩形重叠最多的文本 span 的字号与颜色。"""
+    if page_dict is None:
+        page_dict = page.get_text("dict")
     best = None
     best_area = 0.0
-    for block in page.get_text("dict").get("blocks", []):
+    for block in page_dict.get("blocks", []):
         for line in block.get("lines", []):
             for span in line.get("spans", []):
                 srect = pymupdf.Rect(span["bbox"])
@@ -56,6 +58,13 @@ def _rect_text(page, rect) -> str:
         return page.get_textbox(rect + (-1, -1, 1, 1)).strip()
     except Exception:
         return ""
+
+
+def _rect_matches(needle: str, text: str) -> bool:
+    """校验命中矩形内是否确为原文；兼容 PDF 抽取时的空白/换行差异。"""
+    if needle in text:
+        return True
+    return re.sub(r"\s+", "", needle) in re.sub(r"\s+", "", text)
 
 
 def replace_pdf(src: str | Path, dst: str | Path, rules: list[tuple[str, str]],
@@ -84,10 +93,11 @@ def replace_pdf(src: str | Path, dst: str | Path, rules: list[tuple[str, str]],
                 if case_sensitive:
                     # MuPDF 搜索默认忽略英文大小写，这里按原文精确核对
                     rects = [r for r in rects
-                             if needle in _rect_text(page, r).replace("\n", "")]
+                             if _rect_matches(needle, _rect_text(page, r))]
                 if not rects:
                     continue
-                styles = [(_span_style(page, r), r) for r in rects]
+                page_dict = page.get_text("dict")
+                styles = [(_span_style(page, r, page_dict), r) for r in rects]
                 # 只擦除命中的文字矩形，不动图片和线稿
                 for r in rects:
                     page.add_redact_annot(r, fill=None)
@@ -98,12 +108,11 @@ def replace_pdf(src: str | Path, dst: str | Path, rules: list[tuple[str, str]],
                 )
                 for (size, color, base_font), r in styles:
                     fontname = _font_for(new, base_font)
-                    box = pymupdf.Rect(
-                        max(0, r.x0 - 1),
-                        max(0, r.y0 - 2),
-                        min(page.rect.x1 - 2, r.x1 + max(24, len(new) * size * 0.75)),
-                        min(page.rect.y1 - 2, r.y1 + 4),
-                    )
+                    x0 = max(0, r.x0 - 1)
+                    y0 = max(0, r.y0 - 2)
+                    x1 = min(page.rect.x1 - 2, r.x1 + max(24, len(new) * size * 0.75))
+                    y1 = min(page.rect.y1 - 2, r.y1 + 4)
+                    box = pymupdf.Rect(x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
                     # 字号自适应，尽量完整放入替换后的文字
                     fitted = False
                     cur_size = size

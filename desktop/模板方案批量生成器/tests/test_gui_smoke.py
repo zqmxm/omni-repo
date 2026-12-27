@@ -86,6 +86,27 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertEqual(win.preview.rowCount(), 0)
             win.close()
 
+    def test_default_output_follows_templates_and_space_preview(self):
+        """程序自动回填默认输出路径不应把 output_manual 误置为 True。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            d1, d2 = td / "x" / "模板A", td / "y" / "模板B"
+            d1.mkdir(parents=True)
+            d2.mkdir(parents=True)
+            win = app_main.MainWindow()
+            win.add_templates([str(d1)])
+            self.assertFalse(win.output_manual)
+            self.assertEqual(Path(win.out_edit.text()).resolve(), (d1.parent / "output").resolve())
+            win.clear_templates()
+            win.add_templates([str(d2)])
+            self.assertFalse(win.output_manual)
+            self.assertEqual(Path(win.out_edit.text()).resolve(), (d2.parent / "output").resolve())
+            self.assertFalse(win.cancel_btn.isEnabled())
+            win.close()
+        self.assertEqual(app_main.SchemeTable._visible(" "), "␣")
+        self.assertEqual(app_main.SchemeTable._visible(" 甲 "), "␣甲␣")
+        self.assertEqual(app_main.SchemeTable._visible("甲"), "甲")
+
 
 if __name__ == "__main__":
     unittest.main()

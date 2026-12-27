@@ -14,6 +14,7 @@ import openpyxl
 import pymupdf
 import xlwt
 
+import doc_engine
 import generator
 import pdf_engine
 from rules import SCOPE_BOTH, Rule, RuleError, Scheme, make_rule_template, parse_rules, sanitize_name
@@ -545,7 +546,9 @@ class GenerationTests(unittest.TestCase):
             with zipfile.ZipFile(out) as z:
                 xml = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
             self.assertIn("好好干哈哈3443443", xml)
-            self.assertIn('t="str"><v>330322908000000000</v>', xml)
+            self.assertIn('t="inlineStr"><is><t>330322908000000000</t></is>', xml)
+            self.assertEqual(list(openpyxl.load_workbook(out).worksheets)[0]["A2"].value,
+                             "330322908000000000")
             self.assertNotIn("27.858371000000002", xml)
             self.assertNotIn("<v>46357</v>", xml)
             # 原模板未被改动
@@ -591,6 +594,52 @@ class GenerationTests(unittest.TestCase):
                               for n in z.namelist() if n.endswith(".xml"))
             self.assertNotIn(old_text, xml)
             self.assertIn('<t xml:space="preserve"> </t>', xml)
+
+    def test_cross_run_spans_recomputed_after_xml_space(self):
+        """单节点替换插入 xml:space 后，后续段落的跨 run 原文仍须命中。"""
+        s = "<w:p><w:t>甲</w:t></w:p><w:p><w:t>电</w:t><w:t>池</w:t></w:p>"
+        ctx = doc_engine.Context([("甲", " 新"), ("电池", "电瓶")], case_sensitive=True)
+        out = doc_engine._process_text_nodes(s, ctx, block_kind="p")
+        self.assertIn("电瓶", ctx.restore(out, escape=False))
+        self.assertNotIn("<w:t>电</w:t><w:t>池</w:t>", out)
+
+    def test_cancel_and_item_progress(self):
+        """取消生成应保留已完成结果，并按文件粒度回调进度。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            tpl = td / "模板"
+            tpl.mkdir()
+            for name in ("a_AAAA.docx", "b_AAAA.docx", "c_AAAA.docx"):
+                make_docx(tpl / name, "客户：AAAA")
+            schemes = [Scheme(1, "模板1", "01_模板1", [Rule("AAAA", "甲公司")])]
+            ticks = []
+            res = generator.generate(
+                generator.collect_templates([tpl]), schemes, td / "output",
+                cancel=lambda: len(ticks) >= 2,
+                item_progress=lambda c, t, n: ticks.append((c, t, n)),
+            )
+            self.assertEqual(len(ticks), 2)
+            self.assertEqual(ticks[0][1], 3)
+            self.assertTrue(any("已按用户要求取消" in w for w in res.warnings))
+            self.assertEqual(res.files_written, 2)
+
+    def test_name_rules_guard_empty_old(self):
+        """空原文规则不得导致死循环或插入字符。"""
+        self.assertEqual(
+            generator.apply_name_rules("合同AAAA",
+                                       [Rule("", "X"), Rule("AAAA", "甲公司")]),
+            "合同甲公司",
+        )
+        self.assertEqual(
+            generator.apply_name_rules("合同AAAA", [Rule("", "X")], case_sensitive=False),
+            "合同AAAA",
+        )
+
+    def test_worddoc_uses_doc_engine_in_bundle(self):
+        """打包后不存在 core 模块，worddoc 降级链路必须指向 doc_engine。"""
+        import worddoc
+        src = Path(worddoc.__file__).read_text(encoding="utf-8")
+        self.assertIn("import doc_engine as core", src)
 
 
 if __name__ == "__main__":

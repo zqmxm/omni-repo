@@ -105,6 +105,7 @@ class RuleDropBox(QFrame):
 class Worker(QThread):
     log = Signal(str)
     progress = Signal(int, int, str)
+    item_progress = Signal(int, int, str)
     finished_ok = Signal(object)
     failed = Signal(str)
 
@@ -114,12 +115,18 @@ class Worker(QThread):
         self.schemes = schemes
         self.output_root = output_root
         self.options = options
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
 
     def run(self):
         try:
             res = generator.generate(
                 self.templates, self.schemes, self.output_root, self.options,
                 log=self.log.emit, progress=self.progress.emit,
+                cancel=lambda: self._cancelled,
+                item_progress=self.item_progress.emit,
             )
             self.finished_ok.emit(res)
         except Exception as exc:
@@ -192,6 +199,7 @@ class MainWindow(QWidget):
         self.schemes: list[Scheme] = []
         self.rule_path = ""
         self.output_manual = False
+        self._updating_output = False
         self.worker: Worker | None = None
 
         self._build_ui()
@@ -290,7 +298,7 @@ class MainWindow(QWidget):
         row = QHBoxLayout()
         self.out_edit = QLineEdit()
         self.out_edit.setPlaceholderText("留空则默认放在模板同级的 output 文件夹")
-        self.out_edit.textChanged.connect(lambda _t: setattr(self, "output_manual", True))
+        self.out_edit.textChanged.connect(self._on_output_edited)
         row.addWidget(self.out_edit)
         b_browse = QPushButton("浏览…")
         b_browse.clicked.connect(self.pick_output)
@@ -323,6 +331,10 @@ class MainWindow(QWidget):
         self.start_btn.setObjectName("startButton")
         self.start_btn.clicked.connect(self.start_generate)
         run_row.addWidget(self.start_btn)
+        self.cancel_btn = QPushButton("取消")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self.cancel_generate)
+        run_row.addWidget(self.cancel_btn)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -370,11 +382,20 @@ class MainWindow(QWidget):
                 for i in range(self.tpl_list.count())
                 if self.tpl_list.item(i).data(Qt.UserRole)]
 
+    def _on_output_edited(self, _text: str):
+        # 程序自动回填默认输出路径时，不应把「手动指定」标记为 True
+        if not self._updating_output:
+            self.output_manual = True
+
     def on_templates_changed(self):
         if not self.output_manual:
             items = self._safe_collect()
             if items:
-                self.out_edit.setText(str(generator.default_output_root(items)))
+                self._updating_output = True
+                try:
+                    self.out_edit.setText(str(generator.default_output_root(items)))
+                finally:
+                    self._updating_output = False
 
     def _safe_collect(self):
         try:
@@ -405,6 +426,11 @@ class MainWindow(QWidget):
             QMessageBox.critical(self, "规则表读取失败", str(exc))
             self.log("✗ 规则表读取失败：" + str(exc).replace("\n", " "))
             return
+        except Exception as exc:
+            msg = f"读取规则表时发生意外错误：\n{exc}"
+            QMessageBox.critical(self, "规则表读取失败", msg)
+            self.log("✗ 规则表读取失败：" + str(exc).replace("\n", " "))
+            return
         self.schemes = schemes
         self.rule_path = path
         # 规则表本身不应当被当作模板参与生成
@@ -413,9 +439,17 @@ class MainWindow(QWidget):
             p = self.tpl_list.item(i).data(Qt.UserRole)
             if p and Path(p).resolve() == target:
                 self.tpl_list.takeItem(i)
-        self.rule_label.setText(f"已加载：{os.path.basename(path)}　（工作表：{sheet}，共 {len(schemes)} 组方案）")
+        total_rules = sum(len(s.rules) for s in schemes)
+        self.rule_label.setText(
+            f"已加载：{os.path.basename(path)}　（工作表：{sheet}，"
+            f"共 {len(schemes)} 组方案 / {total_rules} 条规则）"
+        )
         self.preview.set_schemes(schemes)
-        self.log(f"✓ 已读取规则表：{path}，共 {len(schemes)} 组方案")
+        self.log(f"✓ 已读取规则表：{path}，共 {len(schemes)} 组方案、{total_rules} 条规则")
+        named = [s.name for s in schemes if s.name]
+        dup = sorted({n for n in named if named.count(n) > 1})
+        if dup:
+            self.log("⚠ 方案名重复，已按行顺序自动编号区分：" + "、".join(dup))
 
     def clear_rules(self):
         self.schemes = []
@@ -497,40 +531,70 @@ class MainWindow(QWidget):
         out = self.out_edit.text().strip()
         if not out:
             out = str(generator.default_output_root(templates))
-            self.out_edit.setText(out)
-        if os.path.abspath(out) == os.path.abspath(str(templates[0].path.parent)):
-            QMessageBox.warning(self, "输出目录不安全", "输出根目录不要与模板放在同一个文件夹，请另选一个目录。")
+            self._updating_output = True
+            try:
+                self.out_edit.setText(out)
+            finally:
+                self._updating_output = False
+        out_path = Path(out).expanduser().resolve()
+        if out_path == Path(templates[0].path.parent).resolve() or any(
+            t.is_dir and (out_path == t.path or t.path in out_path.parents)
+            for t in templates
+        ):
+            QMessageBox.warning(
+                self, "输出目录不安全",
+                "输出根目录不能与模板放在同一文件夹，也不能放在模板文件夹内部，请另选一个目录。"
+            )
             return
 
         self.log("=" * 60)
         self.log(f"开始生成：{len(templates)} 个模板项 × {len(self.schemes)} 组方案")
         self.start_btn.setEnabled(False)
+        self.start_btn.setText("生成中…")
+        self.cancel_btn.setEnabled(True)
         self.progress.setValue(0)
         self.worker = Worker(templates, self.schemes, out, self.options(), self)
         self.worker.log.connect(self.log)
         self.worker.progress.connect(self._on_progress)
+        self.worker.item_progress.connect(self._on_item_progress)
         self.worker.finished_ok.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
 
+    def cancel_generate(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self.log("⚠ 正在取消，等当前文件处理完即停止…")
+
+    def _restore_run_buttons(self):
+        self.start_btn.setEnabled(True)
+        self.start_btn.setText("开始批量生成")
+        self.cancel_btn.setEnabled(False)
+
     def _on_progress(self, cur: int, total: int, label: str):
         self.progress.setValue(int(cur * 100 / max(1, total)))
 
+    def _on_item_progress(self, cur: int, total: int, label: str):
+        # 按文件平滑推进，最多到 99%，最后一步由 _on_done 置 100%
+        self.progress.setValue(min(99, int(cur * 99 / max(1, total))))
+
     def _on_failed(self, msg: str):
-        self.start_btn.setEnabled(True)
+        self._restore_run_buttons()
         self.log("✗ " + msg.splitlines()[0])
         QMessageBox.critical(self, "生成失败", msg)
 
     def _on_done(self, res: generator.GenerateResult):
-        self.start_btn.setEnabled(True)
+        self._restore_run_buttons()
         self.progress.setValue(100)
-        self.log(f"完成：共 {len(res.scheme_dirs)} 套方案、{res.files_written} 个文件、"
-                 f"{res.replacements} 处内容替换")
+        cancelled = any("已按用户要求取消" in w for w in res.warnings)
+        self.log(f"{'已取消' if cancelled else '完成'}：共 {len(res.scheme_dirs)} 套方案、"
+                 f"{res.files_written} 个文件、{res.replacements} 处内容替换")
         for w in res.warnings:
             self.log("⚠ " + w)
         for e in res.errors:
             self.log("✗ " + e)
-        msg = (f"批量生成完成！\n\n"
+        msg = (f"{'已取消生成' if cancelled else '批量生成完成！'}\n\n"
                f"方案套数：{len(res.scheme_dirs)}\n"
                f"输出文件：{res.files_written} 个\n"
                f"内容替换：{res.replacements} 处\n"
@@ -540,7 +604,9 @@ class MainWindow(QWidget):
         if res.errors:
             msg += f"\n\n失败 {len(res.errors)} 个文件，详见运行日志。"
         box = QMessageBox(self)
-        box.setWindowTitle("生成完成")
+        box.setWindowTitle("已取消生成" if cancelled else
+                           ("生成完成（有失败）" if res.errors else "生成完成"))
+        box.setIcon(QMessageBox.Warning if res.errors or cancelled else QMessageBox.Information)
         box.setText(msg)
         open_btn = box.addButton("打开输出目录", QMessageBox.ActionRole)
         box.addButton(QMessageBox.Ok)
@@ -578,10 +644,20 @@ class SchemeTable(QTableWidget):
         hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.Stretch)
 
+    @staticmethod
+    def _visible(s: str) -> str:
+        """把首尾空格显示为可见符号，方便确认「填空格清空原文」确实生效。"""
+        if not s:
+            return s
+        if not s.strip():
+            return "␣" * min(len(s), 4)  # 纯空格：一个空格显示一个 ␣
+        return ("␣" if s[:1].isspace() else "") + s.strip() + ("␣" if s[-1:].isspace() else "")
+
     def set_schemes(self, schemes: list[Scheme]):
         self.setRowCount(len(schemes))
         for r, s in enumerate(schemes):
-            preview = "；".join(f"{x.old} → {x.new}" for x in s.rules[:3])
+            preview = "；".join(f"{self._visible(x.old)} → {self._visible(x.new)}"
+                               for x in s.rules[:3])
             if len(s.rules) > 3:
                 preview += f" …（共 {len(s.rules)} 条）"
             for c, val in enumerate((str(s.index), s.label, s.folder_name, preview)):
