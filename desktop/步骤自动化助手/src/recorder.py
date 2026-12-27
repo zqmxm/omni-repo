@@ -64,6 +64,10 @@ VK_BACK = 0x08
 VK_DELETE = 0x2E
 VK_SPACE = 0x20
 VK_V = 0x56
+VK_PROCESSKEY = 0xE5   # 输入法（IME）处理键：此时真实文字不会以普通按键形式出现
+VK_PACKET = 0xE7       # Unicode 包按键
+OBJID_CLIENT = 0xFFFFFFFC
+GA_ROOT = 2
 
 SPECIAL_KEYS = {
     VK_RETURN: "enter", VK_ESCAPE: "esc", VK_TAB: "tab", VK_BACK: "backspace",
@@ -104,6 +108,34 @@ def _setup_u32():
     u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
                                  wintypes.WPARAM, wintypes.LPARAM]
     u32.SendMessageW.restype = ctypes.c_ssize_t
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    u32.GetWindowRect.restype = wintypes.BOOL
+    u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    u32.GetAncestor.restype = wintypes.HWND
+    u32.WindowFromPoint.argtypes = [wintypes.POINT]
+    u32.WindowFromPoint.restype = wintypes.HWND
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+    u32.GetGUIThreadInfo.restype = wintypes.BOOL
+    u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    u32.GetClassNameW.restype = ctypes.c_int
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
 
 
 class MOUSEHOOKSTRUCT(ctypes.Structure):
@@ -155,6 +187,80 @@ def vk_to_char(vk: int, shift: bool) -> str:
     if vk == VK_SPACE:
         return " "
     return ""
+
+
+def win32_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """用 Win32 取窗口真实物理矩形（含 Windows 标题栏，不受 Tk DPI 坐标影响）。"""
+    try:
+        u32 = ctypes.windll.user32
+        root = u32.GetAncestor(wintypes.HWND(int(hwnd)), GA_ROOT) or wintypes.HWND(int(hwnd))
+        r = wintypes.RECT()
+        if u32.GetWindowRect(root, ctypes.byref(r)) and r.right > r.left and r.bottom > r.top:
+            return (int(r.left), int(r.top), int(r.right), int(r.bottom))
+    except Exception:
+        pass
+    return None
+
+
+def foreground_pid() -> int:
+    """当前前台窗口所属进程 PID（只读）。"""
+    try:
+        u32 = ctypes.windll.user32
+        fg = u32.GetForegroundWindow()
+        if not fg:
+            return 0
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def point_pid(x: int, y: int) -> int:
+    """屏幕坐标处窗口的顶层所属进程 PID（只读）。"""
+    try:
+        u32 = ctypes.windll.user32
+        h = u32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        if not h:
+            return 0
+        root = u32.GetAncestor(h, GA_ROOT) or h
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(root, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def focused_edit_text() -> tuple[int, str]:
+    """只读当前焦点输入框的文本（标准 Edit / RichEdit / ComboBox），用于捕获输入法上屏文字。"""
+    try:
+        u32 = ctypes.windll.user32
+        fg = u32.GetForegroundWindow()
+        if not fg:
+            return 0, ""
+        tid = u32.GetWindowThreadProcessId(fg, None)
+        gi = GUITHREADINFO()
+        gi.cbSize = ctypes.sizeof(GUITHREADINFO)
+        if not u32.GetGUIThreadInfo(tid, ctypes.byref(gi)):
+            return 0, ""
+        h = int(gi.hwndFocus or fg)
+        cls = ctypes.create_unicode_buffer(128)
+        u32.GetClassNameW(wintypes.HWND(h), cls, 128)
+        if not any(k in cls.value for k in ("Edit", "RichEdit", "ComboBox", "TextBox")):
+            return h, ""
+        buf = ctypes.create_unicode_buffer(1024)
+        n = u32.SendMessageW(wintypes.HWND(h), WM_GETTEXT, 1024, buf)
+        return h, (buf.value[: int(n)] if n else "")
+    except Exception:
+        return 0, ""
+
+
+def _looks_like_file_copy(text: str) -> bool:
+    """复制文件路径/多选文件时剪贴板里是带盘符的路径列表，不当作输入文字。"""
+    t = str(text or "").strip()
+    if ":\\" not in t and ":/" not in t:
+        return False
+    return ("\n" in t) or ('"' in t) or len(t) > 260
 
 
 def _dialog_filename_hwnd(hwnd: int) -> int:
@@ -323,6 +429,9 @@ def build_steps(
             # 清理按 backspace 产生的占位
             content = content.replace("\x08", "").strip()
         if content:
+            # 已有上一段文字时先落盘，避免连续文字事件相互覆盖
+            if has_cur and cur.get("text"):
+                flush()
             cur["text"] = content
             cur["clear_first"] = False
             has_cur = True
@@ -453,6 +562,8 @@ class ScreenRecorder:
         self._lock = threading.Lock()
         self._grab_lock = threading.Lock()  # 抓屏串行化，避免与视频线程竞争 ImageGrab
         self._capture_errors = 0
+        self._grab_errors = 0      # 抓屏异常
+        self._video_errors = 0     # 视频写入异常（与抓屏分开统计）
         self._event_q: queue.Queue = queue.Queue()
         self._threads: list[threading.Thread] = []
         self._hook_handles: list[int] = []
@@ -463,6 +574,10 @@ class ScreenRecorder:
         self._clipboard_prev = ""
         self._typed_chars: list[str] = []
         self._typed_last_t = 0.0
+        self._ime_seen_t = 0.0
+        self._focus_hwnd = 0
+        self._focus_text = ""
+        self._focus_poll_t = 0.0
         self._ctrl_down = False
         self._shift_down = False
         self._dialog_last_text = ""
@@ -567,11 +682,17 @@ class ScreenRecorder:
         except Exception:
             return img
 
-    def _capture_error(self, msg: str):
-        """记录抓屏异常并暴露到界面日志，避免后台线程静默死亡。"""
+    def _capture_error(self, msg: str, category: str = "grab"):
+        """分类记录抓屏/视频异常并暴露到界面日志，避免后台线程静默死亡。"""
         with self._lock:
-            self._capture_errors += 1
-            if self._capture_errors <= 3:
+            if category == "video":
+                self._video_errors += 1
+                quota = self._video_errors <= 3
+            else:
+                self._grab_errors += 1
+                quota = self._grab_errors <= 3
+            self._capture_errors = self._grab_errors + self._video_errors
+            if quota:
                 self.error = (self.error + "；" if self.error else "") + msg
 
     def _grab(self) -> Image.Image:
@@ -592,6 +713,7 @@ class ScreenRecorder:
         video_path = rec_dir / f"录制_{self._stamp}.mp4"
         self.video_path = video_path
         writer = None
+        vw, vh = 0, 0  # 自己记住视频尺寸：OpenCV 5.x 的 VideoWriter.get(3/4) 可能返回 0
         interval = 1.0 / self.FPS
         try:
             while not self._stop_event.is_set():
@@ -599,7 +721,7 @@ class ScreenRecorder:
                 try:
                     img = self._grab()
                 except Exception as e:
-                    self._capture_error(f"后台抓屏失败：{friendly_msg(e)}")
+                    self._capture_error(f"后台抓屏失败：{friendly_msg(e)}", "grab")
                     time.sleep(interval)
                     continue
                 rel_t = time.perf_counter() - self._start_t
@@ -618,20 +740,19 @@ class ScreenRecorder:
                         if w > self.MAX_VIDEO_WIDTH:
                             h = int(h * self.MAX_VIDEO_WIDTH / w)
                             w = self.MAX_VIDEO_WIDTH
-                        w -= w % 2
-                        h -= h % 2
+                        vw, vh = max(2, w - w % 2), max(2, h - h % 2)
                         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                        writer = cv2.VideoWriter(str(video_path), fourcc, float(self.FPS), (w, h))
+                        writer = cv2.VideoWriter(str(video_path), fourcc, float(self.FPS), (vw, vh))
                         if not writer.isOpened():
-                            self._capture_error("录制视频编码器初始化失败，步骤模板仍会正常生成")
-                    if writer is not None and writer.isOpened():
+                            self._capture_error("录制视频编码器初始化失败，步骤模板仍会正常生成", "video")
+                            writer = None
+                    if writer is not None:
                         cv_img = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-                        if cv_img.shape[1] != writer.get(cv2.CAP_PROP_FRAME_WIDTH) or \
-                                cv_img.shape[0] != writer.get(cv2.CAP_PROP_FRAME_HEIGHT):
-                            cv_img = cv2.resize(cv_img, (int(writer.get(3)), int(writer.get(4))))
+                        if cv_img.shape[1] != vw or cv_img.shape[0] != vh:
+                            cv_img = cv2.resize(cv_img, (vw, vh))
                         writer.write(cv_img)
                 except Exception as e:
-                    self._capture_error(f"写入录制视频失败：{friendly_msg(e)}")
+                    self._capture_error(f"写入录制视频失败：{friendly_msg(e)}", "video")
                     try:
                         if writer is not None:
                             writer.release()
@@ -642,7 +763,7 @@ class ScreenRecorder:
                 if dt < interval:
                     time.sleep(interval - dt)
         except Exception as e:
-            self._capture_error(f"屏幕录制线程异常终止：{friendly_msg(e)}")
+            self._capture_error(f"屏幕录制线程异常终止：{friendly_msg(e)}", "grab")
         finally:
             if writer is not None:
                 try:
@@ -722,6 +843,50 @@ class ScreenRecorder:
             except Exception:
                 pass
 
+    def _append_text_event(self, text: str, source: str, t: float):
+        """添加文字输入事件，并按最近 1.5 秒去重，避免键盘/粘贴/焦点轮询重复记录。"""
+        text = str(text or "").strip()
+        if not text or _looks_like_file_copy(text):
+            return
+        with self._lock:
+            recent = [e for e in self._events[-8:]
+                      if e.get("kind") == "text" and abs(t - float(e.get("t", 0))) <= 1.5]
+            joined = "".join(str(e.get("text", "")) for e in recent)
+        if joined:
+            if text in joined:
+                return
+            if text.startswith(joined):
+                extra = text[len(joined):].strip()
+                if extra:
+                    # 增量直接并入最近一条文字事件，保持同一段输入为一步
+                    with self._lock:
+                        for ev in reversed(self._events[-8:]):
+                            if ev.get("kind") == "text" and \
+                                    abs(t - float(ev.get("t", 0))) <= 1.5:
+                                ev["text"] = str(ev.get("text", "")) + extra
+                                break
+                return
+        self._append_event({"t": t, "kind": "text", "text": text, "source": source})
+
+    def _poll_focus_text(self, t: float):
+        """轮询当前焦点输入框文本变化，补获输入法上屏的文字。"""
+        h, s = focused_edit_text()
+        if h != self._focus_hwnd:
+            self._focus_hwnd, self._focus_text = h, s
+            return
+        if not s or s == self._focus_text:
+            return
+        prev = self._focus_text
+        self._focus_text = s
+        if s.startswith(prev):
+            delta = s[len(prev):]
+        elif prev and prev in s:
+            delta = s.split(prev, 1)[1]
+        else:
+            delta = s
+        if delta.strip():
+            self._append_text_event(delta, "focus_edit", t)
+
     def _event_thread(self):
         while not self._stop_event.is_set():
             try:
@@ -735,18 +900,22 @@ class ScreenRecorder:
                     self._on_mouse(int(item[1]), int(item[2]), int(item[3]), float(item[4]))
                 elif len(item) == 4 and item[0] == "key":
                     self._on_key(int(item[1]), int(item[2]), float(item[3]))
-            # 剪贴板变化监测（捕获 Ctrl+V 粘贴的文字 / 文件）
+            t = time.perf_counter() - self._start_t
+            # 剪贴板变化监测：捕获 Ctrl+V / 右键粘贴 / 输入法短语上屏
             try:
                 txt = pyperclip.paste()
             except Exception:
                 txt = ""
             if txt and txt != self._clipboard_prev:
                 self._clipboard_prev = txt
-                if time.perf_counter() - self._start_t - self._paste_time < 1.5:
-                    self._flush_typed()
-                    t = time.perf_counter() - self._start_t
-                    self._append_event({"t": t, "kind": "text", "text": txt,
-                                        "source": "clipboard"})
+                recent_paste = (t - self._paste_time < 2.0)
+                ime_or_paste = (t - self._ime_seen_t < 2.0)
+                if foreground_pid() != os.getpid() and (recent_paste or ime_or_paste):
+                    self._append_text_event(txt, "clipboard", t)
+            # 焦点输入框轮询：捕获中文输入法经 IME 上屏、普通按键钩子看不到的文字
+            if t - self._focus_poll_t >= 0.25:
+                self._focus_poll_t = t
+                self._poll_focus_text(t)
             # 对话框文本监测：窗口关闭前最后一次读到的路径用于生成上传步骤
             try:
                 dlg = _find_file_dialog()
@@ -782,8 +951,8 @@ class ScreenRecorder:
                 self._append_event({"t": t, "kind": "text", "text": text, "source": "typed"})
 
     def _on_mouse(self, msg: int, x: int, y: int, t: float):
-        # 点「停止并生成步骤」浮窗等自身界面不应生成回放步骤
-        if self._in_exclude(x, y):
+        # 点「停止并生成步骤」浮窗（含标题栏关闭按钮）等自身界面不应生成回放步骤
+        if self._in_exclude(x, y) or point_pid(x, y) == os.getpid():
             return
         if msg == WM_LBUTTONDOWN:
             # 双击合并：0.45 秒内同一位置附近再按一次左键
@@ -833,8 +1002,13 @@ class ScreenRecorder:
             except Exception:
                 pass
             return
+        if vk in (VK_PROCESSKEY, VK_PACKET):
+            # 输入法正在处理按键：真实文字稍后经焦点控件/剪贴板补获
+            self._ime_seen_t = t
+            return
         if vk == VK_V and self._ctrl_down:
             self._paste_time = t
+            self._ime_seen_t = t
             return
         if vk in SPECIAL_KEYS:
             self._flush_typed()

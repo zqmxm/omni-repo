@@ -7,10 +7,12 @@
 """
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
 import time
 import traceback
+from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageTk
@@ -30,10 +32,10 @@ from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
-from recorder import ScreenRecorder
+from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.5"
+APP_TITLE = "步骤自动化助手 v1.2.6"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -42,7 +44,7 @@ TIPS = (
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
-    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（右上角录制浮窗不进画面、不生成步骤），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
+    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（右上角录制浮窗不进画面、不生成步骤），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法直接打字若未自动录成输入步骤，可用 Ctrl+V 粘贴，软件会自动捕获；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
 )
 
@@ -1113,12 +1115,28 @@ class App:
         bx = max(8, sw - bar.winfo_width() - 24)
         bar.geometry(f"+{bx}+16")
         bar.update_idletasks()
-        self.rec_bar_rect = (
-            max(0, bar.winfo_rootx() - 8),
-            max(0, bar.winfo_rooty() - 8),
-            bar.winfo_rootx() + bar.winfo_width() + 8,
-            bar.winfo_rooty() + bar.winfo_height() + 8,
-        )
+        try:
+            bar.update()
+            time.sleep(0.05)
+        except Exception:
+            pass
+        # 关键：Tk 的 winfo_rooty 在 200% 缩放下与真实物理坐标有偏差，
+        # 会漏掉 Windows 标题栏（含右上角 X 关闭按钮），导致误录成步骤。
+        # 直接用 Win32 GetWindowRect 取真实窗口矩形并外扩。
+        native = win32_window_rect(bar.winfo_id())
+        pad = 12
+        if native and native[2] > native[0] and native[3] > native[1]:
+            self.rec_bar_rect = (
+                max(0, native[0] - pad),
+                max(0, native[1] - pad),
+                min(sw, native[2] + pad),
+                max(native[3] + pad, 180),
+            )
+        else:
+            self.rec_bar_rect = (
+                max(0, bx - pad), 0, sw,
+                max(200, bar.winfo_rooty() + bar.winfo_height() + pad),
+            )
         self.rec_bar, self.rec_status_lbl, self.rec_stop_btn = bar, lbl, stop
         self._tick_rec_bar()
 
@@ -1188,8 +1206,10 @@ class App:
             if rec is not None:
                 self.root.after(0, lambda r=rec: self._event(
                     "ui_record_capture_stat",
-                    f"录制抓屏统计：共 {r._frame_seq} 帧，抓屏异常 {r._capture_errors} 次",
-                    extra={"frames": r._frame_seq, "errors": r._capture_errors},
+                    f"录制抓屏统计：共 {r._frame_seq} 帧，抓屏异常 {r._grab_errors} 次，"
+                    f"视频写入异常 {r._video_errors} 次",
+                    extra={"frames": r._frame_seq, "grab_errors": r._grab_errors,
+                           "video_errors": r._video_errors},
                     level="DEBUG" if r._capture_errors == 0 else "WARN"))
             self.root.after(0, lambda: self._on_recording_done(steps, video_path,
                                                                rec.error if rec else ""))
