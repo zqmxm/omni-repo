@@ -231,8 +231,45 @@ def point_pid(x: int, y: int) -> int:
         return 0
 
 
+_UIA_MOD = None
+_UIA_ROOT = None
+
+
+def _get_uia():
+    """惰性创建 UI Automation 客户端（只读），支持 Edge/Chrome 自绘搜索框。"""
+    global _UIA_MOD, _UIA_ROOT
+    try:
+        if _UIA_ROOT is None:
+            import comtypes.client
+            try:
+                from comtypes.gen import UIAutomationClient as _mod  # 冻结 exe 内已打包
+            except Exception:
+                _mod = comtypes.client.GetModule("UIAutomationCore.dll")
+            _UIA_MOD = _mod
+            _UIA_ROOT = comtypes.client.CreateObject(_mod.CUIAutomation)
+        return _UIA_MOD, _UIA_ROOT
+    except Exception:
+        return None, None
+
+
 def focused_edit_text() -> tuple[int, str]:
-    """只读当前焦点输入框的文本（标准 Edit / RichEdit / ComboBox），用于捕获输入法上屏文字。"""
+    """只读当前焦点输入框文本：优先 UIA（浏览器自绘搜索框），回退标准 Edit 的 WM_GETTEXT。"""
+    try:
+        mod, uia = _get_uia()
+        if uia is not None:
+            e = uia.GetFocusedElement()
+            if e is not None and int(e.CurrentControlType) in (
+                    mod.UIA_EditControlTypeId, mod.UIA_ComboBoxControlTypeId):
+                try:
+                    vp = e.GetCurrentPattern(mod.UIA_ValuePatternId).QueryInterface(
+                        mod.IUIAutomationValuePattern)
+                    s = str(vp.CurrentValue or "")
+                    if len(s) <= 300:
+                        return (1, s)
+                except Exception:
+                    pass
+    except Exception:
+        pass
     try:
         u32 = ctypes.windll.user32
         fg = u32.GetForegroundWindow()
@@ -657,6 +694,15 @@ class ScreenRecorder:
                 return True
         return False
 
+    def _in_rec_corner(self, x: int, y: int) -> bool:
+        """录制浮窗是右上角置顶窗口：其覆盖的右上角保护带内点击一律视为操作浮窗。"""
+        if not self.exclude_rects:
+            return False
+        right = max(int(r[2]) for r in self.exclude_rects)
+        top = min(int(r[1]) for r in self.exclude_rects)
+        bottom = max(int(r[3]) for r in self.exclude_rects)
+        return x >= right - 820 and y >= max(0, top - 20) and y <= bottom + 40
+
     def _clean_frame(self, img: Image.Image) -> Image.Image:
         """把录制浮窗所在矩形用相邻画面补掉，避免红条被录进模板/上下文/视频。"""
         if not self.exclude_rects:
@@ -885,7 +931,9 @@ class ScreenRecorder:
         else:
             delta = s
         if delta.strip():
-            self._append_text_event(delta, "focus_edit", t)
+            # 传当前完整文本，由 _append_text_event 与最近已记录文字比对补增量，
+            # 避免逐字输入相同字符（如 111）被误判为重复而丢弃
+            self._append_text_event(s, "focus_edit", t)
 
     def _event_thread(self):
         while not self._stop_event.is_set():
@@ -913,7 +961,7 @@ class ScreenRecorder:
                 if foreground_pid() != os.getpid() and (recent_paste or ime_or_paste):
                     self._append_text_event(txt, "clipboard", t)
             # 焦点输入框轮询：捕获中文输入法经 IME 上屏、普通按键钩子看不到的文字
-            if t - self._focus_poll_t >= 0.25:
+            if t - self._focus_poll_t >= 0.20:
                 self._focus_poll_t = t
                 self._poll_focus_text(t)
             # 对话框文本监测：窗口关闭前最后一次读到的路径用于生成上传步骤
@@ -952,7 +1000,8 @@ class ScreenRecorder:
 
     def _on_mouse(self, msg: int, x: int, y: int, t: float):
         # 点「停止并生成步骤」浮窗（含标题栏关闭按钮）等自身界面不应生成回放步骤
-        if self._in_exclude(x, y) or point_pid(x, y) == os.getpid():
+        if self._in_exclude(x, y) or self._in_rec_corner(x, y) or \
+                point_pid(x, y) == os.getpid():
             return
         if msg == WM_LBUTTONDOWN:
             # 双击合并：0.45 秒内同一位置附近再按一次左键

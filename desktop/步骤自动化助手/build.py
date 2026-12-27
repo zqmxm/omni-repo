@@ -79,6 +79,8 @@ def main() -> int:
         "--hidden-import", "runlog",
         "--hidden-import", "input_sheet",
         "--hidden-import", "openpyxl",
+        "--hidden-import", "comtypes.client",
+        "--hidden-import", "comtypes.gen.UIAutomationClient",
         str(ENTRY),
     ]
     # 运行时钩子：处理冻结后的路径问题
