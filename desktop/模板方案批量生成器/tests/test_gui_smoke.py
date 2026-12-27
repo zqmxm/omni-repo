@@ -10,7 +10,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 import openpyxl
 
@@ -106,6 +106,38 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(app_main.SchemeTable._visible(" "), "␣")
         self.assertEqual(app_main.SchemeTable._visible(" 甲 "), "␣甲␣")
         self.assertEqual(app_main.SchemeTable._visible("甲"), "甲")
+
+    def test_naming_and_inspector_dialogs(self):
+        import inspector
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "win.ini"
+            win = app_main.MainWindow(QSettings(str(state), QSettings.IniFormat))
+            dlg = app_main.FolderNamingDialog(win.naming, [])
+            dlg.pattern.setText("{日期:-}_{序号:3}_{方案名}")
+            dlg.start.setValue(7)
+            win.naming = dlg.result_naming()
+            win._settings.setValue("folderPattern", win.naming.pattern)
+            win._settings.setValue("folderStartAt", win.naming.start_at)
+            win._settings.sync()
+            self.assertEqual(win.options().naming.pattern, "{日期:-}_{序号:3}_{方案名}")
+            win2 = app_main.MainWindow(QSettings(str(state), QSettings.IniFormat))
+            self.assertEqual(win2.naming.pattern, "{日期:-}_{序号:3}_{方案名}")
+            self.assertEqual(win2.naming.start_at, 7)
+            win2.close()
+
+            cands = [inspector.TextCandidate(text=f"原文{i}", count=40 - i) for i in range(40)]
+            idlg = app_main.InspectorDialog(cands, {"原文0"}, win)
+            checked = [idlg.table.item(r, 1).text() for r in range(idlg.table.rowCount())
+                       if idlg.table.item(r, 0).checkState() == Qt.Checked]
+            self.assertEqual(len(checked), 24)  # 前 25 条中排除已在表头的原文0
+            idlg.search.setText("原文35")
+            idlg._filter("原文35")
+            self.assertEqual(sum(not idlg.table.isRowHidden(r)
+                                 for r in range(idlg.table.rowCount())), 1)
+            idlg._toggle_all(True)
+            idlg._accept_selection()
+            self.assertEqual(idlg.selected, ["原文35"])
+            win.close()
 
 
 if __name__ == "__main__":

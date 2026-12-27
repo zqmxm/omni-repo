@@ -12,14 +12,15 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QSettings, QThread, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QGridLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
+    QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
 )
 
 import generator
-from rules import RuleError, Scheme, make_rule_template, parse_rules
+import inspector
+from rules import RuleError, Scheme, fill_header_with_candidates, make_rule_template, parse_rules
 
 APP_NAME = "模板方案批量生成器"
 SUPPORTED_FILTER = "模板文件 (*.xls *.xlsx *.doc *.docx *.pdf);;所有文件 (*.*)"
@@ -179,11 +180,195 @@ class HelpDialog(QDialog):
               扫描图片文字无法替换；结果不覆盖原模板，同名自动加序号。</li>
         </ul>
         <p>点击主界面「<b>生成规则表模板</b>」即可获得带「填写示例」和「填写说明」的现成 xlsx。</p>
+        <p style="background:#ECFDF5;padding:10px;border-radius:6px;color:#065F46;">
+        <b>两个省事功能</b>：① 导入模板后点「<b>扫描模板原文</b>」，软件会自动列出可替换原文及出现次数，
+        勾选后一键写入规则表第 4 行（自动设为文本格式）；② 点「<b>文件夹命名设置</b>」可自定义每套输出文件夹名，
+        支持 <code>{序号}</code>、<code>{序号:3}</code>、<code>{方案名}</code>、<code>{日期}</code>、<code>{日期:-}</code> 和起始序号，
+        默认仍是 <code>{序号}_{方案名}</code>。</p>
         """)
         layout.addWidget(text)
         btn = QPushButton("知道了")
         btn.clicked.connect(self.accept)
         layout.addWidget(btn, alignment=Qt.AlignRight)
+
+
+class InspectorDialog(QDialog):
+    """模板原文体检结果：搜索、勾选候选原文，一键填入规则表第 4 行。"""
+
+    def __init__(self, candidates: list[inspector.TextCandidate],
+                 existing: set[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("模板原文体检 · 勾选要替换的原文")
+        self.resize(820, 560)
+        self.candidates = candidates
+        self.selected: list[str] = []
+
+        layout = QVBoxLayout(self)
+        tip = QLabel(
+            "下面是扫描到的模板原文候选（按出现次数排序）。勾选要替换的条目，点「填入规则表第 4 行」；"
+            "已填过的内容不会被动。带「浮点尾差 / 日期单元格」标注的条目会同时给出底层值提示。"
+        )
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        bar = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索原文 / 来源文件…")
+        self.search.textChanged.connect(self._filter)
+        bar.addWidget(self.search, 1)
+        b_all = QPushButton("全选筛选结果")
+        b_all.clicked.connect(lambda: self._toggle_all(True))
+        bar.addWidget(b_all)
+        b_none = QPushButton("全不选")
+        b_none.clicked.connect(lambda: self._toggle_all(False))
+        bar.addWidget(b_none)
+        layout.addLayout(bar)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["选择", "原内容", "出现次数", "来源文件", "提示"])
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        for idx, c in enumerate(candidates):
+            row = self.table.rowCount()
+            self.table.insertRow(row)
+            chk = QTableWidgetItem()
+            chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            # 默认勾选前 25 条常见候选；已在表头的不再勾选
+            chk.setCheckState(Qt.Checked if idx < 25 and c.text not in existing else Qt.Unchecked)
+            self.table.setItem(row, 0, chk)
+            self.table.setItem(row, 1, QTableWidgetItem(c.text))
+            self.table.setItem(row, 2, QTableWidgetItem(str(c.count)))
+            self.table.setItem(row, 3, QTableWidgetItem("、".join(c.files)))
+            hint = c.note
+            if c.raw and c.raw != c.text:
+                hint = (hint + "；" if hint else "") + f"底层值 {c.raw}"
+            if c.text in existing:
+                hint = (hint + "；" if hint else "") + "已在表头"
+            self.table.setItem(row, 4, QTableWidgetItem(hint))
+        layout.addWidget(self.table)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_cancel = QPushButton("取消")
+        b_cancel.clicked.connect(self.reject)
+        btns.addWidget(b_cancel)
+        self.ok_btn = QPushButton("填入规则表第 4 行")
+        self.ok_btn.setObjectName("startButton")
+        self.ok_btn.clicked.connect(self._accept_selection)
+        btns.addWidget(self.ok_btn)
+        layout.addLayout(btns)
+
+    def _filter(self, kw: str):
+        kw = kw.strip().lower()
+        for row in range(self.table.rowCount()):
+            text = " ".join((self.table.item(row, c).text() if self.table.item(row, c) else "")
+                            for c in range(1, 5)).lower()
+            self.table.setRowHidden(row, bool(kw) and kw not in text)
+
+    def _toggle_all(self, checked: bool):
+        state = Qt.Checked if checked else Qt.Unchecked
+        for row in range(self.table.rowCount()):
+            if not self.table.isRowHidden(row) and self.table.item(row, 0):
+                self.table.item(row, 0).setCheckState(state)
+
+    def _accept_selection(self):
+        # 搜索过滤生效时，只提交当前筛选出的条目，避免把未显示的预勾选项一起写入
+        filtered = bool(self.search.text().strip())
+        self.selected = [
+            self.table.item(row, 1).text()
+            for row in range(self.table.rowCount())
+            if (not filtered or not self.table.isRowHidden(row))
+            and self.table.item(row, 0)
+            and self.table.item(row, 0).checkState() == Qt.Checked
+        ]
+        if not self.selected:
+            QMessageBox.information(self, "未选择", "请至少勾选一条要替换的原文。")
+            return
+        self.accept()
+
+
+class FolderNamingDialog(QDialog):
+    """自定义每套方案的输出文件夹命名。"""
+
+    def __init__(self, naming: generator.FolderNaming, schemes: list[Scheme], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("输出文件夹命名设置")
+        self.resize(620, 380)
+        self.schemes = schemes
+        layout = QVBoxLayout(self)
+
+        tip = QLabel(
+            "可使用的占位符：<b>{序号}</b>（自动补零）、<b>{序号:3}</b>（指定位数）、"
+            "<b>{方案名}</b>（A 列方案名）、<b>{日期}</b>（YYYYMMDD）、"
+            "<b>{日期:-}</b>（YYYY-MM-DD）。默认 <code>{序号}_{方案名}</code> → 01_模板1。"
+        )
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("命名格式："))
+        self.pattern = QLineEdit(naming.pattern)
+        self.pattern.textChanged.connect(self._update_preview)
+        row.addWidget(self.pattern, 1)
+        layout.addLayout(row)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("起始序号："))
+        self.start = QSpinBox()
+        self.start.setRange(1, 99999)
+        self.start.setValue(naming.start_at)
+        self.start.valueChanged.connect(self._update_preview)
+        row2.addWidget(self.start)
+        row2.addStretch()
+        for label, value in (("默认", "{序号}_{方案名}"),
+                             ("仅方案名", "{方案名}"),
+                             ("日期+序号+方案名", "{日期:-}_{序号}_{方案名}"),
+                             ("三位序号", "{序号:3}_{方案名}")):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _c=False, v=value: self.pattern.setText(v))
+            row2.addWidget(b)
+        layout.addLayout(row2)
+
+        layout.addWidget(QLabel("效果预览："))
+        self.preview = QTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setMinimumHeight(120)
+        layout.addWidget(self.preview)
+        self._update_preview()
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_cancel = QPushButton("取消")
+        b_cancel.clicked.connect(self.reject)
+        btns.addWidget(b_cancel)
+        b_ok = QPushButton("保存")
+        b_ok.setObjectName("startButton")
+        b_ok.clicked.connect(self.accept)
+        btns.addWidget(b_ok)
+        layout.addLayout(btns)
+
+    def _update_preview(self):
+        date = generator.datetime.date.today().strftime("%Y%m%d")
+        naming = generator.FolderNaming(self.pattern.text(), self.start.value(), date)
+        names = [s.name or f"方案{i + 1}" for i, s in enumerate(self.schemes[:4])]
+        if not names:
+            names = ["模板1", "模板2", "模板3"]
+        width = max(2, len(str(max(1, self.start.value() + max(1, len(self.schemes)) - 1))))
+        lines = [f"  →  {naming.name_for(self.start.value() + i, n, width)}"
+                 for i, n in enumerate(names)]
+        self.preview.setPlainText("\n".join(lines))
+
+    def result_naming(self) -> generator.FolderNaming:
+        return generator.FolderNaming(
+            pattern=self.pattern.text().strip() or generator.DEFAULT_FOLDER_PATTERN,
+            start_at=self.start.value(),
+        )
 
 
 class MainWindow(QWidget):
@@ -201,6 +386,15 @@ class MainWindow(QWidget):
         self.output_manual = False
         self._updating_output = False
         self.worker: Worker | None = None
+        try:
+            start_at = max(1, int(self._settings.value("folderStartAt", 1)))
+        except (TypeError, ValueError):
+            start_at = 1
+        self.naming = generator.FolderNaming(
+            pattern=str(self._settings.value("folderPattern", generator.DEFAULT_FOLDER_PATTERN)
+                        or generator.DEFAULT_FOLDER_PATTERN),
+            start_at=start_at,
+        )
 
         self._build_ui()
         self._set_empty_schemes()
@@ -251,6 +445,7 @@ class MainWindow(QWidget):
         h1.addStretch()
         for text, slot in (("添加文件", self.pick_template_files),
                            ("添加文件夹", self.pick_template_dir),
+                           ("扫描模板原文", self.scan_template_texts),
                            ("清空", self.clear_templates)):
             b = QPushButton(text)
             b.clicked.connect(slot)
@@ -294,6 +489,9 @@ class MainWindow(QWidget):
         h3 = QHBoxLayout()
         h3.addWidget(QLabel("三、输出根目录"))
         h3.addStretch()
+        b_naming = QPushButton("文件夹命名设置")
+        b_naming.clicked.connect(self.edit_folder_naming)
+        h3.addWidget(b_naming)
         v3.addLayout(h3)
         row = QHBoxLayout()
         self.out_edit = QLineEdit()
@@ -418,6 +616,66 @@ class MainWindow(QWidget):
         self.tpl_list.addItem(QListWidgetItem("把 .xls / .xlsx / .doc / .docx / .pdf 文件或整个文件夹拖到这里（可混合、可批量）"))
         self.on_templates_changed()
 
+    def scan_template_texts(self):
+        """模板原文体检：扫描已导入模板，勾选后一键写入规则表第 4 行。"""
+        items = self._safe_collect()
+        if not items:
+            QMessageBox.warning(self, "请先添加模板", "请先拖入模板文件或文件夹，再扫描原文。")
+            return
+        try:
+            candidates = inspector.scan_templates(items)
+        except Exception as exc:
+            QMessageBox.critical(self, "扫描失败", str(exc))
+            return
+        if not candidates:
+            QMessageBox.information(self, "没有发现候选", "没有从模板中扫描到可替换文字，请确认模板格式是否正确。")
+            return
+        existing = self._current_header_texts()
+        dlg = InspectorDialog(candidates, existing, self)
+        if not dlg.exec():
+            return
+        self._fill_rule_header(dlg.selected)
+
+    def _current_header_texts(self) -> set[str]:
+        if not self.rule_path or not os.path.isfile(self.rule_path):
+            return set()
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(self.rule_path, read_only=True)
+            try:
+                ws = wb["替换规则"] if "替换规则" in wb.sheetnames else wb.active
+                return {str(c.value).strip() for row in ws.iter_rows(min_row=4, max_row=4)
+                        for c in row if c.value is not None and str(c.value).strip()}
+            finally:
+                wb.close()
+        except Exception:
+            return set()
+
+    def _fill_rule_header(self, texts: list[str]):
+        """把勾选的原文写入现有规则表；若尚未导入规则表，则先新建一份。"""
+        target = self.rule_path if self.rule_path and os.path.isfile(self.rule_path) else ""
+        if not target:
+            default = str(Path.home() / "Desktop" / "替换规则表模板.xlsx")
+            target, _ = QFileDialog.getSaveFileName(self, "保存新规则表", default, "Excel 文件 (*.xlsx)")
+            if not target:
+                return
+            make_rule_template(target)
+        try:
+            written = fill_header_with_candidates(target, texts)
+        except Exception as exc:
+            QMessageBox.critical(self, "写入失败", str(exc))
+            return
+        self.load_rules(target)
+        if written:
+            self.log(f"✓ 已把 {written} 条原文写入规则表第 4 行（文本格式）：{target}")
+            QMessageBox.information(
+                self, "填入完成",
+                f"已写入 {written} 条原文到「{os.path.basename(target)}」第 4 行，"
+                "并预设为文本格式。\n\n接下来请按行填写各方案的替换值，再拖入规则区。"
+            )
+        else:
+            QMessageBox.information(self, "无需写入", "勾选的原文都已存在于规则表第 4 行。")
+
     # ---------- 规则表 ----------
     def load_rules(self, path: str):
         try:
@@ -444,7 +702,7 @@ class MainWindow(QWidget):
             f"已加载：{os.path.basename(path)}　（工作表：{sheet}，"
             f"共 {len(schemes)} 组方案 / {total_rules} 条规则）"
         )
-        self.preview.set_schemes(schemes)
+        self._refresh_preview()
         self.log(f"✓ 已读取规则表：{path}，共 {len(schemes)} 组方案、{total_rules} 条规则")
         named = [s.name for s in schemes if s.name]
         dup = sorted({n for n in named if named.count(n) > 1})
@@ -455,7 +713,7 @@ class MainWindow(QWidget):
         self.schemes = []
         self.rule_path = ""
         self.rule_label.setText("把 .xlsx 替换规则表拖到这里，或点击「选择规则表」")
-        self.preview.set_schemes([])
+        self._refresh_preview()
         self.log("✓ 已清空规则表")
 
     def pick_rules(self):
@@ -484,7 +742,21 @@ class MainWindow(QWidget):
         HelpDialog(self).exec()
 
     def _set_empty_schemes(self):
-        self.preview.set_schemes([])
+        self._refresh_preview()
+
+    def _refresh_preview(self):
+        self.preview.set_schemes(self.schemes, self.naming)
+
+    def edit_folder_naming(self):
+        dlg = FolderNamingDialog(self.naming, self.schemes, self)
+        if not dlg.exec():
+            return
+        self.naming = dlg.result_naming()
+        self._settings.setValue("folderPattern", self.naming.pattern)
+        self._settings.setValue("folderStartAt", self.naming.start_at)
+        self._settings.sync()
+        self._refresh_preview()
+        self.log(f"✓ 输出文件夹命名：{self.naming.pattern}（起始序号 {self.naming.start_at}）")
 
     # ---------- 输出与执行 ----------
     def pick_output(self):
@@ -512,6 +784,7 @@ class MainWindow(QWidget):
             replace_pdf_metadata=self.cb_pdf_meta.isChecked(),
             case_sensitive=self.cb_case.isChecked(),
             copy_other_files=self.cb_other.isChecked(),
+            naming=self.naming,
         )
 
     def start_generate(self):
@@ -653,14 +926,19 @@ class SchemeTable(QTableWidget):
             return "␣" * min(len(s), 4)  # 纯空格：一个空格显示一个 ␣
         return ("␣" if s[:1].isspace() else "") + s.strip() + ("␣" if s[-1:].isspace() else "")
 
-    def set_schemes(self, schemes: list[Scheme]):
+    def set_schemes(self, schemes: list[Scheme], naming=None):
         self.setRowCount(len(schemes))
+        width = 2
+        if naming is not None:
+            width = max(2, len(str(max(1, naming.start_at + len(schemes) - 1))))
         for r, s in enumerate(schemes):
             preview = "；".join(f"{self._visible(x.old)} → {self._visible(x.new)}"
                                for x in s.rules[:3])
             if len(s.rules) > 3:
                 preview += f" …（共 {len(s.rules)} 条）"
-            for c, val in enumerate((str(s.index), s.label, s.folder_name, preview)):
+            folder = (naming.name_for(naming.start_at + r, s.name, width)
+                      if naming is not None else s.folder_name)
+            for c, val in enumerate((str(s.index), s.label, folder, preview)):
                 self.setItem(r, c, QTableWidgetItem(val))
 
 

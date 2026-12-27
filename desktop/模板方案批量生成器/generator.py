@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import datetime
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +38,58 @@ class TemplateItem:
         return self.path.name
 
 
+DEFAULT_FOLDER_PATTERN = "{序号}_{方案名}"
+FOLDER_PLACEHOLDER_RE = re.compile(r"\{(序号|方案名|日期)(?::([^}]+))?\}")
+
+
+def format_folder_name(pattern: str, number: int, scheme_name: str,
+                       width: int = 2, date: str = "") -> str:
+    """按自定义模板生成每套方案的输出文件夹名。
+
+    支持占位符：
+      {序号}      自动补零（默认按总套数决定宽度，至少 2 位）
+      {序号:3}    指定补零位数
+      {方案名}    规则表 A 列的方案名（自动清理非法字符）
+      {日期}      当天日期 YYYYMMDD；{日期:-} 为 YYYY-MM-DD
+    """
+    pattern = (pattern or "").strip() or DEFAULT_FOLDER_PATTERN
+    date = date or datetime.date.today().strftime("%Y%m%d")
+
+    def repl(m: re.Match) -> str:
+        key, spec = m.group(1), m.group(2)
+        if key == "序号":
+            try:
+                digits = int(spec) if spec else width
+            except ValueError:
+                digits = width
+            digits = max(1, min(digits, 10))
+            return f"{number:0{digits}d}"
+        if key == "方案名":
+            return sanitize_name(scheme_name) if scheme_name and scheme_name.strip() else ""
+        if key == "日期":
+            if spec == "-":
+                return f"{date[:4]}-{date[4:6]}-{date[6:8]}"
+            if spec == ".":
+                return f"{date[:4]}.{date[4:6]}.{date[6:8]}"
+            return date
+        return m.group(0)
+
+    out = FOLDER_PLACEHOLDER_RE.sub(repl, pattern)
+    if not out.strip() and "{序号" not in pattern:
+        return f"{number:0{width}d}"
+    return sanitize_name(out, max_len=80, default=f"{number:0{width}d}")
+
+
+@dataclass
+class FolderNaming:
+    pattern: str = DEFAULT_FOLDER_PATTERN
+    start_at: int = 1
+    date: str = ""
+
+    def name_for(self, number: int, scheme_name: str, width: int = 2) -> str:
+        return format_folder_name(self.pattern, number, scheme_name, width, self.date)
+
+
 @dataclass
 class Options:
     replace_name: bool = True
@@ -44,6 +98,7 @@ class Options:
     replace_pdf_metadata: bool = True
     case_sensitive: bool = True
     copy_other_files: bool = True
+    naming: FolderNaming = field(default_factory=FolderNaming)
 
 
 @dataclass
@@ -248,12 +303,16 @@ def generate(
         if item_progress:
             item_progress(done_files, total_files, name)
 
+    naming = options.naming
+    width = max(2, len(str(max(1, naming.start_at + len(schemes) - 1))))
+
     cancelled = False
     for s_idx, scheme in enumerate(schemes):
         if cancel and cancel():
             cancelled = True
             break
-        scheme_dir = unique_path(root / scheme.folder_name, is_dir=True)
+        folder_name = naming.name_for(naming.start_at + s_idx, scheme.name, width)
+        scheme_dir = unique_path(root / folder_name, is_dir=True)
         scheme_dir.mkdir(parents=True, exist_ok=True)
         result.scheme_dirs.append(scheme_dir)
         emit(f"[{scheme.index}/{total_steps}] 生成方案「{scheme.label}」→ {scheme_dir.name}")

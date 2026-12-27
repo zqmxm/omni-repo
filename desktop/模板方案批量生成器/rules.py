@@ -493,6 +493,10 @@ EXAMPLE_SHEET = "填写示例"
 
 OLD_PLACEHOLDERS = ("AAAA", "BBBB", "CCCC", "DDDD", "EEEE")
 PRESET_SCHEMES = 20
+OLD_RESERVED = 10
+SCOPE_COL = OLD_RESERVED + 2   # L
+NOTE_COL = OLD_RESERVED + 3    # M
+LAST_COL = NOTE_COL
 
 
 def make_rule_template(path: str | Path) -> Path:
@@ -527,10 +531,6 @@ def make_rule_template(path: str | Path) -> Path:
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     # 预置 10 列空白原内容列（B~K），右侧 L/M 为可选辅助列；原内容列可继续往右无限加
-    OLD_RESERVED = 10
-    SCOPE_COL = OLD_RESERVED + 2   # L
-    NOTE_COL = OLD_RESERVED + 3    # M
-    LAST_COL = NOTE_COL
     aux_fill = PatternFill("solid", fgColor="64748B")
     aux_row_fill = PatternFill("solid", fgColor="F1F5F9")
 
@@ -738,3 +738,84 @@ def make_rule_template(path: str | Path) -> Path:
 
     wb.save(path)
     return path
+
+
+def fill_header_with_candidates(
+    path: str | Path,
+    texts: list[str],
+    replace_unused_placeholders: bool = True,
+) -> int:
+    """把「模板原文体检」扫出的候选原文写入规则表第 4 行表头（文本格式）。
+
+    优先复用空的 AAAA~EEEE 占位列，再填空白预留列；不够时在「适用范围」列前自动插入新列。
+    已填写的原文和交叉格内容不会被改动，返回实际写入的条数。
+    """
+    from copy import copy
+
+    path = Path(path)
+    wb = load_workbook(path)
+    try:
+        ws = wb[DATA_SHEET] if DATA_SHEET in wb.sheetnames else wb.active
+        header_row, cols = _find_header(ws)
+        if header_row and "corner" in cols:
+            corner_col = cols["corner"]
+            scope_col = cols.get("scope") or cols.get("note") or SCOPE_COL
+        else:
+            header_row, corner_col, scope_col = 4, 1, SCOPE_COL
+        ignore_cols = {v for k, v in cols.items() if k in ("ignore", "note")}
+
+        existing: list[tuple[int, str]] = []
+        for col in range(corner_col + 1, scope_col):
+            if col in ignore_cols:
+                continue
+            val = _text_value(ws.cell(row=header_row, column=col))
+            if val:
+                existing.append((col, val))
+        seen = {v for _, v in existing}
+
+        # 未使用的 AAAA~EEEE 占位列可优先复用（该列所有方案交叉格均为空）
+        reusable: list[int] = []
+        if replace_unused_placeholders:
+            for col, val in existing:
+                if val not in OLD_PLACEHOLDERS:
+                    continue
+                used = any(
+                    _text_value(ws.cell(row=r, column=col), keep_space=True)
+                    for r in range(header_row + 1, ws.max_row + 1)
+                )
+                if not used:
+                    reusable.append(col)
+        occupied = {c for c, _ in existing} | ignore_cols
+        empty = [c for c in range(corner_col + 1, scope_col) if c not in occupied]
+
+        todo = [t for t in texts if t and t not in seen]
+        if not todo:
+            return 0
+
+        targets = list(reusable) + list(empty)
+        extra = max(0, len(todo) - len(targets))
+        if extra:
+            ws.insert_cols(scope_col, amount=extra)
+            targets.extend(range(scope_col, scope_col + extra))
+            new_scope = scope_col + extra
+            # 同步移动「适用范围」数据验证范围（若存在）
+            for dv in ws.data_validations.dataValidation:
+                s = str(dv.sqref)
+                if re.search(rf"(?<![A-Z0-9]){get_column_letter(scope_col)}\d+", s):
+                    dv.sqref = s.replace(get_column_letter(scope_col), get_column_letter(new_scope))
+            scope_col = new_scope
+
+        sample = ws.cell(row=header_row, column=corner_col + 1)
+        written = 0
+        for col, text in zip(targets[:len(todo)], todo):
+            cell = ws.cell(row=header_row, column=col, value=text)
+            cell.number_format = "@"
+            cell._style = copy(sample._style)
+            for r in range(header_row + 1, max(1001, ws.max_row + 1)):
+                ws.cell(row=r, column=col).number_format = "@"
+            ws.column_dimensions[get_column_letter(col)].width = 18
+            written += 1
+        wb.save(path)
+        return written
+    finally:
+        wb.close()

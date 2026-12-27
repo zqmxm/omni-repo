@@ -641,6 +641,80 @@ class GenerationTests(unittest.TestCase):
         src = Path(worddoc.__file__).read_text(encoding="utf-8")
         self.assertIn("import doc_engine as core", src)
 
+    def test_custom_folder_naming(self):
+        """自定义输出文件夹命名：占位符、起始序号、补零位数与日期。"""
+        self.assertEqual(generator.format_folder_name("{序号}_{方案名}", 3, "甲公司"), "03_甲公司")
+        self.assertEqual(generator.format_folder_name("{序号:3}_{方案名}", 3, "甲公司"), "003_甲公司")
+        self.assertEqual(generator.format_folder_name("{日期:-}_{序号}_{方案名}", 1, "乙/公司",
+                                                     date="20261227"), "2026-12-27_01_乙_公司")
+        self.assertEqual(generator.format_folder_name("{方案名}", 1, "  "), "01")
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            tpl = td / "tpl"
+            tpl.mkdir()
+            make_docx(tpl / "AAAA-资料.docx", "客户：AAAA；日期：2026年12月")
+            schemes = [
+                Scheme(1, "甲公司", "01_甲公司", [Rule("AAAA", "甲公司")]),
+                Scheme(2, "乙公司", "02_乙公司", [Rule("AAAA", "乙公司")]),
+            ]
+            opts = generator.Options(
+                naming=generator.FolderNaming("{日期:-}_{序号:3}_{方案名}", 5, "20261227")
+            )
+            res = generator.generate(
+                generator.collect_templates([tpl]), schemes, td / "output", opts
+            )
+            self.assertEqual([d.name for d in res.scheme_dirs],
+                             ["2026-12-27_005_甲公司", "2026-12-27_006_乙公司"])
+
+    def test_inspector_scan_and_fill_header(self):
+        """模板原文体检扫出候选并一键写入规则表第 4 行（文本格式）。"""
+        import inspector
+        from rules import fill_header_with_candidates
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            tpl = td / "tpl"
+            tpl.mkdir()
+            make_docx(tpl / "AAAA-资料.docx", "客户：AAAA；编制日期：2026年12月")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws["A1"] = 27.858371000000002
+            ws["B1"] = 46357
+            ws["B1"].number_format = 'yyyy"年"m"月"'
+            wb.save(tpl / "BBBB-表.xlsx")
+            wb.close()
+
+            cands = inspector.scan_templates(generator.collect_templates([tpl]))
+            texts = {c.text: c for c in cands}
+            for key in ("2026年12月", "27.858371", "AAAA", "BBBB"):
+                self.assertIn(key, texts, f"未扫出候选：{key}")
+            self.assertEqual(texts["27.858371"].count, 1)
+
+            rule = make_rule_template(td / "规则.xlsx")
+            chosen = ["客户：AAAA；编制日期：2026年12月", "2026年12月", "27.858371", "编制日期"]
+            written = fill_header_with_candidates(rule, chosen)
+            self.assertEqual(written, 4)
+            ws = openpyxl.load_workbook(rule)["替换规则"]
+            headers = [ws.cell(4, c).value for c in range(2, 12)]
+            for t in chosen:
+                self.assertIn(t, headers)
+                col = headers.index(t) + 2
+                self.assertEqual(ws.cell(4, col).number_format, "@")
+                self.assertEqual(ws.cell(5, col).number_format, "@")
+            # 再写入 6 条，超出预留列时自动在「适用范围」前插入新列
+            extra = [f"新增原文{i}" for i in range(6)]
+            self.assertEqual(fill_header_with_candidates(rule, extra), 6)
+            ws = openpyxl.load_workbook(rule)["替换规则"]
+            all_headers = [ws.cell(4, c).value for c in range(2, 20)]
+            for t in extra:
+                self.assertIn(t, all_headers)
+                col = all_headers.index(t) + 2
+                self.assertEqual(ws.cell(4, col).number_format, "@")
+            self.assertEqual(ws.cell(4, 12).value, "适用范围（选填）")
+            with self.assertRaises(RuleError):  # 交叉格空的行仍自动跳过
+                parse_rules(rule)
+
 
 if __name__ == "__main__":
     unittest.main()
