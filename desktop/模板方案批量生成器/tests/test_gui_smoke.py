@@ -52,17 +52,17 @@ class GuiSmokeTests(unittest.TestCase):
             state = Path(td) / "window.ini"
             s1 = QSettings(str(state), QSettings.IniFormat)
             win1 = app_main.MainWindow(s1)
-            win1.resize(1200, 900)
-            win1.move(60, 40)
+            win1.resize(700, 500)
+            win1.move(30, 30)
             win1.close()
             s1.sync()
 
             s2 = QSettings(str(state), QSettings.IniFormat)
             win2 = app_main.MainWindow(s2)
-            self.assertEqual(win2.size().width(), 1200)
-            self.assertEqual(win2.size().height(), 900)
-            self.assertEqual(win2.pos().x(), 60)
-            self.assertEqual(win2.pos().y(), 40)
+            self.assertEqual(win2.size().width(), 700)
+            self.assertEqual(win2.size().height(), 500)
+            self.assertEqual(win2.pos().x(), 30)
+            self.assertEqual(win2.pos().y(), 30)
             win2.close()
 
     def test_clear_rules_and_rule_table_excluded_from_templates(self):
@@ -139,23 +139,31 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertEqual(idlg.selected, ["原文35"])
             win.close()
 
-    def test_small_saved_geometry_is_clamped_and_buttons_not_clipped(self):
-        """旧版保存的 860x700 会挤掉按钮和预览表，恢复时必须钳制为完整可见尺寸。"""
+    def test_window_resizable_with_scroll_and_no_clipping(self):
+        """窗口可自由缩放；内容超出窗口时滚动显示，控件不被压扁或裁切。"""
         with tempfile.TemporaryDirectory() as td:
             state = Path(td) / "old.ini"
             s1 = QSettings(str(state), QSettings.IniFormat)
-            s1.setValue("windowGeometry", [406, 28, 860, 700])
+            s1.setValue("windowGeometry", [406, 28, 940, 907])
             s1.sync()
 
             win = app_main.MainWindow(QSettings(str(state), QSettings.IniFormat))
             win.show()
             self.app.processEvents()
-            self.assertGreaterEqual(win.width(), 940)
-            self.assertGreaterEqual(win.height(), 880)
+            self.assertGreaterEqual(win.width(), win.minimumWidth())
+            self.assertGreaterEqual(win.height(), win.minimumHeight())
+            # 可自由缩小到最小尺寸，内容改由滚动条展示
+            win.resize(700, 600)
+            self.app.processEvents()
+            self.assertEqual(win.width(), 700)
+            self.assertEqual(win.height(), 600)
+            self.assertGreater(win.scroll.verticalScrollBar().maximum(), 0)
+            self.assertGreaterEqual(
+                win.content.height(), win.content.minimumSizeHint().height() - 2)
             self.assertGreaterEqual(win.preview.height(), 160)
             self.assertGreaterEqual(win.log_view.height(), 120)
-            self.assertLessEqual(win.start_btn.geometry().bottom(), win.height())
-            self.assertLessEqual(win.log_view.geometry().bottom(), win.height())
+            self.assertLessEqual(win.start_btn.geometry().bottom(), win.content.height())
+            self.assertLessEqual(win.log_view.geometry().bottom(), win.content.height())
             win.close()
 
 

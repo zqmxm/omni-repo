@@ -14,8 +14,8 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-    QTextEdit, QVBoxLayout, QWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
+    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 import generator
@@ -375,10 +375,11 @@ class MainWindow(QWidget):
     def __init__(self, settings: QSettings | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1080, 920)
-        self.setMinimumWidth(940)
-        self.setMinimumHeight(880)
+        # 窗口可自由缩放；内容超出窗口时用滚动条展示，不再靠放大最小尺寸硬撑
+        self.setMinimumWidth(640)
+        self.setMinimumHeight(480)
         self._settings = settings if settings is not None else QSettings("omni-repo", "template-batch-generator")
+        self._apply_default_size()
         self._restore_geometry()
         self.setAcceptDrops(True)
         self.schemes: list[Scheme] = []
@@ -400,15 +401,34 @@ class MainWindow(QWidget):
         self._set_empty_schemes()
 
     # ---------- 窗口大小记忆 ----------
+    @staticmethod
+    def _screen_available():
+        screen = QApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else None
+
+    def _apply_default_size(self):
+        """首次打开时按屏幕可用区域自适应默认大小，避免超出屏幕。"""
+        dw, dh = 1080, 920
+        avail = self._screen_available()
+        if avail is not None:
+            dw = min(dw, max(self.minimumWidth(), avail.width() - 80))
+            dh = min(dh, max(self.minimumHeight(), avail.height() - 80))
+        self.resize(dw, dh)
+
     def _restore_geometry(self):
-        """恢复上次关闭时的窗口大小和位置；首次运行使用默认尺寸。"""
+        """恢复上次关闭时的窗口大小和位置；超出屏幕时自动收回，可自由拖动调整大小。"""
         geo = self._settings.value("windowGeometry")
         if isinstance(geo, (list, tuple)) and len(geo) == 4:
             try:
                 x, y, w, h = (int(v) for v in geo)
-                # 旧版本可能保存过过小的窗口尺寸，钳制到当前最小尺寸，避免控件被挤出/只露出一半
                 w = max(w, self.minimumWidth())
                 h = max(h, self.minimumHeight())
+                avail = self._screen_available()
+                if avail is not None:
+                    w = min(w, max(self.minimumWidth(), avail.width()))
+                    h = min(h, max(self.minimumHeight(), avail.height()))
+                    x = min(max(x, avail.left()), max(avail.left(), avail.right() - w))
+                    y = min(max(y, avail.top()), max(avail.top(), avail.bottom() - h))
                 self.resize(w, h)
                 self.move(x, y)
             except (TypeError, ValueError):
@@ -428,7 +448,18 @@ class MainWindow(QWidget):
 
     # ---------- 界面 ----------
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.content = QWidget(self.scroll)
+        outer.addWidget(self.scroll)
+        self.scroll.setWidget(self.content)
+
+        root = QVBoxLayout(self.content)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(8)
         root.setSizeConstraint(QLayout.SetMinimumSize)
