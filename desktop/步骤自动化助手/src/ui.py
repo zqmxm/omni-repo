@@ -32,7 +32,7 @@ from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder
 
-APP_TITLE = "步骤自动化助手 v1.2.1"
+APP_TITLE = "步骤自动化助手 v1.2.2"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -942,6 +942,7 @@ class App:
         rect = getattr(self, "rec_bar_rect", None)
         if rect:
             rec.exclude_rects = [rect]
+            self._log("DEBUG", f"录制浮窗排除区域：{rect}（抓屏帧遮除 + 浮窗内点击过滤）")
 
     def _begin_rec_capture(self):
         rec = getattr(self, "recorder", None)
@@ -983,7 +984,6 @@ class App:
             bar.winfo_rootx() + bar.winfo_width() + 8,
             bar.winfo_rooty() + bar.winfo_height() + 8,
         )
-        self.rec_bar_rect = None
         self.rec_bar, self.rec_status_lbl, self.rec_stop_btn = bar, lbl, stop
         self._tick_rec_bar()
 

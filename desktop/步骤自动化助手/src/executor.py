@@ -760,6 +760,7 @@ class Executor:
                         time.sleep(wait_after - elapsed)
                     total_wait = max(wait_after, elapsed)
                     shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py))
+                    after_title = _foreground_window()[1]
                     self._event("action_click_ok",
                                 f"第 {idx} 步 · 识图复核通过后已{click_desc}屏幕坐标 ({int(px)},{int(py)})"
                                 f"（红圈标注位置，等待 {total_wait:.1f} 秒）",
@@ -768,8 +769,11 @@ class Executor:
                                        "click_desc": click_desc, "double_click": click_action == "double_click",
                                        "image_verify": verify_enabled, "verify": v,
                                        "wait_after": wait_after, "waited": round(total_wait, 2),
-                                       "before_window": before_title},
+                                       "before_window": before_title, "after_window": after_title},
                                 screenshot=shot)
+                    if before_title != after_title and after_title:
+                        self._log("INFO", f"第 {idx} 步 · 动作后前台窗口变化：{before_title or '桌面'} → {after_title}"
+                                          "（若后续步骤目标是桌面图标，请先关闭/最小化该窗口）")
                     return StepResult(
                         True,
                         f"识图复核通过并{click_desc}框选位置（第 {attempt} 次，位置 {int(px)},{int(py)}，"
@@ -815,8 +819,30 @@ class Executor:
             advice = (
                 "这是录制生成的步骤，只在录制时的原位置附近查找（避免点到别的相似图标）。"
                 "该位置画面已与录制时不同，常见原因是录制结束后桌面新增/移动了图标或窗口，"
-                "或目标窗口已关闭。请恢复录制时的界面后重跑，或删掉该步重新录制/重新框选。"
+                "或上一步打开的新窗口挡住了桌面/目标页面。请关闭或最小化挡住目标的窗口、"
+                "恢复录制时的界面后重跑，或删掉该步重新录制/重新框选。"
             )
+            # 与录制时的完整画面做整体比对，直接点明「画面已被新窗口/页面改变」
+            try:
+                cap_rel = str(step.get("capture_full") or Path(rel).with_name(Path(rel).stem + ".full.png"))
+                cap = self.resolve_template(cap_rel)
+                if cap.exists():
+                    ref = cv2.imread(str(cap))
+                    if ref is not None:
+                        size = (160, 100)
+                        whole = float(_corr(cv2.resize(ref, size, interpolation=cv2.INTER_AREA),
+                                            cv2.resize(screen_bgr, size, interpolation=cv2.INTER_AREA)))
+                        if whole < 0.75:
+                            advice += (f"\n画面整体比对：与录制时相似度仅 {whole:.2f}，"
+                                       "说明整个屏幕已切换（例如上一步双击打开了新的软件窗口），"
+                                       "而非仅该图标变化；请回到录制时的界面再运行。")
+                            self._event("scene_drift",
+                                        f"第 {idx} 步 · 当前画面与录制时整体不同（相似度 {whole:.2f}），"
+                                        "通常是上一步打开了新窗口或切换了页面，挡住了本步目标",
+                                        extra={"step": idx, "whole_scene_corr": round(whole, 4),
+                                               "recorded_full": cap_rel})
+            except Exception:
+                pass
         self._log("ERROR", f"第 {idx} 步 · 图片匹配失败（重试 {retries} 次）：{last_err}\n{advice}")
         shot = self._shot(f"第{idx}步匹配失败现场")
         self._event("action_click_fail",
