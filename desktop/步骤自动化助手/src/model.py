@@ -67,6 +67,7 @@ COMMON_DEFAULTS = {
     "capture_orig": "",         # 兼容旧字段：日志里的原始粘贴截图
     "capture_box": [],          # 框选区域在原图中的像素坐标
     "capture_image_size": [],   # 原始粘贴截图的像素尺寸
+    "recorded_anchor": [],      # 录制步骤原始落点 [cx, cy, 原屏宽, 原屏高]，回放时局部查找
     "click_rx": 0.5,            # 点击点相对框选区域的横向比例（0~1）
     "click_ry": 0.5,            # 点击点相对框选区域的纵向比例（0~1）
     "click_action": "left_click",  # 鼠标动作：left_click / double_click / right_click / move_only

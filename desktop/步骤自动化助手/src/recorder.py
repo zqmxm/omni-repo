@@ -261,6 +261,9 @@ def build_template(
         "capture_orig": "",
         "capture_box": [x0, y0, x1, y1],
         "capture_image_size": [iw, ih],
+        # 录制步骤有明确的原始屏幕落点：回放时只在该位置附近查找，
+        # 避免同样的图标/壁纸在全屏其它地方被误匹配。
+        "recorded_anchor": [cx, cy, iw, ih],
         "click_rx": min(1.0, max(0.0, (cx - x0) / max(1, x1 - x0))),
         "click_ry": min(1.0, max(0.0, (cy - y0) / max(1, y1 - y0))),
     }
@@ -435,10 +438,13 @@ class ScreenRecorder:
     TEMPLATE_HALF = 64     # 模板半宽（物理像素），200% 缩放下约 64x64 逻辑像素
     MAX_VIDEO_WIDTH = 1280
 
-    def __init__(self, task_dir: Path, status_cb=None, stop_hotkey_cb=None):
+    def __init__(self, task_dir: Path, status_cb=None, stop_hotkey_cb=None,
+                 exclude_rects: list[tuple[int, int, int, int]] | None = None):
         self.task_dir = Path(task_dir)
         self.status_cb = status_cb
         self.stop_hotkey_cb = stop_hotkey_cb
+        # 需要从录制画面中遮除的界面矩形（例如「录制中」浮窗），单位为屏幕物理像素
+        self.exclude_rects: list[tuple[int, int, int, int]] = list(exclude_rects or [])
         self._stop_event = threading.Event()
         self._events: list[dict] = []
         self._frames: dict[int, Image.Image] = {}
@@ -527,6 +533,38 @@ class ScreenRecorder:
             self._hook_handles = []
 
     # ---------- 抓屏与视频 ----------
+    def _in_exclude(self, x: int, y: int) -> bool:
+        """判断点击是否落在录制浮窗等需要忽略的界面矩形内。"""
+        for x0, y0, x1, y1 in self.exclude_rects:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return True
+        return False
+
+    def _clean_frame(self, img: Image.Image) -> Image.Image:
+        """把录制浮窗所在矩形用相邻画面补掉，避免红条被录进模板/上下文/视频。"""
+        if not self.exclude_rects:
+            return img
+        try:
+            arr = np.array(img)
+            ih, iw = arr.shape[:2]
+            for x0, y0, x1, y1 in self.exclude_rects:
+                x0, y0 = max(0, int(x0)), max(0, int(y0))
+                x1, y1 = min(iw, int(x1)), min(ih, int(y1))
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                h = y1 - y0
+                # 优先复制矩形正下方同高度的一条画面；放不下则复制正上方一条
+                if y1 + h <= ih:
+                    arr[y0:y1, x0:x1] = arr[y1:y1 + h, x0:x1]
+                elif y0 - h >= 0:
+                    arr[y0:y1, x0:x1] = arr[y0 - h:y0, x0:x1]
+                else:
+                    row = arr[min(ih - 1, y1), x0:x1]
+                    arr[y0:y1, x0:x1] = row[None, :, :]
+            return Image.fromarray(arr)
+        except Exception:
+            return img
+
     def _capture_thread(self):
         rec_dir = self.task_dir / "recordings"
         rec_dir.mkdir(parents=True, exist_ok=True)
@@ -538,7 +576,8 @@ class ScreenRecorder:
             while not self._stop_event.is_set():
                 t0 = time.perf_counter()
                 try:
-                    img = ImageGrab.grab(all_screens=True).convert("RGB")
+                    img = self._clean_frame(
+                        ImageGrab.grab(all_screens=True).convert("RGB"))
                 except Exception:
                     time.sleep(interval)
                     continue
@@ -674,6 +713,9 @@ class ScreenRecorder:
                 self._append_event({"t": t, "kind": "text", "text": text, "source": "typed"})
 
     def _on_mouse(self, msg: int, x: int, y: int, t: float):
+        # 点「停止并生成步骤」浮窗等自身界面不应生成回放步骤
+        if self._in_exclude(x, y):
+            return
         if msg == WM_LBUTTONDOWN:
             # 双击合并：0.45 秒内同一位置附近再按一次左键
             if self._last_click and self._last_click[0] == "click" and \

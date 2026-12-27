@@ -32,7 +32,7 @@ from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder
 
-APP_TITLE = "步骤自动化助手 v1.2.0"
+APP_TITLE = "步骤自动化助手 v1.2.1"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -41,7 +41,7 @@ TIPS = (
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
-    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传，点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；视频保存在 tasks/recordings/。\n"
+    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（右上角录制浮窗不进画面、不生成步骤），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
 )
 
 
@@ -938,6 +938,10 @@ class App:
         self._start_t = time.perf_counter()
         self.root.after(120, self._begin_rec_capture)
         self._show_rec_bar()
+        # 录制浮窗位置告知录制器：画面中遮除、浮窗内的点击不生成步骤
+        rect = getattr(self, "rec_bar_rect", None)
+        if rect:
+            rec.exclude_rects = [rect]
 
     def _begin_rec_capture(self):
         rec = getattr(self, "recorder", None)
@@ -958,7 +962,6 @@ class App:
         bar = Toplevel(self.root)
         bar.title("录制中")
         bar.attributes("-topmost", True)
-        bar.geometry("+1340+24")
         bar.configure(bg="#c0392b")
         lbl = Label(bar, text="● 录制中 00:00｜已捕获 0 个动作",
                     fg="white", bg="#c0392b", font=("Microsoft YaHei", 10, "bold"),
@@ -968,6 +971,19 @@ class App:
                       fg="#c0392b", bg="white", font=("Microsoft YaHei", 9, "bold"),
                       padx=8, pady=6)
         stop.pack(side=LEFT, padx=10, pady=6)
+        bar.update_idletasks()
+        # 放到屏幕右上角，尽量不压住桌面图标；Tk 在 DPI 感知下使用物理像素
+        sw = max(1, self.root.winfo_screenwidth())
+        bx = max(8, sw - bar.winfo_width() - 24)
+        bar.geometry(f"+{bx}+16")
+        bar.update_idletasks()
+        self.rec_bar_rect = (
+            max(0, bar.winfo_rootx() - 8),
+            max(0, bar.winfo_rooty() - 8),
+            bar.winfo_rootx() + bar.winfo_width() + 8,
+            bar.winfo_rooty() + bar.winfo_height() + 8,
+        )
+        self.rec_bar_rect = None
         self.rec_bar, self.rec_status_lbl, self.rec_stop_btn = bar, lbl, stop
         self._tick_rec_bar()
 
@@ -1007,6 +1023,7 @@ class App:
         self.rec_bar = None
         self.rec_status_lbl = None
         self.rec_stop_btn = None
+        self.rec_bar_rect = None
 
     def stop_recording(self):
         if not self.recording:

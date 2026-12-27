@@ -437,13 +437,24 @@ class Executor:
 
     def _find_candidates(self, tpl: np.ndarray, screen: np.ndarray, confidence: float,
                          diag: list | None = None, max_per_scale: int = 4,
-                         max_total: int = 14) -> list[dict]:
+                         max_total: int = 14,
+                         roi: tuple[int, int, int, int] | None = None) -> list[dict]:
         """多尺度搜索所有可能的候选位置（不再只取单个最高分，避免相似邻居抢赢）。
 
         每个尺度用非极大值抑制取前 max_per_scale 个 >= confidence 的峰值，
         跨尺度去重后按匹配分排序返回。每个候选用左上角 + 缩放尺寸表示，
         便于后续对「框选区域 + 周围上下文」做识图复核。
+        传入 roi=(x0,y0,x1,y1) 时只在该区域内查找（录制步骤用原落点附近区域）。
         """
+        ox, oy = 0, 0
+        if roi is not None:
+            rx0, ry0, rx1, ry1 = [int(v) for v in roi]
+            sh0, sw0 = screen.shape[:2]
+            rx0, ry0 = max(0, rx0), max(0, ry0)
+            rx1, ry1 = min(sw0, rx1), min(sh0, ry1)
+            if rx1 - rx0 >= 8 and ry1 - ry0 >= 8:
+                screen = screen[ry0:ry1, rx0:rx1]
+                ox, oy = rx0, ry0
         th, tw = tpl.shape[:2]
         sh, sw = screen.shape[:2]
         ratios = [1.0]
@@ -474,9 +485,10 @@ class Executor:
                 if val < confidence:
                     break
                 x, y = loc
+                ax, ay = int(x) + ox, int(y) + oy
                 all_cands.append({
-                    "score": float(val), "scale": r, "left": int(x), "top": int(y),
-                    "nw": nw, "nh": nh, "cx": x + nw / 2.0, "cy": y + nh / 2.0,
+                    "score": float(val), "scale": r, "left": ax, "top": ay,
+                    "nw": nw, "nh": nh, "cx": ax + nw / 2.0, "cy": ay + nh / 2.0,
                 })
                 # 抑制该峰值附近区域，继续找下一个不同位置
                 rx = max(6, nw // 3)
@@ -604,6 +616,29 @@ class Executor:
             "reason": "；".join(reasons) if reasons else "识图复核通过",
         }
 
+    @staticmethod
+    def _recorded_roi(step: dict, sw: int, sh: int,
+                      tw: int, th: int) -> tuple[int, int, int, int] | None:
+        """录制步骤：按录制时的落点比例换算到当前屏幕，只在附近区域找目标。
+
+        桌面壁纸、图标在其它位置可能高度相似；限定在原落点附近可避免
+        全屏误匹配到别的相似元素，同时允许窗口小范围移动。
+        """
+        anchor = step.get("recorded_anchor") or []
+        if len(anchor) != 4:
+            return None
+        try:
+            cx, cy, iw, ih = [float(v) for v in anchor]
+            if iw <= 0 or ih <= 0:
+                return None
+            ex = cx * sw / iw
+            ey = cy * sh / ih
+            margin = max(96, int(1.5 * max(tw, th)))
+            return (int(ex - margin - tw / 2), int(ey - margin - th / 2),
+                    int(ex + margin + tw / 2), int(ey + margin + th / 2))
+        except (TypeError, ValueError):
+            return None
+
     def _click_image(self, step: dict, idx: int = 0) -> StepResult:
         rel = str(step.get("template", ""))
         tpl = self.resolve_template(rel)
@@ -640,18 +675,20 @@ class Executor:
         ctx_img = cv2.imread(str(ctx_path), cv2.IMREAD_COLOR) if ctx_path.exists() else None
         pad = context_pad((tw, th))
         verify_mode = "模板+周围上下文+落点特征+ORB" if ctx_img is not None else "模板+落点局部+ORB（旧任务）"
+        roi = self._recorded_roi(step, sw, sh, tw, th)
+        roi_desc = f"，搜索范围=录制落点附近{roi}" if roi else ""
         header = (
             f"第 {idx} 步 · 图片鼠标动作参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
             f"鼠标动作={click_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒，"
-            f"识图复核={'开启(' + verify_mode + ')' if verify_enabled else '关闭'}"
+            f"识图复核={'开启(' + verify_mode + ')' if verify_enabled else '关闭'}{roi_desc}"
         )
         self._log("DEBUG", header)
         self._event("action_click_start", f"第 {idx} 步 · 准备按截图执行「{click_desc}」：{rel}",
                     extra={"template": rel, "template_size": [tw, th], "screen_size": [sw, sh],
                            "confidence": confidence, "retries": retries,
                            "image_verify": verify_enabled, "verify_mode": verify_mode if verify_enabled else "关闭",
-                           "has_context": ctx_img is not None,
+                           "has_context": ctx_img is not None, "recorded_roi": roi,
                            "click_action": click_action, "click_desc": click_desc,
                            "double_click": click_action == "double_click",
                            "click_ratio": [rx, ry], "wait_after": wait_after})
@@ -664,7 +701,7 @@ class Executor:
         for attempt in range(1, retries + 1):
             diag: list = []
             try:
-                candidates = self._find_candidates(tpl_img, screen_bgr, confidence, diag)
+                candidates = self._find_candidates(tpl_img, screen_bgr, confidence, diag, roi=roi)
                 checked = []
                 for cand in candidates:
                     v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
@@ -774,6 +811,12 @@ class Executor:
             "③页面/图标是否变化，请重新截图并框选得更贴近目标本身（能带上少量周围参照更好）；"
             "④若只是识图复核过严，可在「识图复核」处取消勾选，或把「置信度」调低到 0.6~0.7。"
         )
+        if roi is not None:
+            advice = (
+                "这是录制生成的步骤，只在录制时的原位置附近查找（避免点到别的相似图标）。"
+                "该位置画面已与录制时不同，常见原因是录制结束后桌面新增/移动了图标或窗口，"
+                "或目标窗口已关闭。请恢复录制时的界面后重跑，或删掉该步重新录制/重新框选。"
+            )
         self._log("ERROR", f"第 {idx} 步 · 图片匹配失败（重试 {retries} 次）：{last_err}\n{advice}")
         shot = self._shot(f"第{idx}步匹配失败现场")
         self._event("action_click_fail",
