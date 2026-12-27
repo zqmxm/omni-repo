@@ -12,11 +12,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QSettings, QThread, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QPainter
+from PySide6.QtCore import Qt, QSettings, QThread, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QSizePolicy,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -58,7 +57,7 @@ from http_client import CancelToken, CanceledError
 from urlkit import is_m3u8
 
 APP_TITLE = "一键视频下载电脑版"
-APP_VERSION = "1.0.22"
+APP_VERSION = "1.0.21"
 SETTINGS_ORG = "zqmxm"
 SETTINGS_APP = APP_TITLE
 MAX_PARALLEL = 3          # 同时下载的最大链接数
@@ -107,108 +106,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
 
 
-class _LineNumberArea(QWidget):
-    """网址输入框左侧的序号栏。"""
-
-    def __init__(self, editor: "UrlPlainTextEdit"):
-        super().__init__(editor)
-        self._editor = editor
-
-    def paintEvent(self, event) -> None:
-        self._editor.paint_line_numbers()
-
-
 class UrlPlainTextEdit(QPlainTextEdit):
-    """网址输入框：左侧显示序号，粘贴一条后自动换到下一行，连续粘贴多条不用按回车。"""
-
-    MIN_VISIBLE_LINES = 3
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._line_no = _LineNumberArea(self)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.blockCountChanged.connect(self._update_line_number_width)
-        self.updateRequest.connect(self._update_line_number_area)
-        self.cursorPositionChanged.connect(self._line_no.update)
-        self._update_line_number_width()
-
-    def _three_line_height(self) -> int:
-        # 3 行正文 + 上下内边距；留足高度以兼容高 DPI / 大字体，确保 3 条完整露出
-        return max(100, self.fontMetrics().lineSpacing() * self.MIN_VISIBLE_LINES + 30)
-
-    def sizeHint(self) -> QSize:
-        size = super().sizeHint()
-        line_height = self.fontMetrics().lineSpacing()
-        content_h = max(
-            self._three_line_height(),
-            line_height * max(self.MIN_VISIBLE_LINES, self.blockCount()) + 30,
-        )
-        size.setHeight(content_h)
-        return size
-
-    def minimumSizeHint(self) -> QSize:
-        size = super().minimumSizeHint()
-        size.setHeight(self._three_line_height())
-        return size
-
-    def _line_number_width(self) -> int:
-        digits = len(str(max(self.MIN_VISIBLE_LINES, self.blockCount())))
-        width = 12 + self.fontMetrics().horizontalAdvance("9") * digits + 10
-        self.setViewportMargins(width, 0, 0, 0)
-        return width
-
-    def _update_line_number_width(self, _new_count: int = 0) -> None:
-        width = self._line_number_width()
-        cr = self.contentsRect()
-        self._line_no.setGeometry(QRect(cr.left(), cr.top(), width, cr.height()))
-        self._line_no.update()
-        self.updateGeometry()
-
-    def _update_line_number_area(self, _rect: QRect, _dy: int) -> None:
-        self._line_no.update()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        cr = self.contentsRect()
-        self._line_no.setGeometry(
-            QRect(cr.left(), cr.top(), self._line_number_width(), cr.height())
-        )
-
-    def paint_line_numbers(self) -> None:
-        painter = QPainter(self._line_no)
-        painter.fillRect(self._line_no.rect(), QColor("#f5f7fa"))
-        painter.setPen(QColor("#aeb8c7"))
-        painter.setFont(self.font())
-        line_height = self.fontMetrics().lineSpacing()
-
-        def draw_number(num: int, top: float, height: float) -> None:
-            if top + height < 0 or top > self._line_no.height():
-                return
-            painter.drawText(
-                QRect(0, int(top), self._line_no.width() - 8, int(height)),
-                Qt.AlignRight | Qt.AlignVCenter,
-                f"{num}.",
-            )
-
-        # 从首个可见块开始，滚动时序号与网址保持同步
-        block = self.firstVisibleBlock()
-        number = block.blockNumber()
-        top = self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
-        bottom = top + self.blockBoundingRect(block).height()
-        while block.isValid() and 0 <= number < self.blockCount():
-            if top > self._line_no.height():
-                break
-            draw_number(number + 1, top, bottom - top)
-            block = block.next()
-            top = bottom
-            bottom = top + self.blockBoundingRect(block).height()
-            number += 1
-        # 补画占位序号，让序号栏铺满整个输入框高度
-        while top <= self._line_no.height() and number < 40:
-            draw_number(number + 1, top, line_height)
-            top += line_height
-            number += 1
-        painter.end()
+    """网址输入框：粘贴一条后自动换到下一行，连续粘贴多条不用按回车。"""
 
     def insertFromMimeData(self, source) -> None:
         pasted = source.text() if source.hasText() else ""
@@ -434,9 +333,10 @@ class MainWindow(QMainWindow):
         self.url_edit.setPlaceholderText(
             "粘贴一条后会自动换到下一行，直接继续粘贴即可：\n"
             "https://www.example.com/watch/1.html\n"
-            "或 https://.../index.m3u8（也可粘贴一堆 .ts 分段）"
+            "或 https://.../index.m3u8\n"
+            "也可粘贴一堆 .ts 分段，自动按序号合并"
         )
-        self.url_edit.setMaximumHeight(200)
+        self.url_edit.setMaximumHeight(150)
         url_layout.addWidget(self.url_edit)
         m3u8_row = QHBoxLayout()
         self.btn_add_m3u8 = QPushButton("＋ 添加 M3U8 链接")

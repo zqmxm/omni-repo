@@ -30,8 +30,9 @@ from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, open_logs_dir
+from recorder import ScreenRecorder
 
-APP_TITLE = "步骤自动化助手 v1.1.9"
+APP_TITLE = "步骤自动化助手 v1.2.0"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -40,6 +41,7 @@ TIPS = (
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
+    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传，点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；视频保存在 tasks/recordings/。\n"
 )
 
 
@@ -72,6 +74,11 @@ class App:
         self.task_dir.mkdir(parents=True, exist_ok=True)
         self.current_index: int | None = None
         self.running = False
+        self.recording = False
+        self.recorder = None
+        self.rec_bar = None
+        self.rec_status_lbl = None
+        self.rec_stop_btn = None
         self.stop_flag = False
         self._editor_vars: dict = {}
         self._selecting = False
@@ -115,11 +122,22 @@ class App:
         ops.pack(fill=X, pady=4)
         for text, cmd in [
             ("保存任务", self.save_task), ("导出任务(zip)", self.export_task),
-            ("导入任务", self.import_task), ("运行", self.run_task), ("停止", self.stop_task),
+            ("导入任务", self.import_task), ("🎥 录制生成步骤", self.start_recording),
+            ("⏹ 停止录制", self.stop_recording),
+            ("运行", self.run_task), ("停止", self.stop_task),
         ]:
-            color = "#27ae60" if text == "运行" else ("#c0392b" if text == "停止" else "#3498db")
-            Button(ops, text=text, command=cmd, fg="white", bg=color,
-                   font=("Microsoft YaHei", 10), padx=10).pack(side=LEFT, padx=4)
+            color = ("#27ae60" if text == "运行" else
+                     "#c0392b" if text == "停止" else
+                     "#8e44ad" if text == "🎥 录制生成步骤" else
+                     "#e67e22" if text == "⏹ 停止录制" else "#3498db")
+            btn = Button(ops, text=text, command=cmd, fg="white", bg=color,
+                         font=("Microsoft YaHei", 10), padx=10)
+            btn.pack(side=LEFT, padx=4)
+            if text == "🎥 录制生成步骤":
+                self.btn_record = btn
+            elif text == "⏹ 停止录制":
+                self.btn_stop_record = btn
+                btn.config(state=DISABLED)
 
         log_header = Frame(bottom)
         log_header.pack(fill=X, pady=(2, 0))
@@ -255,8 +273,8 @@ class App:
 
     def save_and_next_step(self):
         """保存当前步骤后自动跳到下一步；已是最后一步则自动新增一步并跳过去。"""
-        if getattr(self, "running", False):
-            messagebox.showinfo("提示", "任务正在运行，请先停止后再编辑步骤")
+        if getattr(self, "running", False) or getattr(self, "recording", False):
+            messagebox.showinfo("提示", "任务正在运行或录制中，请先停止后再编辑步骤")
             return
         self._commit_editor()
         idx = self.current_index
@@ -480,7 +498,7 @@ class App:
         # 编辑区按钮每次切换步骤都会重建：清掉已销毁的旧按钮，避免运行/结束时配置状态抛 TclError
         self.step_save_btns = [old for old in getattr(self, "step_save_btns", [])
                                if old is not None and old.winfo_exists()]
-        if getattr(self, "running", False):
+        if getattr(self, "running", False) or getattr(self, "recording", False):
             b.config(state=DISABLED)
         self.step_save_btns.append(b)
         self._sync_editor_scroll()
@@ -887,6 +905,192 @@ class App:
             messagebox.showerror("导入失败", friendly_error(e))
             self._log("ERROR", f"导入失败：{friendly_error(e)}")
 
+    # ---------- 录制操作 → 自动生成可编辑步骤 ----------
+    def start_recording(self):
+        self._commit_editor()
+        if self.running:
+            messagebox.showinfo("提示", "任务正在运行，请先停止后再录制")
+            return
+        if self.recording:
+            messagebox.showinfo("提示", "正在录制中，点「⏹ 停止录制」或按 F10 结束")
+            return
+        ok = messagebox.askyesno(
+            "录制生成步骤",
+            "点「是」后本软件会自动最小化，请像平时一样操作电脑：\n"
+            "· 后台同步录制屏幕视频，并记录鼠标单击/双击/右键、输入文字、按键和上传文件夹；\n"
+            "· 操作完成后，点屏幕右上角红色「⏹ 停止并生成步骤」，或按 F10；\n"
+            "· 自动生成的步骤与手工配置完全一致，可逐条修改、增删、调整顺序。\n\n"
+            "现在开始录制吗？",
+        )
+        if not ok:
+            return
+        self.recording = True
+        self._set_buttons_recording(True)
+        self.root.iconify()
+        self._event("ui_record_start", "开始录制操作，已自动最小化窗口避免遮挡", level="OK")
+
+        rec = ScreenRecorder(
+            self.task_dir,
+            status_cb=lambda count: self._update_rec_bar(count=count),
+            stop_hotkey_cb=lambda: self.root.after(0, self.stop_recording),
+        )
+        self.recorder = rec
+        self._start_t = time.perf_counter()
+        self.root.after(120, self._begin_rec_capture)
+        self._show_rec_bar()
+
+    def _begin_rec_capture(self):
+        rec = getattr(self, "recorder", None)
+        if rec is None or not self.recording:
+            return
+        try:
+            rec.start()
+        except Exception as e:
+            self.recording = False
+            self._set_buttons_recording(False)
+            self._destroy_rec_bar()
+            self._restore_window()
+            messagebox.showerror("录制失败", friendly_error(e))
+            self._log("ERROR", f"录制启动失败：{friendly_error(e)}", detail=traceback.format_exc())
+
+    def _show_rec_bar(self):
+        self._destroy_rec_bar()
+        bar = Toplevel(self.root)
+        bar.title("录制中")
+        bar.attributes("-topmost", True)
+        bar.geometry("+1340+24")
+        bar.configure(bg="#c0392b")
+        lbl = Label(bar, text="● 录制中 00:00｜已捕获 0 个动作",
+                    fg="white", bg="#c0392b", font=("Microsoft YaHei", 10, "bold"),
+                    padx=12, pady=8)
+        lbl.pack(side=LEFT)
+        stop = Button(bar, text="⏹ 停止并生成步骤", command=self.stop_recording,
+                      fg="#c0392b", bg="white", font=("Microsoft YaHei", 9, "bold"),
+                      padx=8, pady=6)
+        stop.pack(side=LEFT, padx=10, pady=6)
+        self.rec_bar, self.rec_status_lbl, self.rec_stop_btn = bar, lbl, stop
+        self._tick_rec_bar()
+
+    def _tick_rec_bar(self):
+        if not self.recording or not getattr(self, "rec_bar", None):
+            return
+        try:
+            sec = int(time.perf_counter() - getattr(self, "_start_t", time.perf_counter()))
+            count = len(getattr(self.recorder, "_events", [])) if self.recorder else 0
+            if self.rec_status_lbl and self.rec_status_lbl.winfo_exists():
+                self.rec_status_lbl.config(
+                    text=f"● 录制中 {sec // 60:02d}:{sec % 60:02d}｜已捕获 {count} 个动作")
+            self.root.after(500, self._tick_rec_bar)
+        except Exception:
+            pass
+
+    def _update_rec_bar(self, count: int | None = None):
+        if not self.recording or not getattr(self, "rec_status_lbl", None):
+            return
+        try:
+            if self.rec_status_lbl.winfo_exists():
+                sec = int(time.perf_counter() - getattr(self, "_start_t", time.perf_counter()))
+                c = count if count is not None else (
+                    len(self.recorder._events) if self.recorder else 0)
+                self.rec_status_lbl.config(
+                    text=f"● 录制中 {sec // 60:02d}:{sec % 60:02d}｜已捕获 {c} 个动作")
+        except Exception:
+            pass
+
+    def _destroy_rec_bar(self):
+        bar = getattr(self, "rec_bar", None)
+        if bar is not None:
+            try:
+                bar.destroy()
+            except Exception:
+                pass
+        self.rec_bar = None
+        self.rec_status_lbl = None
+        self.rec_stop_btn = None
+
+    def stop_recording(self):
+        if not self.recording:
+            return
+        self.recording = False
+        if self.rec_stop_btn is not None:
+            try:
+                self.rec_stop_btn.config(state=DISABLED, text="正在生成步骤…")
+            except Exception:
+                pass
+        if self.rec_status_lbl is not None:
+            try:
+                self.rec_status_lbl.config(text="● 正在生成可编辑步骤，请稍候…")
+            except Exception:
+                pass
+        rec = self.recorder
+        self._set_buttons_recording(False)
+
+        def worker():
+            steps, video_path = ([], None)
+            try:
+                if rec is not None:
+                    steps, video_path = rec.stop()
+            except Exception as e:
+                self.root.after(0, lambda: self._log(
+                    "ERROR", f"录制收尾异常：{friendly_error(e)}", detail=traceback.format_exc()))
+            self.root.after(0, lambda: self._on_recording_done(steps, video_path,
+                                                               rec.error if rec else ""))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_recording_done(self, steps: list[dict], video_path, error: str):
+        self._destroy_rec_bar()
+        self._restore_window()
+        self.recorder = None
+        if error:
+            messagebox.showwarning("录制提示", error)
+            self._log("WARN", error)
+        if not steps:
+            messagebox.showinfo("录制结束", "没有捕获到可生成的动作（点击、输入、按键或上传）。\n"
+                                "如果刚才是先打开了「选择文件」窗口，请重新录制并点一下上传按钮。")
+            self._event("ui_record_done", "录制结束，但未捕获到可生成的动作", level="WARN")
+            return
+        append = messagebox.askyesno(
+            "录制完成",
+            f"已生成 {len(steps)} 个可编辑步骤（已自动配好点击位置图片/动作/文字/文件夹）。\n\n"
+            "选「是」= 追加到当前任务末尾（推荐）；\n"
+            "选「否」= 清空当前步骤，只保留本次生成。\n\n"
+            + (f"录制视频：{video_path}\n" if video_path else ""),
+        )
+        self._commit_editor()
+        if not append:
+            self.task["steps"] = []
+        start_idx = len(self.task["steps"])
+        self.task["steps"].extend(steps)
+        self.current_index = start_idx
+        self._refresh_list()
+        self.listbox.selection_clear(0, END)
+        self.listbox.selection_set(start_idx)
+        self.listbox.see(start_idx)
+        self._show_editor(self.task["steps"][start_idx])
+        self._event("ui_record_done",
+                    f"录制完成：生成 {len(steps)} 个可编辑步骤（{'追加' if append else '替换'}），"
+                    f"视频：{video_path or '未保存'}",
+                    extra={"count": len(steps), "append": append,
+                           "video": str(video_path) if video_path else "",
+                           "steps": steps},
+                    level="OK")
+        messagebox.showinfo("生成成功",
+                            f"已生成 {len(steps)} 个步骤并选中第 {start_idx + 1} 步。\n"
+                            "可在右侧逐条修改动作、文字、上传文件夹、等待时间等，也可删除/调整顺序。\n\n"
+                            f"录制视频保存在：{video_path}")
+
+    def _set_buttons_recording(self, recording: bool):
+        """录制中锁定主界面操作按钮，浮动条负责停止。"""
+        self.btn_add.config(state=DISABLED if recording else NORMAL)
+        self.btn_record.config(state=DISABLED if recording else NORMAL)
+        self.btn_stop_record.config(state=NORMAL if recording else DISABLED)
+        for b in getattr(self, "step_save_btns", []):
+            try:
+                b.config(state=DISABLED if recording else NORMAL)
+            except Exception:
+                continue
+
     # ---------- 运行控制 ----------
     def run_task(self):
         # 关键：运行前先提交当前编辑区，避免刚切换「鼠标动作」却没点「保存此步骤修改」导致仍按旧动作执行
@@ -999,6 +1203,7 @@ class App:
 
     def _set_buttons_running(self, running: bool):
         self.btn_add.config(state=DISABLED if running else NORMAL)
+        self.btn_record.config(state=DISABLED if (running or self.recording) else NORMAL)
         for b in getattr(self, "step_save_btns", []):
             try:
                 b.config(state=DISABLED if running else NORMAL)
@@ -1074,6 +1279,13 @@ class App:
 
     def _on_close(self):
         try:
+            rec = getattr(self, "recorder", None)
+            if rec is not None and rec.recording:
+                try:
+                    rec.stop()
+                except Exception:
+                    pass
+            self._destroy_rec_bar()
             self.runlog.event("session_end", "软件已关闭")
             self.runlog.close()
         finally:
