@@ -35,7 +35,7 @@ from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.7"
+APP_TITLE = "步骤自动化助手 v1.2.8"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -44,7 +44,7 @@ TIPS = (
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
-    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（右上角录制浮窗不进画面、不生成步骤），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法在浏览器搜索框等输入框直接打字也能自动读取；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
+    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法在浏览器搜索框等输入框直接打字也能自动读取；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
 )
 
@@ -1055,7 +1055,7 @@ class App:
             "录制生成步骤",
             "点「是」后本软件会自动最小化，请像平时一样操作电脑：\n"
             "· 后台同步录制屏幕视频，并记录鼠标单击/双击/右键、输入文字、按键和上传文件夹；\n"
-            "· 操作完成后，点屏幕右上角红色「⏹ 停止并生成步骤」，或按 F10；\n"
+            "· 操作完成后，点屏幕左上角红色「⏹ 停止并生成步骤」，或按 F10；\n"
             "· 自动生成的步骤与手工配置完全一致，可逐条修改、增删、调整顺序。\n\n"
             "现在开始录制吗？",
         )
@@ -1110,10 +1110,11 @@ class App:
                       padx=8, pady=6)
         stop.pack(side=LEFT, padx=10, pady=6)
         bar.update_idletasks()
-        # 放到屏幕右上角，尽量不压住桌面图标；Tk 在 DPI 感知下使用物理像素
+        # 放到屏幕左上角：绝不遮挡 Windows 窗口右上角的最小化/最大化/关闭按钮，
+        # 录制时点右上角 X 关闭浏览器等操作可以正常被记录成步骤。
         sw = max(1, self.root.winfo_screenwidth())
-        bx = max(8, sw - bar.winfo_width() - 24)
-        bar.geometry(f"+{bx}+16")
+        bx = 8
+        bar.geometry(f"+{bx}+0")
         bar.update_idletasks()
         try:
             bar.update()
@@ -1121,20 +1122,18 @@ class App:
         except Exception:
             pass
         # 关键：Tk 的 winfo_rooty 在 200% 缩放下与真实物理坐标有偏差，
-        # 会漏掉 Windows 标题栏（含右上角 X 关闭按钮），导致误录成步骤。
-        # 直接用 Win32 GetWindowRect 取真实窗口矩形并外扩。
+        # 会漏掉 Windows 标题栏导致误录浮窗按钮。
+        # 直接用 Win32 GetWindowRect 取真实窗口矩形并外扩；强制贴齐屏幕左上角 x0/y0=0。
         native = win32_window_rect(bar.winfo_id())
         pad = 16
-        # 浮窗贴屏幕右上角，y0 强制从 0 起、x1 到屏幕右缘，
-        # 杜绝标题栏最顶端 1~4 像素或最右侧边缘漏出被录成「点右上角 X」。
+        x0 = 0
         y0 = 0
-        x1 = sw
         if native and native[2] > native[0] and native[3] > native[1]:
-            x0 = max(0, native[0] - pad)
-            y1 = max(native[3] + pad, 200)
+            x1 = min(sw, native[2] + pad)
+            y1 = max(native[3] + pad, 180)
         else:
-            x0 = max(0, bx - pad)
-            y1 = max(200, bar.winfo_rooty() + bar.winfo_height() + pad)
+            x1 = min(sw, bx + bar.winfo_width() + pad)
+            y1 = max(180, bar.winfo_rooty() + bar.winfo_height() + pad)
         self.rec_bar_rect = (x0, y0, x1, y1)
         self.rec_bar, self.rec_status_lbl, self.rec_stop_btn = bar, lbl, stop
         self._tick_rec_bar()
@@ -1202,6 +1201,22 @@ class App:
             except Exception as e:
                 self.root.after(0, lambda: self._log(
                     "ERROR", f"录制收尾异常：{friendly_error(e)}", detail=traceback.format_exc()))
+            if rec is not None:
+                def _record_events_summary(r):
+                    brief = []
+                    for e in list(r._events)[:40]:
+                        item = {"t": round(float(e.get("t", 0)), 2), "kind": e.get("kind")}
+                        for k in ("x", "y", "text", "key", "source", "folder"):
+                            if e.get(k) not in (None, ""):
+                                item[k] = e[k]
+                        brief.append(item)
+                    self._event(
+                        "ui_record_events",
+                        f"录制原始动作明细：捕获 {len(r._events)} 条，"
+                        f"浮窗/自身点击忽略 {len(r._ignored_clicks)} 次",
+                        extra={"events": brief, "ignored": list(r._ignored_clicks)[:30]},
+                        level="DEBUG")
+                self.root.after(0, lambda r=rec: _record_events_summary(r))
             if rec is not None:
                 self.root.after(0, lambda r=rec: self._event(
                     "ui_record_capture_stat",

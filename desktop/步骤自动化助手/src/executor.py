@@ -1235,9 +1235,13 @@ class Executor:
         return StepResult(True, f"已上传 {names[0]}（{mode}）")
 
     def _press_key(self, step: dict) -> StepResult:
-        key = str(step.get("key", "enter")).lower()
+        key = str(step.get("key", "enter")).lower().strip()
         self._log("DEBUG", f"按下按键：{key}")
-        pyautogui.press(key)
+        parts = [p.strip() for p in key.split("+") if p.strip()]
+        if len(parts) > 1:
+            pyautogui.hotkey(*parts)
+        else:
+            pyautogui.press(parts[0] if parts else "enter")
         self._event("action_key", f"按下按键：{key}", extra={"key": key})
         return StepResult(True, f"已按键 {key}")
 

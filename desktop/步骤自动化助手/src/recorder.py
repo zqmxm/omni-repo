@@ -593,6 +593,7 @@ class ScreenRecorder:
         self.exclude_rects: list[tuple[int, int, int, int]] = list(exclude_rects or [])
         self._stop_event = threading.Event()
         self._events: list[dict] = []
+        self._ignored_clicks: list[dict] = []  # 被浮窗/保护带/自身进程过滤的点击，用于排查漏录
         self._frames: dict[int, Image.Image] = {}
         self._frame_seq = 0
         self._jpeg_ring: deque = deque()  # (t, seq, jpeg_bytes)
@@ -617,6 +618,7 @@ class ScreenRecorder:
         self._focus_poll_t = 0.0
         self._ctrl_down = False
         self._shift_down = False
+        self._alt_down = False
         self._dialog_last_text = ""
         self._dialog_since = 0.0
         self.video_path: Path | None = None
@@ -695,13 +697,13 @@ class ScreenRecorder:
         return False
 
     def _in_rec_corner(self, x: int, y: int) -> bool:
-        """录制浮窗是右上角置顶窗口：其覆盖的右上角保护带内点击一律视为操作浮窗。"""
+        """录制浮窗是左上角置顶窗口：仅保护其所在的左上角小带，绝不占用右上角关闭按钮区域。"""
         if not self.exclude_rects:
             return False
         right = max(int(r[2]) for r in self.exclude_rects)
         top = min(int(r[1]) for r in self.exclude_rects)
         bottom = max(int(r[3]) for r in self.exclude_rects)
-        return x >= right - 820 and y >= max(0, top - 20) and y <= bottom + 40
+        return 0 <= x <= right + 16 and y >= max(0, top - 16) and y <= bottom + 24
 
     def _clean_frame(self, img: Image.Image) -> Image.Image:
         """把录制浮窗所在矩形用相邻画面补掉，避免红条被录进模板/上下文/视频。"""
@@ -1000,8 +1002,17 @@ class ScreenRecorder:
 
     def _on_mouse(self, msg: int, x: int, y: int, t: float):
         # 点「停止并生成步骤」浮窗（含标题栏关闭按钮）等自身界面不应生成回放步骤
-        if self._in_exclude(x, y) or self._in_rec_corner(x, y) or \
-                point_pid(x, y) == os.getpid():
+        reason = None
+        if self._in_exclude(x, y):
+            reason = "浮窗排除矩形"
+        elif self._in_rec_corner(x, y):
+            reason = "左上角保护带"
+        elif point_pid(x, y) == os.getpid():
+            reason = "本软件窗口"
+        if reason:
+            with self._lock:
+                if len(self._ignored_clicks) < 60:
+                    self._ignored_clicks.append({"t": round(t, 2), "x": x, "y": y, "reason": reason})
             return
         if msg == WM_LBUTTONDOWN:
             # 双击合并：0.45 秒内同一位置附近再按一次左键
@@ -1038,14 +1049,18 @@ class ScreenRecorder:
                 self._ctrl_down = False
             if vk == VK_SHIFT:
                 self._shift_down = False
+            if vk == VK_MENU:
+                self._alt_down = False
             return
         if vk in (VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN):
             if vk == VK_CONTROL:
                 self._ctrl_down = True
             if vk == VK_SHIFT:
                 self._shift_down = True
+            if vk == VK_MENU:
+                self._alt_down = True
             return
-        if vk == VK_F10 and self.stop_hotkey_cb:
+        if vk == VK_F10 and not self._alt_down and self.stop_hotkey_cb:
             try:
                 self.stop_hotkey_cb()
             except Exception:
@@ -1061,9 +1076,31 @@ class ScreenRecorder:
             return
         if vk in SPECIAL_KEYS:
             self._flush_typed()
-            self._append_event({"t": t, "kind": "key", "key": SPECIAL_KEYS[vk]})
+            key_name = SPECIAL_KEYS[vk]
+            alt = self._alt_down or bool(flags & 0x20)
+            mods = []
+            if alt and self._ctrl_down:
+                mods = ["ctrl", "alt"]
+            elif alt:
+                mods = ["alt"]
+            elif self._ctrl_down:
+                mods = ["ctrl"]
+            # alt+tab 属于系统任务切换，回放会打乱窗口，不生成步骤
+            if not (mods == ["alt"] and key_name == "tab"):
+                full_key = "+".join(mods + [key_name]) if mods else key_name
+                self._append_event({"t": t, "kind": "key", "key": full_key})
             return
         ch = vk_to_char(vk, self._shift_down)
+        if ch and (self._ctrl_down or self._alt_down):
+            # Ctrl+W / Alt+N 等窗口与浏览器快捷键：记成组合键，不能当成普通文字输入
+            self._flush_typed()
+            mods = []
+            if self._ctrl_down:
+                mods.append("ctrl")
+            if self._alt_down or (flags & 0x20):
+                mods.append("alt")
+            self._append_event({"t": t, "kind": "key", "key": "+".join(mods + [ch.lower()])})
+            return
         if ch:
             if not self._typed_chars:
                 self._typed_last_t = t
