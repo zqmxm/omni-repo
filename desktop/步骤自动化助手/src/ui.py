@@ -33,7 +33,7 @@ from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.3"
+APP_TITLE = "步骤自动化助手 v1.2.4"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -43,7 +43,7 @@ TIPS = (
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
     "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（右上角录制浮窗不进画面、不生成步骤），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
-    "8. 每轮不同输入：点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列出每轮该输入什么），填好保存后点「📥 导入输入表格」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入。\n"
+    "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
 )
 
 
@@ -451,8 +451,9 @@ class App:
         self.input_sheet_lbl.pack(padx=16, pady=1, anchor=W)
         self._refresh_input_sheet_status()
         Label(self.editor,
-              text="　每次循环不同输入：点「生成输入表格」导出 xlsx，按表内提示填写第几次循环输入什么，"
-                   "保存后点「导入输入表格」；留空 = 沿用本步默认输入内容。",
+              text="　每次循环不同输入：无需先填默认输入，直接点「生成输入表格」导出 xlsx，"
+                   "照表填写第几次循环分别输入什么；保存后点「导入输入表格」或直接运行均生效；"
+                   "留空 = 沿用本步默认输入内容（默认也空则不输入）。",
               wraplength=540, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
         # ===== 4. 上传文件夹 =====
@@ -951,31 +952,49 @@ class App:
         except Exception:
             return
         if not self.input_overrides:
-            lbl.config(text="当前：未导入输入表格（每轮使用步骤默认输入）", fg="#7f8c8d")
+            if self.input_sheet_path and Path(self.input_sheet_path).is_file():
+                lbl.config(text=f"当前：已生成并关联 {Path(self.input_sheet_path).name}｜"
+                                "尚未填写输入内容，照表填好保存后点「导入输入表格」或直接「运行」",
+                           fg="#856404")
+            else:
+                lbl.config(text="当前：未导入输入表格（每轮使用步骤默认输入）", fg="#7f8c8d")
         else:
             name = Path(self.input_sheet_path).name if self.input_sheet_path else "已导入表格"
             lbl.config(text=f"当前：已导入 {name}｜{input_sheet_mod.summarize_overrides(self.input_overrides)}",
                        fg="#16a085")
 
-    def _load_input_sheet(self, path: str | Path):
-        overrides = input_sheet_mod.read_input_sheet(path)
+    def _load_input_sheet(self, path: str | Path, allow_empty: bool = False, quiet: bool = False):
+        overrides = input_sheet_mod.read_input_sheet(path, allow_empty=allow_empty)
         self.input_overrides = overrides
         self.input_sheet_path = str(Path(path).resolve())
         self.task["input_sheet"] = self.input_sheet_path
         summary = input_sheet_mod.summarize_overrides(overrides)
         self._refresh_input_sheet_status()
-        self._event("ui_import_input_sheet", f"已导入输入内容表格：{path}（{summary}）",
-                    extra={"path": str(path), "overrides": overrides}, level="OK")
-        self._log("INFO", f"已导入多轮输入内容表格：{Path(path).name}（{summary}）")
+        if not quiet:
+            self._event("ui_import_input_sheet", f"已导入输入内容表格：{path}（{summary}）",
+                        extra={"path": str(path), "overrides": overrides}, level="OK")
+            self._log("INFO", f"已导入多轮输入内容表格：{Path(path).name}（{summary}）")
+
+    def _sync_input_sheet(self):
+        """运行时重新读取已关联表格，用户填好保存后不必再手动点「导入」。"""
+        path = self.input_sheet_path or self.task.get("input_sheet", "")
+        if not path:
+            return
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.task_dir / p
+        if not p.is_file():
+            return
+        try:
+            self._load_input_sheet(p, allow_empty=True, quiet=True)
+        except Exception as e:
+            self._log("WARN", f"关联的输入表格读取失败，沿用当前设置：{friendly_error(e)}")
 
     def generate_input_sheet(self):
         if self.running or self.recording:
             messagebox.showinfo("提示", "请先停止运行或录制后再操作输入表格")
             return
         self._commit_editor()
-        if not input_sheet_mod.input_steps(self.task):
-            messagebox.showinfo("提示", "请先在至少一个步骤的「输入内容」里填好默认内容，再生成输入表格")
-            return
         loops = max(0, int(self.var_loops.get()))
         safe_name = "".join(ch for ch in (self.var_name.get().strip() or "我的任务")
                             if ch not in '\\/:*?"<>|') or "我的任务"
@@ -988,15 +1007,17 @@ class App:
             return
         try:
             p = input_sheet_mod.generate_input_sheet(self.task, path, loops=loops)
-            self._load_input_sheet(p)
+            self._load_input_sheet(p, allow_empty=True, quiet=True)
             self._event("ui_generate_input_sheet", f"已生成并关联输入内容表格：{p}",
                         extra={"path": str(p), "loops": loops}, level="OK")
+            self._log("INFO", f"已生成多轮输入内容表格：{p.name}（直接照表填写即可，无需先在软件里填默认输入）")
             messagebox.showinfo(
                 "输入表格已生成",
                 f"已生成并自动关联：{p.name}\n\n"
-                "请在表格里按「循环次数」逐行填写每轮要输入的内容，保存后点"
-                "「📥 导入输入表格(xlsx)」刷新；留空 = 沿用该步骤默认输入。\n"
-                "也可以直接点「运行」，本软件会按表格对应行分轮输入。")
+                "表格已列出任务里的全部步骤：每行对应 1 次循环，每列对应第 N 步。\n"
+                "照着表格填写「第几次循环、这一步分别输入什么」，保存后点"
+                "「📥 导入输入表格(xlsx)」刷新，也可以直接点「运行」，本软件会自动读取表格按行分轮输入。\n"
+                "留空 = 沿用该步骤默认输入内容（默认也空则该步不输入）。")
         except Exception as e:
             messagebox.showerror("生成表格失败", friendly_error(e))
             self._log("ERROR", f"生成输入表格失败：{friendly_error(e)}")
@@ -1226,6 +1247,8 @@ class App:
     def run_task(self):
         # 关键：运行前先提交当前编辑区，避免刚切换「鼠标动作」却没点「保存此步骤修改」导致仍按旧动作执行
         self._commit_editor()
+        # 已生成/关联的输入表格：重新读取最新填写内容，填完保存直接运行即可生效
+        self._sync_input_sheet()
         if self.running:
             messagebox.showinfo("提示", "任务正在运行")
             return

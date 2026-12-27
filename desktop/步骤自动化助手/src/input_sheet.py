@@ -3,10 +3,12 @@
 表格按「循环次数 × 步骤」组织：
   第 1 行：标题
   第 2 行：填写说明
-  第 3 行：表头（循环次数 | 第N步 · 输入内容 ...）
-  第 4 行起：第 1 次循环、第 2 次循环……每行填该轮要粘贴的内容
+  第 3 行：表头（循环次数 | 第1步 · 输入内容 | 第2步 · 输入内容 ...）
+  第 4 行起：第 1 次循环、第 2 次循环……每行填该轮该步要粘贴的内容
 
-空单元格 = 沿用该步骤在界面上设置的默认输入内容；
+无需先在软件里填默认输入内容：即使全是空白步骤也能直接生成表格，
+用户照着表格逐行填写「第几次循环分别输入什么」即可。
+空单元格 = 沿用该步骤在界面上设置的默认输入内容（默认为空则该步不输入）；
 循环次数超出表格行数时，按表格行数循环取行（便于 0=无限循环）。
 """
 from __future__ import annotations
@@ -28,16 +30,16 @@ STEP_COL_RE = re.compile(r"第\s*(\d+)\s*步")
 
 
 def input_steps(task: dict) -> list[tuple[int, dict]]:
-    """返回配置了「输入内容」的步骤列表 [(步骤序号 1-based, step)]。"""
-    return [(i, s) for i, s in enumerate(task.get("steps", []), start=1)
-            if str(s.get("text", "") or "").strip()]
+    """返回任务里的全部步骤 [(步骤序号 1-based, step)]，空白步骤也包含在内。"""
+    steps = task.get("steps", [])
+    if not steps:
+        return [(1, {})]
+    return [(i, s) for i, s in enumerate(steps, start=1)]
 
 
 def generate_input_sheet(task: dict, path: str | Path, loops: int = 1) -> Path:
     """生成带填写说明与示例行的 xlsx 输入表；返回实际文件路径。"""
     cols = input_steps(task)
-    if not cols:
-        raise ValueError("请先在至少一个步骤的「输入内容」里填写默认内容，再生成输入表格")
 
     path = Path(path)
     if path.suffix.lower() != ".xlsx":
@@ -64,9 +66,10 @@ def generate_input_sheet(task: dict, path: str | Path, loops: int = 1) -> Path:
     ws.row_dimensions[TITLE_ROW].height = 28
 
     note = (
-        "填写说明：每行对应 1 次循环，每列对应任务中一个已设置「输入内容」的步骤。"
-        "在对应单元格里填该轮要粘贴的文字（支持中文、符号、长文本）；"
-        "留空 = 沿用该步骤在软件里设置的默认输入内容。"
+        "填写说明：每行对应 1 次循环（第 1 行=第 1 次循环），每列对应任务中的第 N 步。"
+        "照着表格在单元格里填「这一次循环、这一步要粘贴的内容」（支持中文、符号、长文本）；"
+        "留空 = 沿用该步骤在软件里设置的默认输入内容（默认也空则该步不输入）。"
+        "填好保存后，点软件里的「📥 导入输入表格」或直接点「运行」即可生效。"
         + ("循环次数为 0（无限）时，超出本表行数后自动回到第 1 行循环使用。"
            if int(loops or 0) <= 0 else "")
     )
@@ -123,7 +126,7 @@ def _cell_to_text(value) -> str:
     return str(value).strip()
 
 
-def read_input_sheet(path: str | Path) -> dict[int, dict[int, str]]:
+def read_input_sheet(path: str | Path, allow_empty: bool = False) -> dict[int, dict[int, str]]:
     """读取 xlsx，返回 {循环次数(1-based): {步骤序号(1-based): 输入文本}}。"""
     path = Path(path)
     if not path.is_file():
@@ -173,7 +176,7 @@ def read_input_sheet(path: str | Path) -> dict[int, dict[int, str]]:
                             mapping[step_no] = text
                 if mapping:
                     result[loop_no] = mapping
-        if not result:
+        if not result and not allow_empty:
             raise ValueError("表格里没有读到任何输入内容，请至少在一条数据行里填写内容后保存")
         return result
     finally:

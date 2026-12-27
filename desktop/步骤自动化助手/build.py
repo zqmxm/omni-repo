@@ -77,6 +77,7 @@ def main() -> int:
         "--hidden-import", "numpy",
         "--hidden-import", "tkinter",
         "--hidden-import", "runlog",
+        "--hidden-import", "input_sheet",
         "--hidden-import", "openpyxl",
         str(ENTRY),
     ]
