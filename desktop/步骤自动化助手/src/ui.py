@@ -33,7 +33,7 @@ from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.4"
+APP_TITLE = "步骤自动化助手 v1.2.5"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -1185,6 +1185,12 @@ class App:
             except Exception as e:
                 self.root.after(0, lambda: self._log(
                     "ERROR", f"录制收尾异常：{friendly_error(e)}", detail=traceback.format_exc()))
+            if rec is not None:
+                self.root.after(0, lambda r=rec: self._event(
+                    "ui_record_capture_stat",
+                    f"录制抓屏统计：共 {r._frame_seq} 帧，抓屏异常 {r._capture_errors} 次",
+                    extra={"frames": r._frame_seq, "errors": r._capture_errors},
+                    level="DEBUG" if r._capture_errors == 0 else "WARN"))
             self.root.after(0, lambda: self._on_recording_done(steps, video_path,
                                                                rec.error if rec else ""))
 

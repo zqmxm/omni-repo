@@ -451,6 +451,8 @@ class ScreenRecorder:
         self._frame_seq = 0
         self._jpeg_ring: deque = deque()  # (t, seq, jpeg_bytes)
         self._lock = threading.Lock()
+        self._grab_lock = threading.Lock()  # 抓屏串行化，避免与视频线程竞争 ImageGrab
+        self._capture_errors = 0
         self._event_q: queue.Queue = queue.Queue()
         self._threads: list[threading.Thread] = []
         self._hook_handles: list[int] = []
@@ -565,6 +567,25 @@ class ScreenRecorder:
         except Exception:
             return img
 
+    def _capture_error(self, msg: str):
+        """记录抓屏异常并暴露到界面日志，避免后台线程静默死亡。"""
+        with self._lock:
+            self._capture_errors += 1
+            if self._capture_errors <= 3:
+                self.error = (self.error + "；" if self.error else "") + msg
+
+    def _grab(self) -> Image.Image:
+        """统一抓屏入口：串行化 + 全屏失败自动回退主屏 + 遮除录制浮窗。"""
+        with self._grab_lock:
+            last_err = None
+            for all_screens in (True, False):
+                try:
+                    img = ImageGrab.grab(all_screens=all_screens).convert("RGB")
+                    return self._clean_frame(img)
+                except Exception as e:
+                    last_err = e
+            raise last_err or RuntimeError("屏幕抓取失败")
+
     def _capture_thread(self):
         rec_dir = self.task_dir / "recordings"
         rec_dir.mkdir(parents=True, exist_ok=True)
@@ -576,9 +597,9 @@ class ScreenRecorder:
             while not self._stop_event.is_set():
                 t0 = time.perf_counter()
                 try:
-                    img = self._clean_frame(
-                        ImageGrab.grab(all_screens=True).convert("RGB"))
-                except Exception:
+                    img = self._grab()
+                except Exception as e:
+                    self._capture_error(f"后台抓屏失败：{friendly_msg(e)}")
                     time.sleep(interval)
                     continue
                 rel_t = time.perf_counter() - self._start_t
@@ -591,27 +612,43 @@ class ScreenRecorder:
                     self._jpeg_ring.append((rel_t, seq, jpeg))
                     while self._jpeg_ring and rel_t - self._jpeg_ring[0][0] > self.FRAME_HOLD:
                         self._jpeg_ring.popleft()
-                if writer is None:
-                    w, h = img.size
-                    if w > self.MAX_VIDEO_WIDTH:
-                        h = int(h * self.MAX_VIDEO_WIDTH / w)
-                        w = self.MAX_VIDEO_WIDTH
-                    w -= w % 2
-                    h -= h % 2
-                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                    writer = cv2.VideoWriter(str(video_path), fourcc, float(self.FPS), (w, h))
-                if writer is not None and writer.isOpened():
-                    cv_img = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-                    if cv_img.shape[1] != writer.get(cv2.CAP_PROP_FRAME_WIDTH) or \
-                            cv_img.shape[0] != writer.get(cv2.CAP_PROP_FRAME_HEIGHT):
-                        cv_img = cv2.resize(cv_img, (int(writer.get(3)), int(writer.get(4))))
-                    writer.write(cv_img)
+                try:
+                    if writer is None:
+                        w, h = img.size
+                        if w > self.MAX_VIDEO_WIDTH:
+                            h = int(h * self.MAX_VIDEO_WIDTH / w)
+                            w = self.MAX_VIDEO_WIDTH
+                        w -= w % 2
+                        h -= h % 2
+                        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                        writer = cv2.VideoWriter(str(video_path), fourcc, float(self.FPS), (w, h))
+                        if not writer.isOpened():
+                            self._capture_error("录制视频编码器初始化失败，步骤模板仍会正常生成")
+                    if writer is not None and writer.isOpened():
+                        cv_img = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
+                        if cv_img.shape[1] != writer.get(cv2.CAP_PROP_FRAME_WIDTH) or \
+                                cv_img.shape[0] != writer.get(cv2.CAP_PROP_FRAME_HEIGHT):
+                            cv_img = cv2.resize(cv_img, (int(writer.get(3)), int(writer.get(4))))
+                        writer.write(cv_img)
+                except Exception as e:
+                    self._capture_error(f"写入录制视频失败：{friendly_msg(e)}")
+                    try:
+                        if writer is not None:
+                            writer.release()
+                    except Exception:
+                        pass
+                    writer = None
                 dt = time.perf_counter() - t0
                 if dt < interval:
                     time.sleep(interval - dt)
+        except Exception as e:
+            self._capture_error(f"屏幕录制线程异常终止：{friendly_msg(e)}")
         finally:
             if writer is not None:
-                writer.release()
+                try:
+                    writer.release()
+                except Exception:
+                    pass
             if video_path.exists() and video_path.stat().st_size < 1024:
                 try:
                     video_path.unlink()
@@ -636,6 +673,38 @@ class ScreenRecorder:
             return seq, Image.open(io.BytesIO(jpeg)).convert("RGB")
         except Exception:
             return None
+
+    def _fresh_frame_before(self, event_t: float, max_age: float = 0.35) -> tuple[int, Image.Image] | None:
+        """只接受足够新的点击前缓存帧；缓存停住/过期时返回 None，改用实时抓屏。"""
+        with self._lock:
+            cand = None
+            for ft, seq, jpeg in self._jpeg_ring:
+                if ft <= event_t + 0.02:
+                    cand = (ft, seq, jpeg)
+                else:
+                    break
+            if cand is None or (event_t - cand[0]) > max_age:
+                return None
+            _, seq, jpeg = cand
+        try:
+            return seq, Image.open(io.BytesIO(jpeg)).convert("RGB")
+        except Exception:
+            return None
+
+    def _frame_for_click(self, event_t: float) -> tuple[int, Image.Image] | None:
+        """点击取帧：优先新鲜的点击前缓存帧；缓存过期（例如后台停在了桌面）时实时抓当前屏幕。"""
+        fr = self._fresh_frame_before(event_t)
+        if fr is not None:
+            return fr
+        try:
+            img = self._grab()
+            with self._lock:
+                self._frame_seq += 1
+                seq = self._frame_seq
+            return seq, img
+        except Exception as e:
+            self._capture_error(f"点击时实时抓屏失败，回退缓存帧：{friendly_msg(e)}")
+            return self._frame_before(event_t)
 
     def _save_frame(self, seq: int, img: Image.Image) -> int:
         """把帧登记到事件帧表并返回索引。"""
@@ -725,13 +794,13 @@ class ScreenRecorder:
                 self._events[-1]["kind"] = "double_click"
                 self._events[-1]["t"] = t
                 self._events[-1]["x"], self._events[-1]["y"] = x, y
-                fr = self._frame_before(t - 0.12)
+                fr = self._frame_for_click(t - 0.12)
                 if fr:
                     self._events[-1]["frame_index"] = self._save_frame(*fr)
                 self._last_click = ("double_click", t, x, y)
                 return
             self._flush_typed()
-            fr = self._frame_before(t - 0.12)
+            fr = self._frame_for_click(t - 0.12)
             ev = {"t": t, "kind": "click", "x": x, "y": y}
             if fr:
                 ev["frame_index"] = self._save_frame(*fr)
@@ -739,7 +808,7 @@ class ScreenRecorder:
             self._last_click = ("click", t, x, y)
         elif msg == WM_RBUTTONDOWN:
             self._flush_typed()
-            fr = self._frame_before(t - 0.12)
+            fr = self._frame_for_click(t - 0.12)
             ev = {"t": t, "kind": "right_click", "x": x, "y": y}
             if fr:
                 ev["frame_index"] = self._save_frame(*fr)
