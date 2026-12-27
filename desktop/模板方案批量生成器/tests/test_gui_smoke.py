@@ -139,6 +139,25 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertEqual(idlg.selected, ["原文35"])
             win.close()
 
+    def test_small_saved_geometry_is_clamped_and_buttons_not_clipped(self):
+        """旧版保存的 860x700 会挤掉按钮和预览表，恢复时必须钳制为完整可见尺寸。"""
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "old.ini"
+            s1 = QSettings(str(state), QSettings.IniFormat)
+            s1.setValue("windowGeometry", [406, 28, 860, 700])
+            s1.sync()
+
+            win = app_main.MainWindow(QSettings(str(state), QSettings.IniFormat))
+            win.show()
+            self.app.processEvents()
+            self.assertGreaterEqual(win.width(), 940)
+            self.assertGreaterEqual(win.height(), 880)
+            self.assertGreaterEqual(win.preview.height(), 160)
+            self.assertGreaterEqual(win.log_view.height(), 120)
+            self.assertLessEqual(win.start_btn.geometry().bottom(), win.height())
+            self.assertLessEqual(win.log_view.geometry().bottom(), win.height())
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

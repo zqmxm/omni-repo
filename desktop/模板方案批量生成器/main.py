@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt, QSettings, QThread, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
     QTextEdit, QVBoxLayout, QWidget,
 )
@@ -375,9 +375,9 @@ class MainWindow(QWidget):
     def __init__(self, settings: QSettings | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1020, 820)
-        self.setMinimumWidth(860)
-        self.setMinimumHeight(700)
+        self.resize(1080, 920)
+        self.setMinimumWidth(940)
+        self.setMinimumHeight(880)
         self._settings = settings if settings is not None else QSettings("omni-repo", "template-batch-generator")
         self._restore_geometry()
         self.setAcceptDrops(True)
@@ -406,6 +406,9 @@ class MainWindow(QWidget):
         if isinstance(geo, (list, tuple)) and len(geo) == 4:
             try:
                 x, y, w, h = (int(v) for v in geo)
+                # 旧版本可能保存过过小的窗口尺寸，钳制到当前最小尺寸，避免控件被挤出/只露出一半
+                w = max(w, self.minimumWidth())
+                h = max(h, self.minimumHeight())
                 self.resize(w, h)
                 self.move(x, y)
             except (TypeError, ValueError):
@@ -428,6 +431,7 @@ class MainWindow(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(8)
+        root.setSizeConstraint(QLayout.SetMinimumSize)
 
         title = QLabel(APP_NAME)
         title.setObjectName("titleLabel")
@@ -489,9 +493,6 @@ class MainWindow(QWidget):
         h3 = QHBoxLayout()
         h3.addWidget(QLabel("三、输出根目录"))
         h3.addStretch()
-        b_naming = QPushButton("文件夹命名设置")
-        b_naming.clicked.connect(self.edit_folder_naming)
-        h3.addWidget(b_naming)
         v3.addLayout(h3)
         row = QHBoxLayout()
         self.out_edit = QLineEdit()
@@ -504,6 +505,9 @@ class MainWindow(QWidget):
         b_open = QPushButton("打开输出目录")
         b_open.clicked.connect(self.open_output)
         row.addWidget(b_open)
+        b_naming = QPushButton("文件夹命名设置")
+        b_naming.clicked.connect(self.edit_folder_naming)
+        row.addWidget(b_naming)
         v3.addLayout(row)
 
         opts = QGridLayout()
@@ -543,7 +547,7 @@ class MainWindow(QWidget):
         root.addWidget(QLabel("运行日志"))
         self.log_view = QTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(105)
+        self.log_view.setMinimumHeight(120)
         root.addWidget(self.log_view)
 
     def log(self, msg: str):
@@ -907,8 +911,8 @@ class SchemeTable(QTableWidget):
         self.setHorizontalHeaderLabels(["序号", "方案名", "输出文件夹", "规则预览"])
         self.setEditTriggers(QTableWidget.NoEditTriggers)
         self.setSelectionBehavior(QTableWidget.SelectRows)
-        self.setMinimumHeight(130)
-        self.setMaximumHeight(190)
+        self.setMinimumHeight(160)
+        self.setMaximumHeight(240)
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(30)
         hh = self.horizontalHeader()
