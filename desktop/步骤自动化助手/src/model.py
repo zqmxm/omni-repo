@@ -67,6 +67,7 @@ COMMON_DEFAULTS = {
     "capture_box": [],          # 框选区域在原图中的像素坐标
     "capture_image_size": [],   # 原始粘贴截图的像素尺寸
     "recorded_anchor": [],      # 录制步骤原始落点 [cx, cy, 原屏宽, 原屏高]，回放时局部查找
+    "loop_positions": {},       # 按循环次数分别设置的点击位置 {"1": {...}, "2": {...}}
     "click_rx": 0.5,            # 点击点相对框选区域的横向比例（0~1）
     "click_ry": 0.5,            # 点击点相对框选区域的纵向比例（0~1）
     "click_action": "left_click",  # 鼠标动作：left_click / double_click / right_click / move_only
@@ -115,6 +116,11 @@ def step_summary(step: dict) -> str:
         if act == "仅移动":
             act = "移到"
         parts.append(f"{act}:{Path(step['template']).name}({mark})")
+    loops_pos = step.get("loop_positions") or {}
+    if isinstance(loops_pos, dict) and loops_pos:
+        nums = sorted(int(k) for k in loops_pos if str(k).isdigit())
+        if nums:
+            parts.append(f"多轮位置:第{','.join(str(n) for n in nums)}轮")
     if step.get("text"):
         parts.append(f"输入:{str(step['text'])[:16]}")
     if step.get("file_path"):

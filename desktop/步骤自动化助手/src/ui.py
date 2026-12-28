@@ -35,7 +35,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.20"
+APP_TITLE = "步骤自动化助手 v1.2.21"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -46,6 +46,7 @@ TIPS = (
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；点「导出日志/排查包」直接生成桌面 zip，包内首位附「诊断摘要_先看我.txt」自动写明失败原因与处理建议，发助手即可秒定位。\n"
     "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法在浏览器搜索框等输入框直接打字也能自动读取；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
+    "9. 每轮不同点击位置：在「① 鼠标动作位置」点「➕ 添加第 N 次循环位置」，按循环次数分别截图框选（第 1 次点哪里、第 2 次点哪里…）；设置了 N 个位置后，第 N+1 次循环自动回到第 1 个位置依次循环。\n"
 )
 
 
@@ -125,6 +126,7 @@ class App:
         self._editor_vars: dict = {}
         self._selecting = False
         self._capture_evidence = None
+        self._pending_loop_paste = None  # 等待 Ctrl+V 的多轮点击位置轮次
         self.input_sheet_path = ""
         self.input_overrides: dict[int, dict[int, str]] = {}
         self.input_sheet_lbl = None
@@ -439,6 +441,25 @@ class App:
                font=("Microsoft YaHei", 8)).pack(padx=16, pady=1, anchor=W)
         self._update_click_point_label()
 
+        # 多轮不同点击位置：和下面的多轮输入表格一样，按循环次数分别设置
+        pos_box = Frame(self.editor)
+        pos_box.pack(padx=16, pady=(4, 0), anchor=W, fill=X)
+        Label(pos_box, text="　按循环次数分别设置点击位置（第 1 次点哪里、第 2 次点哪里…；设 N 个后第 N+1 次回到第 1 个）",
+              font=("Microsoft YaHei", 8, "bold"), fg="#16a085").pack(anchor=W)
+        self.btn_add_loop_pos = Button(
+            pos_box, text="➕ 添加第 1 次循环位置", command=self._add_loop_position,
+            fg="white", bg="#16a085", font=("Microsoft YaHei", 9, "bold"), padx=8)
+        self.btn_add_loop_pos.pack(anchor=W, pady=(3, 2))
+        self.loop_pos_frame = Frame(pos_box)
+        self.loop_pos_frame.pack(anchor=W, fill=X)
+        self._render_loop_positions(step)
+        Label(pos_box,
+              text="　设置 N 个位置后第 1~N 轮依次使用，第 N+1 轮自动回到第 1 个位置循环（和输入表格一致）；"
+                   "尚未设置时沿用上方默认点击位置。每轮位置先截图（Win+Shift+S）再按 Ctrl+V 框选，"
+                   "鼠标动作和识图复核仍按本步统一设置。",
+              wraplength=540, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
+            anchor=W, pady=(0, 2))
+
         ca = StringVar(value=get_click_action(step))
 
         def _mouse_action_group(parent):
@@ -603,9 +624,129 @@ class App:
                 return cand
         return None
 
-    def _view_click_position(self):
+    # ---------- 按循环次数分别设置点击位置 ----------
+    def _current_step(self):
+        if self.current_index is None or not (0 <= self.current_index < len(self.task["steps"])):
+            return None
+        return self.task["steps"][self.current_index]
+
+    def _next_loop_position_no(self, step):
+        positions = step.get("loop_positions") if isinstance(step.get("loop_positions"), dict) else {}
+        nums = {int(k) for k in positions if str(k).isdigit() and int(k) > 0}
+        if not nums:
+            return 1
+        for n in range(1, max(nums) + 2):
+            if n not in nums:
+                return n
+        return max(nums) + 1
+
+    def _render_loop_positions(self, step=None):
+        frame = getattr(self, "loop_pos_frame", None)
+        add_btn = getattr(self, "btn_add_loop_pos", None)
+        if frame is None:
+            return
+        try:
+            for w in list(frame.winfo_children()):
+                w.destroy()
+        except Exception:
+            return
+        step = step if step is not None else self._current_step()
+        if step is None:
+            return
+        positions = step.get("loop_positions")
+        if not isinstance(positions, dict):
+            positions = {}
+        nums = sorted(int(k) for k in positions if str(k).isdigit() and int(k) > 0)
+        if add_btn is not None:
+            add_btn.config(text=f"➕ 添加第 {self._next_loop_position_no(step)} 次循环位置")
+        for n in nums:
+            pos = positions.get(str(n)) or {}
+            row = Frame(frame)
+            row.pack(anchor=W, fill=X, pady=2)
+            Label(row, text=f"第 {n} 次循环：", font=("Microsoft YaHei", 9, "bold"),
+                  fg="#2980b9").pack(side=LEFT)
+            tpl_name = Path(str(pos.get("template") or "")).name or "未设置"
+            Label(row, text=tpl_name, font=("Microsoft YaHei", 8), fg="#7f8c8d",
+                  width=28, anchor=W).pack(side=LEFT, padx=(2, 4))
+            Button(row, text="📷 框选", command=lambda k=n: self._pick_loop_position(k),
+                   font=("Microsoft YaHei", 8), padx=5).pack(side=LEFT, padx=(0, 3))
+            Button(row, text="👁 查看", command=lambda k=n: self._view_loop_position(k),
+                   font=("Microsoft YaHei", 8), padx=5).pack(side=LEFT, padx=(0, 3))
+            Button(row, text="✕ 删除", command=lambda k=n: self._remove_loop_position(k),
+                   font=("Microsoft YaHei", 8), fg="#c0392b", padx=5).pack(side=LEFT)
+
+    def _add_loop_position(self):
+        self._commit_editor()
+        step = self._current_step()
+        if step is None:
+            return
+        n = self._next_loop_position_no(step)
+        positions = step.get("loop_positions")
+        if not isinstance(positions, dict):
+            positions = {}
+            step["loop_positions"] = positions
+        positions[str(n)] = {"template": "", "click_rx": 0.5, "click_ry": 0.5}
+        self._render_loop_positions(step)
+        self._refresh_list()
+        self._event("ui_add_loop_position", f"已添加「第 {n} 次循环」点击位置，等待截图框选",
+                    extra={"loop_no": n}, level="INFO")
+        img = _clipboard_image()
+        if img is not None:
+            var = StringVar(value="")
+            self._paste_and_select(f"template_loop{n}", var, img=img, loop_no=n)
+        else:
+            self._pending_loop_paste = n
+            messagebox.showinfo(
+                "请截图并按 Ctrl+V",
+                f"已添加「第 {n} 次循环」的点击位置。\n\n"
+                "请先截图（Win+Shift+S / 微信截图），然后回到本窗口按 Ctrl+V 粘贴并框选落点。\n"
+                "（也可以先截好图，再点这一行的「📷 框选」）")
+
+    def _pick_loop_position(self, loop_no):
+        self._commit_editor()
+        step = self._current_step()
+        if step is None:
+            return
+        img = _clipboard_image()
+        if img is None:
+            self._pending_loop_paste = loop_no
+            messagebox.showinfo(
+                "请截图并按 Ctrl+V",
+                f"请先截图（Win+Shift+S），再回到本窗口按 Ctrl+V 为第 {loop_no} 次循环框选点击位置。")
+            return
+        pos = (step.get("loop_positions") or {}).get(str(loop_no)) or {}
+        var = StringVar(value=str(pos.get("template", "") or ""))
+        self._paste_and_select(f"template_loop{loop_no}", var, img=img, loop_no=loop_no)
+
+    def _remove_loop_position(self, loop_no):
+        self._commit_editor()
+        step = self._current_step()
+        if step is None:
+            return
+        positions = step.get("loop_positions")
+        if isinstance(positions, dict):
+            positions.pop(str(loop_no), None)
+        self._render_loop_positions(step)
+        self._refresh_list()
+        self._event("ui_remove_loop_position",
+                    f"已删除「第 {loop_no} 次循环」专属点击位置（该轮沿用默认位置）",
+                    extra={"loop_no": loop_no}, level="INFO")
+
+    def _view_loop_position(self, loop_no):
+        self._view_click_position(loop_no=loop_no)
+
+    def _view_click_position(self, loop_no=None):
         """查看当前步骤：首项固定展示「粘贴的完整原图 + 红框框选区域 + 红十字/黄点落点」。"""
-        rel = str(self._editor_vars["template"].get()).strip() if "template" in self._editor_vars else ""
+        pos = {}
+        if loop_no is not None:
+            pos = ((self._current_step() or {}).get("loop_positions") or {}).get(str(loop_no)) or {}
+            rel = str(pos.get("template", "") or "").strip()
+            if not rel:
+                messagebox.showwarning("没有可查看的图片",
+                                       f"第 {loop_no} 次循环还没设置点击位置，请先截图后按 Ctrl+V 框选")
+                return
+        else:
+            rel = str(self._editor_vars["template"].get()).strip() if "template" in self._editor_vars else ""
         if not rel:
             messagebox.showwarning("没有可查看的图片", "请先截图后按 Ctrl+V 粘贴并框选点击位置")
             return
@@ -616,8 +757,12 @@ class App:
             messagebox.showwarning("图片不存在", f"找不到点击位置图片：\n{p}")
             return
         try:
-            rx = float(self._editor_vars["click_rx"].get()) if "click_rx" in self._editor_vars else 0.5
-            ry = float(self._editor_vars["click_ry"].get()) if "click_ry" in self._editor_vars else 0.5
+            if loop_no is not None:
+                rx = float(pos.get("click_rx", 0.5) or 0.5)
+                ry = float(pos.get("click_ry", 0.5) or 0.5)
+            else:
+                rx = float(self._editor_vars["click_rx"].get()) if "click_rx" in self._editor_vars else 0.5
+                ry = float(self._editor_vars["click_ry"].get()) if "click_ry" in self._editor_vars else 0.5
             tpl = Image.open(p)
             tw, th = tpl.size
             cx, cy = tw * rx, th * ry
@@ -625,18 +770,21 @@ class App:
             bases = [self.task_dir]
             if rl is not None:
                 bases += [rl.dir, rl.shots_dir]
-            step = {}
-            if self.current_index is not None and 0 <= self.current_index < len(self.task["steps"]):
-                step = dict(self.task["steps"][self.current_index])
+            if loop_no is not None:
+                step = dict(pos)
+            else:
+                step = {}
+                if self.current_index is not None and 0 <= self.current_index < len(self.task["steps"]):
+                    step = dict(self.task["steps"][self.current_index])
 
-            def _ev(key):
-                v = self._editor_vars.get(key)
-                return v.get() if hasattr(v, "get") else v
+                def _ev(key):
+                    v = self._editor_vars.get(key)
+                    return v.get() if hasattr(v, "get") else v
 
-            for k in ("capture_marked", "capture_full", "capture_orig",
-                      "capture_box", "capture_image_size"):
-                if k in self._editor_vars:
-                    step[k] = _ev(k)
+                for k in ("capture_marked", "capture_full", "capture_orig",
+                          "capture_box", "capture_image_size"):
+                    if k in self._editor_vars:
+                        step[k] = _ev(k)
             box = step.get("capture_box")
             orig_size = step.get("capture_image_size")
             items = []
@@ -720,7 +868,8 @@ class App:
         top.transient(self.root)
         top.grab_set()
 
-        Label(top, text="点击位置预览：① 为粘贴的完整原图；红框 = 框选区域，红色十字 + 黄点 = 鼠标实际点击位置",
+        Label(top, text=(f"第 {loop_no} 次循环 · " if loop_no else "")
+              + "点击位置预览：① 为粘贴的完整原图；红框 = 框选区域，红色十字 + 黄点 = 鼠标实际点击位置",
               fg="white", bg="#c0392b", font=("Microsoft YaHei", 10), pady=6).pack(fill=X)
 
         container = Frame(top)
@@ -784,6 +933,14 @@ class App:
             return  # 普通文字，放行默认粘贴
         if self.current_index is None:
             return "break"
+        loop_no = getattr(self, "_pending_loop_paste", None)
+        if loop_no is not None:
+            self._pending_loop_paste = None
+            step = self.task["steps"][self.current_index]
+            pos = (step.get("loop_positions") or {}).get(str(loop_no)) or {}
+            var = StringVar(value=str(pos.get("template", "") or ""))
+            self._paste_and_select(f"template_loop{loop_no}", var, img=img, loop_no=loop_no)
+            return "break"
         self._paste_and_select("template", self._editor_vars["template"], img=img)
         return "break"  # 阻止把图片路径当文字粘贴进输入框
 
@@ -796,9 +953,12 @@ class App:
             "image_size": list(img.size),
         }
 
-    def _paste_and_select(self, key: str, var: StringVar, img=None):
-        """把粘贴的截图弹出框选，框选区域保存为运行时要找的模板。"""
-        title = "粘贴截图并框选点击位置"
+    def _paste_and_select(self, key: str, var: StringVar, img=None, loop_no=None):
+        """把粘贴的截图弹出框选，框选区域保存为运行时要找的模板。
+
+        loop_no 不为空时，结果存入当前步骤「第 loop_no 次循环」的专属点击位置。
+        """
+        title = f"粘贴截图并框选第 {loop_no} 次循环点击位置" if loop_no else "粘贴截图并框选点击位置"
         self._capture_evidence = None
         self._selecting = True
         try:
@@ -817,7 +977,10 @@ class App:
         path = result["path"]
         rel = str(path.relative_to(self.task_dir)).replace("\\", "/")
         var.set(rel)
-        if key == "template":
+        if loop_no is not None:
+            self._apply_loop_position_result(loop_no, result, rel, ev)
+            self._render_loop_positions()
+        elif key == "template":
             self._editor_vars["click_rx"].set(result["rx"])
             self._editor_vars["click_ry"].set(result["ry"])
             full_p = result.get("full_path")
@@ -836,15 +999,46 @@ class App:
         self._commit_editor()
         self._event(
             "ui_paste_capture",
-            f"粘贴截图并框选：{rel}，原图 {result.get('image_size')}，"
+            (f"第 {loop_no} 次循环 · " if loop_no else "")
+            + f"粘贴截图并框选：{rel}，原图 {result.get('image_size')}，"
             f"框选区域 {result.get('box')}，点击点比例 ({result['rx']:.2f}, {result['ry']:.2f})",
             extra={"template": rel, "rx": result["rx"], "ry": result["ry"],
+                   "loop_no": loop_no,
                    "box": result.get("box"), "image_size": result.get("image_size"),
                    "click_in_image": ev.get("click"), "original_screenshot": ev.get("orig"),
                    "full_image": self._editor_vars.get("capture_full")
                    and self._editor_vars["capture_full"].get()},
             screenshot=ev.get("marked"), level="OK",
         )
+
+    def _apply_loop_position_result(self, loop_no: int, result: dict, rel: str, ev: dict):
+        """把框选结果写入当前步骤「第 loop_no 次循环」的专属点击位置。"""
+        if self.current_index is None:
+            return
+        step = self.task["steps"][self.current_index]
+        positions = step.get("loop_positions")
+        if not isinstance(positions, dict):
+            positions = {}
+            step["loop_positions"] = positions
+        pos = dict(positions.get(str(loop_no)) or {})
+        pos["template"] = rel
+        pos["click_rx"] = result["rx"]
+        pos["click_ry"] = result["ry"]
+        full_p = result.get("full_path")
+        marked_p = result.get("full_marked_path")
+        if full_p and full_p.is_relative_to(self.task_dir):
+            pos["capture_full"] = str(full_p.relative_to(self.task_dir)).replace("\\", "/")
+        if marked_p and marked_p.is_relative_to(self.task_dir):
+            pos["capture_marked"] = str(marked_p.relative_to(self.task_dir)).replace("\\", "/")
+        elif ev.get("marked"):
+            pos["capture_marked"] = str(ev["marked"])
+        if ev.get("orig"):
+            pos["capture_orig"] = str(ev["orig"])
+        if result.get("box"):
+            pos["capture_box"] = list(result["box"])
+        if result.get("image_size"):
+            pos["capture_image_size"] = list(result["image_size"])
+        positions[str(loop_no)] = pos
 
     def _browse_folder(self, var: StringVar):
         path = filedialog.askdirectory(title="选择要上传的文件夹")

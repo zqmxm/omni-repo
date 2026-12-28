@@ -323,22 +323,66 @@ class Executor:
         self.loop_i = 0
         self.step_idx = 0
 
+    LOOP_POSITION_KEYS = (
+        "template", "capture_full", "capture_marked", "capture_orig",
+        "capture_box", "capture_image_size", "recorded_anchor",
+        "click_rx", "click_ry",
+    )
+
     def _step_for_loop(self, loop_i: int, idx: int, step: dict) -> dict:
-        """按导入的输入表格替换当前轮、当前步的「输入内容」；留空则保持默认。"""
+        """按导入的输入表覆盖当前轮输入文字；按「多轮点击位置」覆盖当前轮鼠标目标。"""
+        effective = step
         ov = self.input_overrides
-        if not ov:
-            return step
-        keys = sorted(ov)
-        row_key = loop_i if loop_i in ov else keys[(loop_i - 1) % len(keys)]
-        text = ov.get(row_key, {}).get(idx)
-        if text is None or not str(text).strip():
-            return step
-        effective = dict(step)
-        effective["text"] = str(text)
-        self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 输入内容来自导入表格（第 {row_key} 轮行）：{text!r}")
-        self._event("input_override",
-                    f"第 {loop_i} 轮 · 第 {idx} 步 · 按导入表格输入：{text!r}",
-                    extra={"loop": loop_i, "sheet_row": row_key, "step": idx, "text": text})
+        if ov:
+            keys = sorted(ov)
+            row_key = loop_i if loop_i in ov else keys[(loop_i - 1) % len(keys)]
+            text = ov.get(row_key, {}).get(idx)
+            if text is not None and str(text).strip():
+                effective = dict(effective)
+                effective["text"] = str(text)
+                self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 输入内容来自导入表格（第 {row_key} 轮行）：{text!r}")
+                self._event("input_override",
+                            f"第 {loop_i} 轮 · 第 {idx} 步 · 按导入表格输入：{text!r}",
+                            extra={"loop": loop_i, "sheet_row": row_key, "step": idx, "text": text})
+
+        positions = step.get("loop_positions") or {}
+        if isinstance(positions, dict):
+            nums = sorted(int(k) for k in positions
+                          if str(k).isdigit() and int(k) > 0
+                          and isinstance(positions[k], dict) and positions[k].get("template"))
+            pos = positions.get(str(loop_i)) or positions.get(loop_i)
+            used_no = loop_i
+            # 与输入表格一致：设置了 N 个位置，第 N+1 轮回到第 1 个位置循环使用
+            if not isinstance(pos, dict) and nums and loop_i > max(nums):
+                used_no = nums[(loop_i - 1) % len(nums)]
+                pos = positions.get(str(used_no))
+            if isinstance(pos, dict) and pos:
+                effective = dict(effective)
+                effective.pop("loop_positions", None)
+                applied = []
+                for k in self.LOOP_POSITION_KEYS:
+                    v = pos.get(k)
+                    if v not in (None, "", []):
+                        effective[k] = v
+                        applied.append(k)
+                if applied:
+                    self._log("INFO",
+                              f"第 {loop_i} 轮 · 第 {idx} 步 · 使用第 {used_no} 次循环设置的点击位置"
+                              f"{'（循环回用）' if used_no != loop_i else ''}："
+                              f"{effective.get('template') or '沿用默认模板、仅更换落点'}"
+                              f"（落点 {effective.get('click_rx')}, {effective.get('click_ry')}）")
+                    self._event("loop_position_override",
+                                f"第 {loop_i} 轮 · 第 {idx} 步 · 使用第 {used_no} 次循环点击位置："
+                                f"{effective.get('template') or '仅更换落点'}",
+                                extra={"loop": loop_i, "step": idx, "position_loop": used_no,
+                                       "wrapped": used_no != loop_i,
+                                       "template": effective.get("template", ""),
+                                       "click_rx": effective.get("click_rx"),
+                                       "click_ry": effective.get("click_ry"),
+                                       "fields": applied})
+        elif isinstance(effective, dict) and "loop_positions" in effective:
+            effective = dict(effective)
+            effective.pop("loop_positions", None)
         return effective
 
     def _log(self, level: str, msg: str, detail: str | None = None) -> None:

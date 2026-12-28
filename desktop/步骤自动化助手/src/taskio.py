@@ -83,9 +83,19 @@ def import_task(source: str | Path, target_dir: Path) -> dict:
         raise ValueError(f"任务文件无效：{err}")
 
     # 重新定位模板与粘贴全图路径：无论原来是什么路径，都指向当前任务目录的 templates/
+    reloc_keys = ("template", "capture_full", "capture_marked", "capture_orig")
     for step in task.get("steps", []):
-        for key in ("template", "capture_full", "capture_marked", "capture_orig"):
+        for key in reloc_keys:
             rel = step.get(key)
             if rel and str(rel).replace("\\", "/").startswith("templates/"):
                 step[key] = f"templates/{Path(rel).name}"
+        positions = step.get("loop_positions")
+        if isinstance(positions, dict):
+            for pos in positions.values():
+                if not isinstance(pos, dict):
+                    continue
+                for key in reloc_keys:
+                    rel = pos.get(key)
+                    if rel and str(rel).replace("\\", "/").startswith("templates/"):
+                        pos[key] = f"templates/{Path(rel).name}"
     return task
