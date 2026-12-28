@@ -2,7 +2,7 @@
 
 每一步都是「动作组合」，按固定顺序执行：
   鼠标动作（左键单击/左键双击/右键单击/仅移动不点击）
-  → 输入文字 → 上传文件夹 → 按循环次数自动下移行（逐行粘贴）→ 按键 → 等待
+  → 输入文字 → 上传文件夹 → 按循环次数自动下移行（逐行复制/粘贴）→ 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
 
 全过程输出详细日志、结构化事件与屏幕截图证据，便于完整复盘「做了什么、
@@ -519,17 +519,24 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 3.5) 按循环次数自动下移行（逐行粘贴到表格：第 1 轮起始行，第 2 轮下移 1 行…）
-            if step.get("paste_row_auto"):
-                r = self._move_down_rows(step, idx=idx)
+            # 3.5) 按循环次数自动下移行（逐行复制/逐行粘贴：第 1 轮起始行，第 2 轮下移 1 行…）
+            row_mode = "copy" if step.get("copy_row_auto") else ("paste" if step.get("paste_row_auto") else "")
+            if row_mode:
+                r = self._move_down_rows(step, idx=idx, mode=row_mode)
                 self._log("DEBUG", f"第 {idx} 步 · 逐行下移：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
 
-            # 4) 按键
-            if str(step.get("key", "")).strip():
-                r = self._press_key(step)
+            # 4) 按键（逐行复制/粘贴留空时自动补 ctrl+c / ctrl+v）
+            key = str(step.get("key", "")).strip()
+            if not key and row_mode == "copy":
+                key = "ctrl+c"
+            elif not key and row_mode == "paste":
+                key = "ctrl+v"
+            if key:
+                key_step = dict(step, key=key) if key != step.get("key") else step
+                r = self._press_key(key_step)
                 self._log("DEBUG", f"第 {idx} 步 · 按键：{r.message}")
                 if not r.ok:
                     return r
@@ -1322,8 +1329,10 @@ class Executor:
         import pyperclip
 
         text = str(step.get("text", ""))
-        clear = bool(step.get("clear_first", True))
-        self._log("DEBUG", f"输入文字（直接粘贴，非模拟键盘）：{text!r}（长度 {len(text)}，输入前清空={clear}）")
+        append = bool(step.get("append_prev", False))
+        clear = bool(step.get("clear_first", True)) and not append
+        self._log("DEBUG", f"输入文字（直接粘贴，非模拟键盘）：{text!r}（长度 {len(text)}，"
+                           f"输入前清空={clear}，逐轮追加={append}）")
         try:
             pyperclip.copy(text)
             time.sleep(0.08)
@@ -1336,18 +1345,23 @@ class Executor:
         verified = (actual == text)
         if not verified:
             self._log("WARN", "剪贴板回读内容与配置不一致，仍按当前剪贴板执行粘贴")
-        if clear:
+        if append:
+            pyautogui.hotkey("ctrl", "end")
+            time.sleep(0.08)
+        elif clear:
             pyautogui.hotkey("ctrl", "a")
             time.sleep(0.1)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.35)
         shot = self._shot("输入文字后")
         self._event("action_input",
-                    f"直接粘贴文字（剪贴板 Ctrl+V，非模拟键盘）：{text!r}（长度 {len(text)}，输入前清空={clear}）",
+                    f"直接粘贴文字（剪贴板 Ctrl+V，非模拟键盘）：{text!r}（长度 {len(text)}，"
+                    f"输入前清空={clear}{'，逐轮追加到上一轮后面' if append else ''}）",
                     extra={"text": text, "text_length": len(text), "clear_first": clear,
+                           "append_prev": append,
                            "input_method": "clipboard_paste", "clipboard_verified": verified},
                     screenshot=shot)
-        return StepResult(True, f"已直接粘贴「{text[:20]}」")
+        return StepResult(True, f"已直接{'追加' if append else '粘贴'}「{text[:20]}」")
 
     @staticmethod
     def _folder_files(folder: Path) -> list[Path]:
@@ -1660,41 +1674,61 @@ class Executor:
                               + ("…" if len(names) > 5 else ""))
         return StepResult(True, f"已上传 {names[0]}（{mode}）")
 
-    def _move_down_rows(self, step: dict, idx: int = 0) -> StepResult:
-        """按循环次数从起始单元格下移若干行，配合本步按键实现逐行粘贴。
+    def _move_down_rows(self, step: dict, idx: int = 0, mode: str = "paste") -> StepResult:
+        """按循环次数从起始单元格下移若干行，配合本步按键实现逐行复制/逐行粘贴。
 
-        第 1 轮不下移（粘贴到起始格，如 A1），第 2 轮下移 1 行（A2），
-        第 3 轮下移 2 行（A3）……每轮都从本步框选的起始格重新出发，不累积漂移。
+        第 1 轮不下移（起始格，如 A1 / G1），第 2 轮下移 1 行（A2 / G2），
+        第 3 轮下移 2 行（A3 / G3）……每轮都从本步框选的起始格重新出发，不累积漂移。
         """
+        label = "逐行复制" if mode == "copy" else "逐行粘贴"
+        verb = "复制到" if mode == "copy" else "粘贴到"
         loop_i = max(1, int(self.loop_i or 1))
         stride = max(1, int(step.get("paste_row_stride", 1) or 1))
         rows = (loop_i - 1) * stride
         if not str(step.get("template", "")).strip():
-            self._log("WARN", f"第 {idx} 步 · 已勾选逐行粘贴，但未框选起始单元格；"
-                              "将在当前光标位置下移，建议先框选第一行首格（如 A1）")
+            self._log("WARN", f"第 {idx} 步 · 已勾选{label}，但未框选起始单元格；"
+                              "将在当前光标位置下移，建议先框选第一行首格（如 A1 或 G1）")
         if rows <= 0:
-            msg = "第 1 轮：粘贴到起始行（不下移）"
-            self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 逐行粘贴：{msg}")
+            msg = f"第 1 轮：{verb}起始行（不下移）"
+            self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · {label}：{msg}")
             self._event("paste_row_move", f"第 {loop_i} 轮 · 第 {idx} 步 · {msg}",
-                        extra={"loop": loop_i, "step": idx, "rows": 0, "stride": stride})
+                        extra={"loop": loop_i, "step": idx, "rows": 0, "stride": stride, "mode": mode})
             return StepResult(True, msg)
         time.sleep(0.15)
         pyautogui.press("down", presses=rows, interval=0.03)
         msg = f"已自动下移 {rows} 行（第 {loop_i} 轮，每轮 {stride} 行）"
-        self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 逐行粘贴：{msg}")
+        self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · {label}：{msg}")
         self._event("paste_row_move", f"第 {loop_i} 轮 · 第 {idx} 步 · {msg}",
-                    extra={"loop": loop_i, "step": idx, "rows": rows, "stride": stride})
+                    extra={"loop": loop_i, "step": idx, "rows": rows, "stride": stride, "mode": mode})
         return StepResult(True, msg)
 
     def _press_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "enter")).lower().strip()
-        self._log("DEBUG", f"按下按键：{key}")
         parts = [p.strip() for p in key.split("+") if p.strip()]
+        append = bool(step.get("append_prev", False))
+        is_paste = ("ctrl" in parts and "v" in parts) or ("shift" in parts and "insert" in parts)
+        if append and is_paste:
+            pyautogui.hotkey("ctrl", "end")
+            time.sleep(0.08)
+        self._log("DEBUG", f"按下按键：{key}{'（逐轮追加：先移到末尾）' if append and is_paste else ''}")
         if len(parts) > 1:
             pyautogui.hotkey(*parts)
         else:
             pyautogui.press(parts[0] if parts else "enter")
-        self._event("action_key", f"按下按键：{key}", extra={"key": key})
+        extra = {"key": key}
+        if append and is_paste:
+            extra["append_prev"] = True
+        if key == "ctrl+c":
+            time.sleep(0.12)
+            try:
+                import pyperclip
+                copied = pyperclip.paste()
+                if copied:
+                    extra["copied_text"] = copied[:200]
+                    self._log("INFO", f"已复制内容：{copied[:60]!r}")
+            except Exception:
+                pass
+        self._event("action_key", f"按下按键：{key}", extra=extra)
         return StepResult(True, f"已按键 {key}")
 
     def _wait(self, step: dict) -> StepResult:

@@ -105,7 +105,9 @@ COMMON_DEFAULTS = {
     "upload_all": False,        # 一次上传文件夹内全部文件（不勾则每轮按顺序传 1 个）
     "key": "",                  # 按键名（enter/tab/esc 等，留空跳过）
     "paste_row_auto": False,    # 按循环次数从起始单元格自动下移行再粘贴（逐行粘贴到表格）
+    "copy_row_auto": False,     # 按循环次数从起始单元格自动下移行再复制（逐行复制表格内容）
     "paste_row_stride": 1,      # 每轮下移行数（1 = A1、A2、A3…；2 = A1、A3、A5…）
+    "append_prev": False,       # 逐轮追加：不清空目标，光标移到末尾再输入/粘贴（接在上一轮后面）
     "seconds": 0,               # 等待秒数（0 表示不等待）
     "confidence": 0.8,          # 图片匹配置信度
     "image_verify": True,       # 识图复核：核对框选区域/周围内容/落点特征，防止点错相邻目标
@@ -176,6 +178,11 @@ def step_summary(step: dict) -> str:
     if step.get("paste_row_auto"):
         stride = max(1, int(step.get("paste_row_stride", 1) or 1))
         parts.append(f"逐行粘贴:每轮下移{stride}行")
+    if step.get("copy_row_auto"):
+        stride = max(1, int(step.get("paste_row_stride", 1) or 1))
+        parts.append(f"逐行复制:每轮下移{stride}行")
+    if step.get("append_prev"):
+        parts.append("追加到上轮后面")
     if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
         parts.append(f"等待:{step['seconds']}秒")
     return " ".join(parts) if parts else "空白步骤"
