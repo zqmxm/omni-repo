@@ -31,7 +31,7 @@ from model import (
 from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
-from runlog import RunLogger, open_logs_dir
+from runlog import RunLogger
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
@@ -47,6 +47,44 @@ TIPS = (
     "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法在浏览器搜索框等输入框直接打字也能自动读取；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
 )
+
+
+def _build_key_choices() -> list[str]:
+    """按键下拉选项：常用快捷键 + 全键盘单键（均兼容 pyautogui.hotkey / press）。"""
+    raw = (
+        [""]
+        + [f"ctrl+{k}" for k in (
+            "a", "c", "v", "x", "z", "y", "s", "o", "n", "p", "f", "h", "r", "w",
+            "enter", "backspace", "home", "end", "left", "right", "space",
+        )]
+        + ["ctrl+shift+esc", "ctrl+alt+delete", "ctrl+alt+tab"]
+        + [f"alt+{k}" for k in ("f4", "tab", "enter", "left", "right", "space", "f")]
+        + [f"win+{k}" for k in ("d", "e", "r", "l", "s", "tab", "up", "down", "left", "right")]
+        + ["win+shift+s"]
+        + [f"shift+{k}" for k in ("delete", "tab", "enter", "home", "end")]
+        + [
+            "enter", "esc", "tab", "space", "backspace", "delete", "insert",
+            "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
+            "capslock", "numlock", "scrolllock", "printscreen", "pause", "apps",
+            "shift", "ctrl", "alt", "win",
+        ]
+        + [f"f{i}" for i in range(1, 25)]
+        + [chr(c) for c in range(ord("a"), ord("z") + 1)]
+        + [str(i) for i in range(10)]
+        + ["`", "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/"]
+        + [f"num{i}" for i in range(10)]
+        + ["add", "subtract", "multiply", "divide", "decimal"]
+        + [
+            "volumemute", "volumedown", "volumeup", "playpause", "nexttrack", "prevtrack",
+            "browserback", "browserforward", "browserrefresh", "browserhome",
+            "browsersearch", "launchmail", "sleep",
+        ]
+    )
+    seen: set[str] = set()
+    return [k for k in raw if not (k in seen or seen.add(k))]
+
+
+KEY_CHOICES = _build_key_choices()
 
 
 class App:
@@ -150,8 +188,6 @@ class App:
         log_header.pack(fill=X, pady=(2, 0))
         Label(log_header, text="日志（自动保存在 exe 同级 logs 目录）",
               font=("Microsoft YaHei", 10, "bold")).pack(side=LEFT)
-        Button(log_header, text="打开日志文件夹", command=self.open_log_folder,
-               font=("Microsoft YaHei", 9), bg="#ecf0f1").pack(side=RIGHT, padx=2)
         Button(log_header, text="导出日志/排查包", command=self.export_diagnostic_bundle,
                fg="white", bg="#e67e22", font=("Microsoft YaHei", 9, "bold")).pack(side=RIGHT, padx=2)
 
@@ -472,11 +508,12 @@ class App:
         # ===== 5. 按键 =====
         self._section("⑤ 按键（选了才按）")
         kv = StringVar(value=step.get("key", ""))
-        keys = ["", "enter", "tab", "esc", "space", "backspace", "delete",
-                "up", "down", "left", "right", "home", "end",
-                "pageup", "pagedown", "f5", "f11", "ctrl", "alt", "shift"]
-        self._row("按键名：", lambda p: ttk.Combobox(p, textvariable=kv, values=keys,
+        self._row("按键名：", lambda p: ttk.Combobox(p, textvariable=kv, values=KEY_CHOICES,
                                                 font=("Microsoft YaHei", 10)))
+        Label(self.editor,
+              text="　下拉可选全部常用键与快捷键；也可直接输入组合键（用 + 连接，如 ctrl+v、alt+f4、win+r）。",
+              wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
+                  padx=16, pady=0, anchor=W)
         self._editor_vars["key"] = kv
 
         # ===== 6. 等待 =====
@@ -1455,10 +1492,6 @@ class App:
         except Exception as e:
             messagebox.showerror("导出失败", friendly_error(e))
             self._log("ERROR", f"导出日志/排查包失败：{friendly_error(e)}", detail=traceback.format_exc())
-
-    def open_log_folder(self):
-        open_logs_dir()
-        self._log("INFO", "已打开日志文件夹")
 
     def _on_close(self):
         try:
