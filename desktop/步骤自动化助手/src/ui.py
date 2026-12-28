@@ -25,7 +25,7 @@ from tkinter import (
 
 from model import (
     new_step, new_task, step_summary,
-    save_task, load_task, validate_task, friendly_error,
+    load_task, validate_task, friendly_error,
     get_click_action, CLICK_ACTION_UI, context_pad,
 )
 from executor import Executor
@@ -35,7 +35,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.18"
+APP_TITLE = "步骤自动化助手 v1.2.19"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -166,7 +166,7 @@ class App:
         ops = Frame(bottom)
         ops.pack(fill=X, pady=4)
         for text, cmd in [
-            ("保存任务", self.save_task), ("导出任务(zip)", self.export_task),
+            ("导出任务(zip)", self.export_task),
             ("导入任务", self.import_task), ("🎥 录制生成步骤", self.start_recording),
             ("⏹ 停止录制", self.stop_recording),
             ("运行", self.run_task), ("停止", self.stop_task),
@@ -908,20 +908,6 @@ class App:
                     extra={"step": self.current_index + 1, "config": dict(step)})
 
     # ---------- 任务操作 ----------
-    def save_task(self):
-        self.task["name"] = self.var_name.get().strip() or "我的任务"
-        if not self.task["steps"]:
-            messagebox.showinfo("提示", "任务还没有步骤")
-            return
-        path = filedialog.asksaveasfilename(
-            defaultextension=".json", initialdir=self.task_dir,
-            filetypes=[("JSON 任务文件", "*.json")], title="保存任务")
-        if not path:
-            return
-        self.task["input_sheet"] = self.input_sheet_path
-        save_task(self.task, path)
-        self._event("ui_save_task", f"任务已保存：{path}", extra={"path": path}, level="OK")
-
     def export_task(self):
         if not self.task["steps"]:
             messagebox.showinfo("提示", "任务还没有步骤")
