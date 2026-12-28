@@ -238,6 +238,33 @@ def _orb_similarity(a: np.ndarray, b: np.ndarray) -> float | None:
         return None
 
 
+def _imread_unicode(path: Path) -> np.ndarray | None:
+    """支持中文路径的图片读取（cv2.imread 在 Windows 下无法读 Unicode 路径）。"""
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+        if data.size == 0:
+            return None
+        return cv2.imdecode(data, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+def _flat_template_info(tpl: np.ndarray) -> tuple[bool, float, float]:
+    """判断模板是否为低信息量纯色/平滑背景（如点击空白处收起下拉框）。
+
+    这类模板没有图标/文字等可辨识特征，用模板匹配找位置会漂移到别的深色块，
+    周围动态内容（搜索建议、新闻轮播）变化还会让上下文相关性骤降而误拦点击。
+    应改用「录制落点比例定位 + 落点背景色 + 同场景结构校验」。
+    """
+    try:
+        gray = cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY)
+        gstd, cstd = float(gray.std()), float(tpl.std())
+        eratio = float(np.mean(cv2.Canny(gray, 50, 150) > 0))
+        return (gstd < 6.0 and cstd < 12.0 and eratio < 0.002), gstd, eratio
+    except Exception:
+        return False, 0.0, 1.0
+
+
 class StepResult:
     def __init__(self, ok: bool, message: str = "", need_choice: bool = False):
         self.ok = ok
@@ -695,11 +722,119 @@ class Executor:
         near = min(candidates, key=lambda c: math.hypot(c["cx"] - ex, c["cy"] - ey),
                    default=None) if candidates else None
         if near is not None:
-            hx = min(max(ex, near["left"] + near["nw"] * 0.25), near["left"] + near["nw"] * 0.75)
-            hy = min(max(ey, near["top"] + near["nh"] * 0.25), near["top"] + near["nh"] * 0.75)
+            # 收进候选框内侧 30%~70%，避免贴着屏幕/按钮最边缘悬停不到控件
+            hx = min(max(ex, near["left"] + near["nw"] * 0.30), near["left"] + near["nw"] * 0.70)
+            hy = min(max(ey, near["top"] + near["nh"] * 0.30), near["top"] + near["nh"] * 0.70)
         else:
             hx, hy = ex, ey
-        return int(max(8, min(sw - 8, hx))), int(max(8, min(sh - 8, hy)))
+        return int(max(10, min(sw - 10, hx))), int(max(10, min(sh - 10, hy)))
+
+    @staticmethod
+    def _recorded_anchor_point(step: dict) -> tuple[float, float, float, float] | None:
+        """取录制落点与录制屏幕尺寸；旧任务无 recorded_anchor 时回退 capture_box。"""
+        anchor = step.get("recorded_anchor") or []
+        if len(anchor) == 4:
+            try:
+                cx, cy, iw, ih = [float(v) for v in anchor]
+                if iw > 0 and ih > 0:
+                    return cx, cy, iw, ih
+            except (TypeError, ValueError):
+                pass
+        box = step.get("capture_box") or []
+        size = step.get("capture_image_size") or []
+        if len(box) == 4 and len(size) == 2:
+            try:
+                x0, y0, x1, y1 = [float(v) for v in box]
+                iw, ih = float(size[0]), float(size[1])
+                if iw > 0 and ih > 0:
+                    return (x0 + x1) / 2.0, (y0 + y1) / 2.0, iw, ih
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _flat_anchor_check(self, step: dict, tpl_img: np.ndarray,
+                           rx: float, ry: float, screen_bgr: np.ndarray,
+                           sw: int, sh: int) -> tuple[dict, dict]:
+        """纯色/平滑背景模板的专用定位与安全校验。
+
+        按录制落点比例换算当前点击位置，再核对两层证据：
+          1) 落点处仍是录制时的同类平滑背景（未被弹窗、白底提示或其他窗口覆盖）；
+          2) 当前画面与录制完整画面属于同一窗口/页面（顶部工具栏或左侧区域结构一致）。
+        两层任一不过就拒绝点击，避免画面已切换时盲点。
+        """
+        ap = self._recorded_anchor_point(step)
+        if ap is None:
+            return ({"score": 0.0, "scale": 1.0, "left": 0, "top": 0, "nw": 1, "nh": 1,
+                     "cx": 0.0, "cy": 0.0},
+                    {"passed": False, "flat_anchor": True, "tpl_score": 0.0,
+                     "reason": "缺少录制落点信息，无法按空白背景定位"})
+        cx, cy, iw, ih = ap
+        sx, sy = sw / iw, sh / ih
+        ex, ey = cx * sx, cy * sy
+        th, tw = tpl_img.shape[:2]
+        nw, nh = max(12, int(round(tw * sx))), max(12, int(round(th * sy)))
+        left = int(round(ex - nw * rx))
+        top = int(round(ey - nh * ry))
+        cand = {"score": 1.0, "scale": sx, "left": left, "top": top,
+                "nw": nw, "nh": nh, "cx": left + nw / 2.0, "cy": top + nh / 2.0,
+                "flat_anchor": True}
+
+        ref_patch = cv2.resize(tpl_img, (nw, nh), interpolation=cv2.INTER_CUBIC)
+        cur_patch = _safe_crop(screen_bgr, left, top, nw, nh)
+        bg_diff = float(np.mean(np.abs(cur_patch.astype(np.float32) - ref_patch.astype(np.float32))))
+        bg_std = float(cv2.cvtColor(cur_patch, cv2.COLOR_BGR2GRAY).std())
+        if bg_diff > 32.0 or bg_std > 28.0:
+            return cand, {"passed": False, "flat_anchor": True, "tpl_score": 1.0,
+                          "ctx_score": None, "ring_score": None, "ring_bad": None,
+                          "anchor_score": None, "orb_score": None, "combined": 0.0,
+                          "bg_diff": round(bg_diff, 2), "bg_std": round(bg_std, 2),
+                          "reason": f"落点处不再是录制时的空白背景(颜色差{bg_diff:.1f}/纹理{bg_std:.1f})"}
+
+        # 与录制时的完整画面做结构比对（忽略搜索建议、轮播新闻等动态内容）
+        top_corr = left_corr = edge_corr = None
+        try:
+            cap_rel = str(step.get("capture_full") or Path(str(step.get("template", ""))).with_name(
+                Path(str(step.get("template", ""))).stem + ".full.png"))
+            cap = self.resolve_template(cap_rel)
+            if cap.exists():
+                ref = _imread_unicode(cap)
+                if ref is not None:
+                    ref = cv2.resize(ref, (sw, sh), interpolation=cv2.INTER_AREA)
+                    band_h = max(24, int(sh * 0.20))
+                    band_w = max(24, int(sw * 0.20))
+                    top_corr = _corr(cv2.resize(ref[:band_h], (160, 60)),
+                                     cv2.resize(screen_bgr[:band_h], (160, 60)))
+                    left_corr = _corr(cv2.resize(ref[:, :band_w], (60, 160)),
+                                      cv2.resize(screen_bgr[:, :band_w], (60, 160)))
+                    size = (160, 100)
+                    r_small = cv2.resize(ref, size, interpolation=cv2.INTER_AREA)
+                    s_small = cv2.resize(screen_bgr, size, interpolation=cv2.INTER_AREA)
+                    edge_corr = _corr(cv2.Canny(cv2.cvtColor(r_small, cv2.COLOR_BGR2GRAY), 50, 150),
+                                      cv2.Canny(cv2.cvtColor(s_small, cv2.COLOR_BGR2GRAY), 50, 150))
+        except Exception:
+            pass
+        scene_ok = ((top_corr is not None and top_corr >= 0.42)
+                    or (left_corr is not None and left_corr >= 0.40)
+                    or (edge_corr is not None and edge_corr >= 0.18))
+        if not scene_ok:
+            return cand, {"passed": False, "flat_anchor": True, "tpl_score": 1.0,
+                          "ctx_score": None, "ring_score": None, "ring_bad": None,
+                          "anchor_score": None, "orb_score": None, "combined": 0.0,
+                          "bg_diff": round(bg_diff, 2), "bg_std": round(bg_std, 2),
+                          "top_corr": None if top_corr is None else round(top_corr, 4),
+                          "left_corr": None if left_corr is None else round(left_corr, 4),
+                          "edge_corr": None if edge_corr is None else round(edge_corr, 4),
+                          "reason": f"当前画面与录制时不同(顶部{top_corr}/左侧{left_corr}/结构{edge_corr})"}
+        return cand, {
+            "passed": True, "flat_anchor": True, "tpl_score": 1.0,
+            "ctx_score": None, "ring_score": None, "ring_bad": None,
+            "anchor_score": None, "orb_score": None, "combined": 1.0,
+            "bg_diff": round(bg_diff, 2), "bg_std": round(bg_std, 2),
+            "top_corr": None if top_corr is None else round(top_corr, 4),
+            "left_corr": None if left_corr is None else round(left_corr, 4),
+            "edge_corr": None if edge_corr is None else round(edge_corr, 4),
+            "reason": "纯色空白区域按录制落点定位并通过背景+同场景校验",
+        }
 
     def _core_candidates(self, tpl_img: np.ndarray, screen_bgr: np.ndarray,
                          roi: tuple[int, int, int, int], confidence: float,
@@ -781,10 +916,15 @@ class Executor:
         ctx_path = tpl.with_name(tpl.stem + ".ctx.png")
         ctx_img = cv2.imread(str(ctx_path), cv2.IMREAD_COLOR) if ctx_path.exists() else None
         pad = context_pad((tw, th))
-        verify_mode = "模板+周围上下文+落点特征+ORB" if ctx_img is not None else "模板+落点局部+ORB（旧任务）"
         roi = self._recorded_roi(step, sw, sh, tw, th)
-        roi_desc = f"，搜索范围=录制落点附近{roi}" if roi else ""
-        core_desc = "，备用=中心60%抗悬停匹配" if roi else ""
+        flat, flat_std, flat_edge = _flat_template_info(tpl_img)
+        # 仅对录制生成的纯色空白步骤启用落点比例定位，避免影响手动框选的纯色按钮
+        flat_anchor = flat and roi is not None and self._recorded_anchor_point(step) is not None
+        verify_mode = "模板+周围上下文+落点特征+ORB" if ctx_img is not None else "模板+落点局部+ORB（旧任务）"
+        if flat_anchor:
+            verify_mode = f"纯色空白区域按录制落点定位+背景色与同场景校验（灰度标准差{flat_std:.1f}，边缘{flat_edge:.4f}）"
+        roi_desc = f"，搜索范围=录制落点附近{roi}" if roi and not flat_anchor else ""
+        core_desc = "，备用=中心60%抗悬停匹配" if roi and not flat_anchor else ""
         header = (
             f"第 {idx} 步 · 图片鼠标动作参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
@@ -796,6 +936,7 @@ class Executor:
                     extra={"template": rel, "template_size": [tw, th], "screen_size": [sw, sh],
                            "confidence": confidence, "retries": retries,
                            "image_verify": verify_enabled, "verify_mode": verify_mode if verify_enabled else "关闭",
+                           "flat_template": flat, "flat_anchor": flat_anchor,
                            "has_context": ctx_img is not None, "recorded_roi": roi,
                            "click_action": click_action, "click_desc": click_desc,
                            "double_click": click_action == "double_click",
@@ -812,6 +953,13 @@ class Executor:
             diag: list = []
             try:
                 def _scan():
+                    if flat_anchor:
+                        # 纯色空白模板没有可辨识特征：直接按录制落点换算并用背景+同场景把关
+                        cand, v = self._flat_anchor_check(step, tpl_img, rx, ry, screen_bgr, sw, sh)
+                        if not verify_enabled:
+                            v = dict(v, passed=True, reason="按录制落点定位（未开启识图复核）")
+                        chk = [(cand, v)]
+                        return [cand], ([ (cand, v) ] if v["passed"] else []), chk
                     cands = self._find_candidates(tpl_img, screen_bgr, confidence, diag, roi=roi)
                     # 录制步骤增加中心图标抗悬停备用通道
                     if roi is not None:
@@ -827,7 +975,7 @@ class Executor:
                     return cands, [(c, v) for c, v in chk if v["passed"]], chk
 
                 candidates, passed, checked = _scan()
-                if not passed and roi is not None and not hover_tried:
+                if not passed and roi is not None and not hover_tried and not flat_anchor:
                     # 录制时鼠标悬停在目标上会触发按钮/任务栏高亮（如浏览器右上角关闭 X 变红），
                     # 回放时鼠标不在该处导致整块模板与上下文全变；复现悬停后重新抓屏再匹配。
                     hover_tried = True
@@ -854,20 +1002,23 @@ class Executor:
                     py = top + nh * ry
                     # 录制步骤极端边缘落点（如右上角关闭按钮 ry=0）往控件内收一点，
                     # 避免点在窗口/屏幕边缘 1 像素上没触发控件
-                    if roi is not None:
+                    if roi is not None and not flat_anchor:
                         if ry <= 0.05 and top <= 4:
                             py = top + max(6.0, nh * 0.25)
                         if rx >= 0.95 and left + nw >= sw - 4:
                             px = left + nw - max(6.0, nw * 0.25)
-                    core_tag = "（抗悬停核心匹配）" if cand.get("core_match") else ""
+                    core_tag = ("（纯色空白按录制落点定位）" if flat_anchor else
+                                ("（抗悬停核心匹配）" if cand.get("core_match") else ""))
                     self._log("DEBUG",
                               f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：候选 {len(checked)} 个，"
                               f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"
                               f"落点局部={v['anchor_score']}，特征点={v['orb_score']}，综合={v['combined']:.3f}，缩放={scale:.3f}，"
-                              f"命中中心=({int(cx)},{int(cy)})，实际点击坐标=({int(px)},{int(py)})")
+                              f"命中中心=({int(cx)},{int(cy)})，实际点击坐标=({int(px)},{int(py)})，"
+                              f"校验说明={v['reason']}")
                     self._event("match_ok",
                                 f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：模板 {score:.3f} / 上下文 {v['ctx_score']} / "
-                                f"落点 {v['anchor_score']} / 综合 {v['combined']:.3f}，点击 ({int(px)},{int(py)})",
+                                f"落点 {v['anchor_score']} / 综合 {v['combined']:.3f}，点击 ({int(px)},{int(py)})，"
+                                f"校验说明={v['reason']}",
                                 extra={"attempt": attempt, "score": round(score, 4),
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
                                        "click_xy": [int(px), int(py)], "click_ratio": [rx, ry],
@@ -931,15 +1082,21 @@ class Executor:
                 if checked:
                     verify_failed = True
                     top = [(c, v) for c, v in checked[:3]]
-                    detail = "；".join(
-                        f"({int(c['left'] + c['nw'] * rx)},{int(c['top'] + c['nh'] * ry)}) "
-                        f"模板{v['tpl_score']:.2f}/上下文{v['ctx_score']}/外圈{v['ring_score']}/落点{v['anchor_score']}/{v['reason']}"
-                        for c, v in top)
-                    last_err = f"找到 {len(checked)} 个相似位置，但识图复核未通过（已阻止点击以防点错）：{detail}"
+                    if flat_anchor:
+                        c0, v0 = top[0]
+                        detail = (f"录制空白落点换算为({int(c0['left'] + c0['nw'] * rx)},"
+                                  f"{int(c0['top'] + c0['nh'] * ry)})，{v0['reason']}")
+                        last_err = f"纯色空白落点校验未通过（已阻止点击以防点错）：{detail}"
+                    else:
+                        detail = "；".join(
+                            f"({int(c['left'] + c['nw'] * rx)},{int(c['top'] + c['nh'] * ry)}) "
+                            f"模板{v['tpl_score']:.2f}/上下文{v['ctx_score']}/外圈{v['ring_score']}/落点{v['anchor_score']}/{v['reason']}"
+                            for c, v in top)
+                        last_err = f"找到 {len(checked)} 个相似位置，但识图复核未通过（已阻止点击以防点错）：{detail}"
                     self._log("WARN", f"第 {idx} 步 · 第 {attempt}/{retries} 次{last_err}")
                     self._event("action_verify_fail",
                                 f"第 {idx} 步 · 第 {attempt}/{retries} 次识图复核未通过，未执行鼠标动作：{detail}",
-                                extra={"attempt": attempt, "candidates": [
+                                extra={"attempt": attempt, "flat_anchor": flat_anchor, "candidates": [
                                     {"click_xy": [int(c['left'] + c['nw'] * rx), int(c['top'] + c['nh'] * ry)],
                                      "verify": v} for c, v in checked[:5]]})
                 else:
@@ -962,7 +1119,13 @@ class Executor:
             "③页面/图标是否变化，请重新截图并框选得更贴近目标本身（能带上少量周围参照更好）；"
             "④若只是识图复核过严，可在「识图复核」处取消勾选，或把「置信度」调低到 0.6~0.7。"
         )
-        if roi is not None:
+        if flat_anchor:
+            advice = (
+                "这一步录制时点的是纯色空白区域（无图标特征），回放按录制落点比例定位，"
+                "并核对落点背景与当前画面结构。校验未通过说明该位置已被弹窗/新窗口遮挡，"
+                "或整个页面已切换；请恢复录制时的界面后重跑，或删掉该步重新录制。"
+            )
+        elif roi is not None:
             advice = (
                 "这是录制生成的步骤，只在录制时的原位置附近查找（避免点到别的相似图标）。"
                 "该位置画面已与录制时不同，常见原因是录制结束后桌面新增/移动了图标或窗口，"
