@@ -20,9 +20,10 @@ import sys
 import time
 import traceback
 import zipfile
+from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "1.2.17"  # 与界面标题一致
+APP_VERSION = "1.2.18"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -44,6 +45,28 @@ def logs_dir() -> Path:
     d = app_base_dir() / "logs"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def desktop_dir() -> Path:
+    """获取真实桌面目录（兼容 OneDrive 重定向与中文用户名）。"""
+    try:
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        # CSIDL_DESKTOP = 0，返回当前用户实际桌面（含 OneDrive 重定向）
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0, None, 0, buf) == 0 and buf.value:
+            p = Path(buf.value)
+            if p.is_dir():
+                return p
+    except Exception:
+        pass
+    for cand in (
+        os.environ.get("USERPROFILE"),
+        str(Path.home()),
+    ):
+        if cand:
+            p = Path(cand) / "Desktop"
+            if p.is_dir():
+                return p
+    return app_base_dir()
 
 
 def _screen_info() -> tuple[int, int, int]:
@@ -101,6 +124,7 @@ class RunLogger:
         self.session_file = self.dir / f"运行日志_{stamp}.txt"
         self.timeline_file = self.dir / "事件时间线.txt"
         self.events_file = self.dir / "events.jsonl"
+        self.last_diagnosis: dict | None = None
         self._fp = self.session_file.open("a", encoding="utf-8")
         self._write_header()
         self.event("session_start", f"软件已启动，日志文件：{self.session_file.name}")
@@ -242,17 +266,51 @@ class RunLogger:
 
     def export_bundle(self, task: dict, task_dir: Path, zip_path: str | Path,
                       max_logs: int = 10, max_shots: int = 60) -> Path:
-        """导出排查包 zip：日志 + 完整事件时间线 + 截图证据 + 任务 JSON + 模板。"""
+        """导出排查包 zip：一键诊断结论置顶 + 完整事件时间线 + 截图证据 + 任务 JSON + 模板。"""
         zip_path = Path(zip_path)
         zip_path.parent.mkdir(parents=True, exist_ok=True)
         task_dir = Path(task_dir)
+        shot_files = self.shot_files(max_shots)
+        log_files = self.log_files(max_logs)
+        if self.session_file not in log_files:
+            log_files = [self.session_file] + log_files
+
+        # 打包前自动生成诊断：把「为什么不行、最可能原因、怎么处理」放在包第一位
+        diag_out = None
+        self.last_diagnosis = None
+        try:
+            from diagnose import diagnose
+            raw_events = []
+            if self.events_file.exists():
+                for line in self.events_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.strip():
+                        try:
+                            raw_events.append(json.loads(line))
+                        except Exception:
+                            continue
+            logs_text = "\n".join(
+                f.read_text(encoding="utf-8", errors="replace") for f in log_files if f.exists()
+            )
+            arc_names = ["诊断摘要_先看我.txt", "诊断摘要.json", "logs/事件时间线.txt", "logs/events.jsonl"]
+            arc_names += [f"logs/截图/{f.name}" for f in shot_files]
+            diag_out = diagnose(raw_events, arc_names, task, logs_text)
+            self.last_diagnosis = diag_out["result"]
+        except Exception:
+            diag_out = None
 
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            if diag_out is not None:
+                zf.writestr("诊断摘要_先看我.txt", diag_out["report"])
+                zf.writestr("诊断摘要.json", json.dumps(diag_out["result"], ensure_ascii=False, indent=2))
             zf.writestr("README_排查说明.txt", (
                 "步骤自动化助手 · 日志与问题排查包\n"
                 "================================\n"
-                "把整个 zip 发给助手，即可按时间顺序完整还原做了什么、当时屏幕上是什么。\n\n"
+                "★ 先看包内第一个文件「诊断摘要_先看我.txt」：已自动定位失败轮次/步骤、\n"
+                "  最可能原因、关键分数、建议处理方式和对应证据截图，不用翻几百条日志。\n"
+                "  把整个 zip 发给助手，助手打开即可立即看到同一份结论。\n\n"
                 "包含内容：\n"
+                "  诊断摘要_先看我.txt   一键诊断结论（置顶，发助手时最先看）\n"
+                "  诊断摘要.json         结构化诊断结果（含首次失败、关键事件、证据列表）\n"
                 "  logs/事件时间线.txt   按时间顺序的所有事项（界面操作、打开网址、点击、输入、\n"
                 "                        上传、按键、等待、匹配得分、失败原因、截图文件名）\n"
                 "  logs/events.jsonl     结构化事件流（同样内容，便于程序分析）\n"
@@ -275,15 +333,12 @@ class RunLogger:
                     zf.write(src, arc)
 
             # 日志（当前会话 + 最近历史）
-            files = self.log_files(max_logs)
-            if self.session_file not in files:
-                files = [self.session_file] + files
-            for i, f in enumerate(files):
+            for i, f in enumerate(log_files):
                 if f.exists():
                     zf.write(f, f"logs/run_log_{i + 1:02d}_{f.stem}.txt")
 
             # 截图证据
-            for f in self.shot_files(max_shots):
+            for f in shot_files:
                 zf.write(f, f"logs/截图/{f.name}")
 
             # 截图模板：任务里引用的 + templates 目录里的

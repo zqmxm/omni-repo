@@ -31,11 +31,11 @@ from model import (
 from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
-from runlog import RunLogger
+from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.17"
+APP_TITLE = "步骤自动化助手 v1.2.18"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -43,7 +43,7 @@ TIPS = (
     "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
-    "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；全过程自动记录并可一键导出排查包。\n"
+    "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；点「导出日志/排查包」直接生成桌面 zip，包内首位附「诊断摘要_先看我.txt」自动写明失败原因与处理建议，发助手即可秒定位。\n"
     "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法在浏览器搜索框等输入框直接打字也能自动读取；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
 )
@@ -1460,35 +1460,31 @@ class App:
             logger.event(kind, msg, extra=extra, screenshot=screenshot)
 
     def export_diagnostic_bundle(self):
-        """统一导出：一个 zip 包含完整事件时间线、运行日志、截图证据、任务配置与模板。"""
+        """一键导出到桌面：包内首位自带「诊断摘要_先看我.txt」，无需另存为。"""
         self._commit_editor()
         self.task["name"] = self.var_name.get().strip() or "我的任务"
-        if not messagebox.askyesno(
-            "导出日志/排查包",
-            "将打包以下内容为一个 zip：\n"
-            "· 完整事件时间线（粘贴的原图、框选位置、输入文字、点击落点、每步动作与结果）\n"
-            "· 详细运行日志与失败现场截图\n"
-            "· 当前任务配置与截图模板\n\n"
-            "助手拿到后可完整复盘「做了什么、当时屏幕上是什么、为什么不行」。\n"
-            "注意：可能包含输入的文字、文件路径或屏幕内容，发送前请确认不涉及隐私。\n\n"
-            "确定导出吗？",
-        ):
-            return
-        path = filedialog.asksaveasfilename(
-            defaultextension=".zip", initialdir=self.task_dir,
-            initialfile=f"排查包_{time.strftime('%Y%m%d_%H%M%S')}.zip",
-            filetypes=[("日志与排查包 zip", "*.zip")], title="导出日志/排查包")
-        if not path:
-            return
+        desktop = desktop_dir()
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = desktop / f"排查包_{stamp}.zip"
+        n = 2
+        while path.exists():
+            path = desktop / f"排查包_{stamp}_{n}.zip"
+            n += 1
         try:
             self.runlog.export_bundle(self.task, self.task_dir, path)
+            diag = getattr(self.runlog, "last_diagnosis", None) or {}
+            conclusion = diag.get("title") or "已完成自动诊断"
             self._event("ui_export_bundle",
-                        f"日志/排查包已导出：{path}（含完整事件时间线、截图证据、任务配置与模板）",
-                        extra={"path": path}, level="OK")
-            messagebox.showinfo("导出成功",
-                                f"已导出：\n{path}\n\n"
-                                "压缩包内含完整事件时间线、运行日志、屏幕截图证据、任务配置和模板。\n"
-                                "自己看日志可解压看 logs/事件时间线.txt；找助手排查请发整个 zip。")
+                        f"排查包已导出到桌面：{path}｜自动诊断：{conclusion}",
+                        extra={"path": path, "diagnosis_tag": diag.get("tag")}, level="OK")
+            messagebox.showinfo(
+                "排查包已导出到桌面",
+                f"文件：{path}\n\n"
+                f"【自动诊断】{conclusion}\n\n"
+                "包内第一个文件「诊断摘要_先看我.txt」已写明最可能原因、关键分数、"
+                "处理建议和证据截图；把整个 zip 发给助手即可立刻看到同样的结论。\n"
+                "注意：可能含输入文字、文件路径或屏幕内容，发送前请确认不涉及隐私。",
+            )
         except Exception as e:
             messagebox.showerror("导出失败", friendly_error(e))
             self._log("ERROR", f"导出日志/排查包失败：{friendly_error(e)}", detail=traceback.format_exc())
