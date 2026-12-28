@@ -336,7 +336,7 @@ def ime_composing() -> bool:
 def _is_pinyin_draft(text: str) -> bool:
     """是否像输入法组字时残留的纯拼音草稿（纯 ASCII 字母，短且不含网址/路径）。"""
     t = str(text or "").strip()
-    return bool(t) and len(t) <= 24 and t.isascii() and t.isalpha()
+    return bool(t) and len(t) <= 40 and t.isascii() and t.isalpha()
 
 
 def _has_cjk(text: str) -> bool:
@@ -344,42 +344,49 @@ def _has_cjk(text: str) -> bool:
 
 
 def _drop_ime_draft_events(events: list[dict]) -> list[dict]:
-    """剔除被中文上屏文本替换掉的拼音草稿事件（TSF 输入法下 IMM 查询不到组字态的兜底）。"""
+    """剔除被中文上屏文本替换掉的整串拼音草稿事件（TSF 输入法下 IMM 查不到组字态的兜底）。
+
+    一次中文输入在组字期间可能被焦点轮询连续采样成多条草稿
+    （如 fghhhhh → fghhhhhhkkjkj → 发过火哈哈哈哈航空科技科技），
+    因此要回溯并合并紧邻中文上屏前的一整串草稿，而不只是最近一条。
+    """
     out: list[dict] = []
     for ev in sorted((dict(e) for e in events), key=lambda e: float(e.get("t", 0))):
         if ev.get("kind") == "text":
-            prev_ev = None
-            blocked = False
-            for p in reversed(out):
-                k = p.get("kind")
-                if k == "text":
-                    prev_ev = p
-                    break
-                if k == "key" and str(p.get("key", "")) in ("space", "enter"):
-                    continue  # 选词用的空格/回车允许夹在组字与上屏之间
-                blocked = True
-                break  # 中间发生过其它操作，说明确实是两段独立输入
-            if prev_ev is not None and not blocked:
-                prev_text = str(prev_ev.get("text", ""))
-                prev_t = float(prev_ev.get("t", 0))
-                cur_text = str(ev.get("text", ""))
-                cur_t = float(ev.get("t", 0))
-                if (_is_pinyin_draft(prev_text)
-                        and _has_cjk(cur_text)
-                        and not cur_text.startswith(prev_text)
-                        and prev_text not in cur_text
-                        and 0.0 <= cur_t - prev_t <= 4.0):
-                    # 拼音草稿被中文上屏文本替换：合并为一条最终文字，并去掉夹在中间的选词键
-                    out[:] = [p for p in out if p is not prev_ev and not (
-                        p.get("kind") == "key"
-                        and str(p.get("key", "")) in ("space", "enter")
-                        and prev_t <= float(p.get("t", 0)) <= cur_t)]
-                    prev_ev["text"] = cur_text
-                    prev_ev["t"] = cur_t
-                    if ev.get("source"):
-                        prev_ev["source"] = ev.get("source")
-                    out.append(prev_ev)
-                    continue
+            cur_text = str(ev.get("text", "")).strip()
+            cur_t = float(ev.get("t", 0))
+            if _has_cjk(cur_text):
+                # 往前回溯连续的拼音草稿（允许夹选词 space/enter，相邻间隔 <=4 秒）
+                j = len(out) - 1
+                drafts: list[int] = []
+                last_t = cur_t
+                while j >= 0:
+                    p = out[j]
+                    pt = float(p.get("t", 0))
+                    if last_t - pt > 4.0:
+                        break
+                    if p.get("kind") == "key" and str(p.get("key", "")) in ("space", "enter"):
+                        last_t = pt
+                        j -= 1
+                        continue
+                    if p.get("kind") == "text" and _is_pinyin_draft(str(p.get("text", ""))):
+                        drafts.append(j)
+                        last_t = pt
+                        j -= 1
+                        continue
+                    break  # 中间发生过其它操作，说明确实是两段独立输入
+                if drafts:
+                    first = out[drafts[-1]]
+                    first_text = str(first.get("text", ""))
+                    # 中文只是接着英文草稿追加（而非替换）时，不删英文
+                    if not (cur_text.startswith(first_text) or first_text in cur_text):
+                        del out[j + 1:]
+                        first["text"] = cur_text
+                        first["t"] = cur_t
+                        if ev.get("source"):
+                            first["source"] = ev.get("source")
+                        out.append(first)
+                        continue
         out.append(ev)
     return out
 
@@ -740,6 +747,8 @@ class ScreenRecorder:
         self._focus_hwnd = 0
         self._focus_text = ""
         self._focus_poll_t = 0.0
+        self._draft_text = ""
+        self._draft_t = 0.0
         self._ctrl_down = False
         self._shift_down = False
         self._alt_down = False
@@ -1024,6 +1033,16 @@ class ScreenRecorder:
                 return
         self._append_event({"t": t, "kind": "text", "text": text, "source": source})
 
+    def _flush_draft(self, t: float, force: bool = False):
+        """把暂缓的拼音草稿按真实英文输入落盘；稳定无按键或发生点击/切换时提交。"""
+        if not self._draft_text:
+            return
+        if not force and (t - self._draft_t < 2.0 or t - self._ime_seen_t < 1.6):
+            return
+        text, draft_t = self._draft_text, self._draft_t
+        self._draft_text, self._draft_t = "", 0.0
+        self._append_text_event(text, "focus_edit", draft_t)
+
     def _poll_focus_text(self, t: float):
         """轮询当前焦点输入框文本变化，补获输入法上屏的文字。"""
         if ime_composing():
@@ -1032,8 +1051,23 @@ class ScreenRecorder:
             return
         h, s = focused_edit_text()
         if h != self._focus_hwnd:
+            self._flush_draft(t, force=True)
             self._focus_hwnd, self._focus_text = h, s
             return
+        # TSF 输入法下 IMM 往往查不到组字态：纯 ASCII 拼音字母先暂缓，
+        # 若随后被中文上屏替换则不记，若稳定无按键则是真的英文输入
+        if (_is_pinyin_draft(s)
+                and (t - self._ime_seen_t <= 3.0 or self._draft_text)):
+            if s != self._draft_text:
+                self._draft_text, self._draft_t = s, t
+            self._focus_text = s
+            return
+        if self._draft_text:
+            draft, draft_t = self._draft_text, self._draft_t
+            self._draft_text, self._draft_t = "", 0.0
+            if not (_has_cjk(s) and 0.0 <= t - draft_t <= 4.0
+                    and not s.startswith(draft) and draft not in s):
+                self._append_text_event(draft, "focus_edit", draft_t)
         if not s or s == self._focus_text:
             return
         prev = self._focus_text
@@ -1100,6 +1134,7 @@ class ScreenRecorder:
                 self._dialog_last_text = ""
                 self._dialog_since = 0.0
             # 连续键入超过 0.7 秒无新字符 → 合成一步文本
+            self._flush_draft(t)
             self._flush_typed()
 
     def _flush_typed(self):
@@ -1126,6 +1161,7 @@ class ScreenRecorder:
                 if len(self._ignored_clicks) < 60:
                     self._ignored_clicks.append({"t": round(t, 2), "x": x, "y": y, "reason": reason})
             return
+        self._flush_draft(t, force=True)
         if msg == WM_LBUTTONDOWN:
             # 双击合并：0.45 秒内同一位置附近再按一次左键
             if self._last_click and self._last_click[0] == "click" and \
