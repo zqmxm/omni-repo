@@ -680,6 +680,27 @@ class Executor:
         except (TypeError, ValueError):
             return None
 
+    @staticmethod
+    def _hover_point(anchor: list, candidates: list[dict], sw: int, sh: int) -> tuple[int, int] | None:
+        """录制落点换算到当前屏幕，并收进最近候选框内部，用于复现录制时的鼠标悬停态。"""
+        if len(anchor) != 4:
+            return None
+        try:
+            cx, cy, iw, ih = [float(v) for v in anchor]
+            if iw <= 0 or ih <= 0:
+                return None
+            ex, ey = cx * sw / iw, cy * sh / ih
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+        near = min(candidates, key=lambda c: math.hypot(c["cx"] - ex, c["cy"] - ey),
+                   default=None) if candidates else None
+        if near is not None:
+            hx = min(max(ex, near["left"] + near["nw"] * 0.25), near["left"] + near["nw"] * 0.75)
+            hy = min(max(ey, near["top"] + near["nh"] * 0.25), near["top"] + near["nh"] * 0.75)
+        else:
+            hx, hy = ex, ey
+        return int(max(8, min(sw - 8, hx))), int(max(8, min(sh - 8, hy)))
+
     def _core_candidates(self, tpl_img: np.ndarray, screen_bgr: np.ndarray,
                          roi: tuple[int, int, int, int], confidence: float,
                          rx: float, ry: float, anchor: list,
@@ -785,22 +806,45 @@ class Executor:
         before_hwnd, before_title = _foreground_window()
         last_err = ""
         verify_failed = False
+        hover_tried = False
+        hover_note = ""
         for attempt in range(1, retries + 1):
             diag: list = []
             try:
-                candidates = self._find_candidates(tpl_img, screen_bgr, confidence, diag, roi=roi)
-                # 录制步骤增加中心图标抗悬停备用通道
-                if roi is not None:
-                    candidates.extend(self._core_candidates(
-                        tpl_img, screen_bgr, roi, confidence, rx, ry,
-                        step.get("recorded_anchor") or [], sw, sh, diag))
-                checked = []
-                for cand in candidates:
-                    v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
-                                               screen_bgr, verify_enabled, confidence,
-                                               core_match=bool(cand.get("core_match")))
-                    checked.append((cand, v))
-                passed = [(c, v) for c, v in checked if v["passed"]]
+                def _scan():
+                    cands = self._find_candidates(tpl_img, screen_bgr, confidence, diag, roi=roi)
+                    # 录制步骤增加中心图标抗悬停备用通道
+                    if roi is not None:
+                        cands.extend(self._core_candidates(
+                            tpl_img, screen_bgr, roi, confidence, rx, ry,
+                            step.get("recorded_anchor") or [], sw, sh, diag))
+                    chk = []
+                    for cand in cands:
+                        v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
+                                                   screen_bgr, verify_enabled, confidence,
+                                                   core_match=bool(cand.get("core_match")))
+                        chk.append((cand, v))
+                    return cands, [(c, v) for c, v in chk if v["passed"]], chk
+
+                candidates, passed, checked = _scan()
+                if not passed and roi is not None and not hover_tried:
+                    # 录制时鼠标悬停在目标上会触发按钮/任务栏高亮（如浏览器右上角关闭 X 变红），
+                    # 回放时鼠标不在该处导致整块模板与上下文全变；复现悬停后重新抓屏再匹配。
+                    hover_tried = True
+                    hp = self._hover_point(step.get("recorded_anchor") or [], candidates, sw, sh)
+                    if hp is not None:
+                        pyautogui.moveTo(hp[0], hp[1], duration=0.15)
+                        time.sleep(0.35)
+                        screen = pyautogui.screenshot()
+                        screen_bgr = np.array(screen.convert("RGB"))[:, :, ::-1]
+                        hover_note = f"（悬停复现 {hp} 后重新识图）"
+                        self._log("DEBUG", f"第 {idx} 步 · 第 {attempt} 次未直接命中，已移动鼠标到录制落点 {hp} "
+                                           "复现悬停高亮后重新抓屏匹配")
+                        self._event("match_hover_retry",
+                                    f"第 {idx} 步 · 移动鼠标到 {hp} 复现录制时的悬停高亮态后重新识图",
+                                    extra={"step": idx, "attempt": attempt, "hover_xy": list(hp)})
+                        diag.clear()
+                        candidates, passed, checked = _scan()
                 if passed:
                     cand, v = max(passed, key=lambda item: item[1]["combined"])
                     scale, score = cand["scale"], cand["score"]
@@ -808,14 +852,21 @@ class Executor:
                     cx, cy = cand["cx"], cand["cy"]
                     px = left + nw * rx
                     py = top + nh * ry
+                    # 录制步骤极端边缘落点（如右上角关闭按钮 ry=0）往控件内收一点，
+                    # 避免点在窗口/屏幕边缘 1 像素上没触发控件
+                    if roi is not None:
+                        if ry <= 0.05 and top <= 4:
+                            py = top + max(6.0, nh * 0.25)
+                        if rx >= 0.95 and left + nw >= sw - 4:
+                            px = left + nw - max(6.0, nw * 0.25)
                     core_tag = "（抗悬停核心匹配）" if cand.get("core_match") else ""
                     self._log("DEBUG",
-                              f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}：候选 {len(checked)} 个，"
+                              f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：候选 {len(checked)} 个，"
                               f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"
                               f"落点局部={v['anchor_score']}，特征点={v['orb_score']}，综合={v['combined']:.3f}，缩放={scale:.3f}，"
                               f"命中中心=({int(cx)},{int(cy)})，实际点击坐标=({int(px)},{int(py)})")
                     self._event("match_ok",
-                                f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}：模板 {score:.3f} / 上下文 {v['ctx_score']} / "
+                                f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：模板 {score:.3f} / 上下文 {v['ctx_score']} / "
                                 f"落点 {v['anchor_score']} / 综合 {v['combined']:.3f}，点击 ({int(px)},{int(py)})",
                                 extra={"attempt": attempt, "score": round(score, 4),
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
