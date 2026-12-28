@@ -277,6 +277,25 @@ def _flat_template_info(tpl: np.ndarray) -> tuple[bool, float, float]:
         return False, 0.0, 1.0
 
 
+def _uniform_tint_ok(ring_bad, ring_bad_max, ring_score, ring_min, ctx_ok, anchor_ok,
+                     tpl_score, score_min, comp_bad, side_bad, side_comp) -> bool:
+    """判定「紧邻外圈差异」是否只是同一按钮的悬停/激活态配色变化。
+
+    同一按钮在录制/回放时配色整体变亮/变暗，会让原始坏点占比虚高；
+    但只要外圈相关系数高、扣除逐边中位色偏后结构一致，且模板/上下文/落点均通过，
+    就应视为同一目标放行。按钮上/外侧常紧邻不变色的白色页面背景，
+    因此不能要求四边全部变色：至少 2 边明显色差、至少 3 边补偿后结构一致即可。
+    """
+    return bool(
+        ring_bad is not None and ring_bad > ring_bad_max
+        and ring_score is not None and ring_score >= max(ring_min, 0.85)
+        and ctx_ok and anchor_ok and tpl_score >= score_min
+        and comp_bad is not None and comp_bad <= 0.18
+        and side_bad and sum(1 for b in side_bad if b >= 0.45) >= 2
+        and side_comp and sum(1 for b in side_comp if b <= 0.08) >= 3
+    )
+
+
 class StepResult:
     def __init__(self, ok: bool, message: str = "", need_choice: bool = False):
         self.ok = ok
@@ -670,16 +689,10 @@ class Executor:
         anchor_ok = anchor_score is None or anchor_score >= anchor_min
         # 紧邻外圈阈值 10%：正常循环里鼠标悬停高亮、窗口边缘、提示条会带来约 5% 轻微变化，
         # 而点到相邻图标/文字时坏点占比通常 >15%（实测相邻目标 17.7%），10% 既能放行轻微变化又能拦住误点。
-        # 例外：同一按钮在录制/回放时悬停或窗口激活态配色整体变亮/变暗（如暗红→亮红），
-        # 四边均匀色差导致原始坏点 >90%，但相关系数高、扣除逐边中位色偏后结构一致，应视为同一目标放行。
-        uniform_tint = bool(
-            ring_bad is not None and ring_bad > ring_bad_max
-            and ring_score is not None and ring_score >= max(ring_min, 0.70)
-            and ctx_ok and anchor_ok and tpl_score >= score_min
-            and comp_bad is not None and comp_bad <= 0.18
-            and side_bad and min(side_bad) >= 0.45
-            and side_comp and sum(1 for b in side_comp if b <= 0.08) >= 3
-        )
+        # 例外：同一按钮悬停/激活态配色变化导致的均匀色差，结构一致时放行
+        uniform_tint = _uniform_tint_ok(
+            ring_bad, ring_bad_max, ring_score, ring_min,
+            ctx_ok, anchor_ok, tpl_score, score_min, comp_bad, side_bad, side_comp)
         ring_ok = ring_score is None or (ring_score >= ring_min and (
             ring_bad is None or ring_bad <= ring_bad_max or uniform_tint))
         bad_for_score = (comp_bad if uniform_tint and comp_bad is not None else ring_bad) or 0.0
