@@ -35,7 +35,7 @@ from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.13"
+APP_TITLE = "步骤自动化助手 v1.2.14"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -654,11 +654,12 @@ class App:
                     else:
                         fcx, fcy = full_img.width * rx, full_img.height * ry
                     full_img = self._marked_preview(full_img, fcx, fcy, scaled_box)
+                rec_note = "｜左上角纯色块 = 录制浮窗遮除区" if full_path.name.startswith("rec_") else ""
                 items.append((
                     "① 粘贴的完整截图（全图；红框 = 框选区域，红色十字 + 黄点 = 点击位置）",
                     full_img,
                     f"完整原图 {full_img.width}×{full_img.height} 像素｜"
-                    f"框内落点：横向{int(rx*100)}% / 纵向{int(ry*100)}%｜{full_path.name}",
+                    f"框内落点：横向{int(rx*100)}% / 纵向{int(ry*100)}%｜{full_path.name}{rec_note}",
                 ))
             else:
                 items.append((

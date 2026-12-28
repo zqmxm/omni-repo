@@ -384,6 +384,38 @@ def _drop_ime_draft_events(events: list[dict]) -> list[dict]:
     return out
 
 
+def _clean_exclude_rects(arr: np.ndarray,
+                         exclude_rects: list[tuple[int, int, int, int]]) -> np.ndarray:
+    """把浮窗矩形用紧邻区域的中位背景色平铺遮除（纯函数，便于离线验证）。
+
+    旧实现整块复制矩形正下方的画面，浏览器最大化时会把标签栏/文字重复一遍，
+    在「查看点击位置」的完整原图里形成明显的界面重影。
+    """
+    out = arr.copy()
+    ih, iw = out.shape[:2]
+    for x0, y0, x1, y1 in exclude_rects:
+        x0, y0 = max(0, int(x0)), max(0, int(y0))
+        x1, y1 = min(iw, int(x1)), min(ih, int(y1))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        band = None
+        for sl in (
+            slice(y1, min(ih, y1 + 8)),
+            slice(max(0, y0 - 8), y0),
+            slice(y0, y1),
+        ):
+            if sl.start < sl.stop:
+                cand = out[sl, x0:x1].reshape(-1, 3)
+                if cand.size:
+                    band = cand
+                    break
+        if band is None:
+            continue
+        color = np.median(band, axis=0).astype(np.uint8)
+        out[y0:y1, x0:x1] = color[None, None, :]
+    return out
+
+
 def _looks_like_file_copy(text: str) -> bool:
     """复制文件路径/多选文件时剪贴板里是带盘符的路径列表，不当作输入文字。"""
     t = str(text or "").strip()
@@ -798,27 +830,11 @@ class ScreenRecorder:
         return 0 <= x <= right + 16 and y >= max(0, top - 16) and y <= bottom + 24
 
     def _clean_frame(self, img: Image.Image) -> Image.Image:
-        """把录制浮窗所在矩形用相邻画面补掉，避免红条被录进模板/上下文/视频。"""
+        """把录制浮窗所在矩形用相邻背景色平铺遮掉，避免红条/重影被录进模板/视频。"""
         if not self.exclude_rects:
             return img
         try:
-            arr = np.array(img)
-            ih, iw = arr.shape[:2]
-            for x0, y0, x1, y1 in self.exclude_rects:
-                x0, y0 = max(0, int(x0)), max(0, int(y0))
-                x1, y1 = min(iw, int(x1)), min(ih, int(y1))
-                if x1 <= x0 or y1 <= y0:
-                    continue
-                h = y1 - y0
-                # 优先复制矩形正下方同高度的一条画面；放不下则复制正上方一条
-                if y1 + h <= ih:
-                    arr[y0:y1, x0:x1] = arr[y1:y1 + h, x0:x1]
-                elif y0 - h >= 0:
-                    arr[y0:y1, x0:x1] = arr[y0 - h:y0, x0:x1]
-                else:
-                    row = arr[min(ih - 1, y1), x0:x1]
-                    arr[y0:y1, x0:x1] = row[None, :, :]
-            return Image.fromarray(arr)
+            return Image.fromarray(_clean_exclude_rects(np.array(img), self.exclude_rects))
         except Exception:
             return img
 
