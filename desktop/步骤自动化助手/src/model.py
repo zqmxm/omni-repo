@@ -1,7 +1,8 @@
 """任务与步骤的数据模型。
 
 不再有「步骤类型」概念：每一步都是通用步骤，可同时配置
-粘贴截图框选位置（左键单击、左键双击、右键单击、仅移动不点击）
+粘贴截图框选位置（左键单击、左键双击、右键单击、中键单击、仅移动不点击、
+按住左键拖动、按住左键拖滚动条、滚轮上滚/下滚）
 / 输入文字 / 上传文件夹 / 按键 / 等待，执行时按固定顺序依次执行，
 填了就执行、留空就跳过。
 
@@ -37,26 +38,43 @@ STEP_TYPES = {
 
 ALL_TYPES = list(STEP_TYPES.keys())
 
-# 鼠标到达框选位置后的 4 种动作（界面单选，互斥）
+# 鼠标到达框选位置后的动作（界面单选，互斥；含拖动、滚动条拖动、滚轮）
 CLICK_ACTIONS = {
     "left_click": "鼠标左键单击",
     "double_click": "鼠标左键双击",
     "right_click": "鼠标右键单击",
+    "middle_click": "鼠标中键单击",
     "move_only": "仅移动到此位置（不点击）",
+    "left_drag": "按住左键不放拖动到指定位置",
+    "scrollbar_drag": "按住左键不放拖动界面滚动条",
+    "wheel_down": "滚轮向下滚动",
+    "wheel_up": "滚轮向上滚动",
 }
 # 界面单选按钮用简短文案，避免右侧编辑区横向被截断
 CLICK_ACTION_UI = {
     "left_click": "鼠标左键单击",
     "double_click": "鼠标左键双击",
     "right_click": "鼠标右键单击",
+    "middle_click": "鼠标中键单击",
     "move_only": "仅移动不点击",
+    "left_drag": "按住左键拖动",
+    "scrollbar_drag": "按住左键拖滚动条",
+    "wheel_down": "滚轮向下滚动",
+    "wheel_up": "滚轮向上滚动",
 }
 CLICK_ACTION_SHORT = {
     "left_click": "左键单击",
     "double_click": "左键双击",
     "right_click": "右键单击",
+    "middle_click": "中键单击",
     "move_only": "仅移动",
+    "left_drag": "左键拖动",
+    "scrollbar_drag": "拖滚动条",
+    "wheel_down": "滚轮下滚",
+    "wheel_up": "滚轮上滚",
 }
+DRAG_ACTIONS = {"left_drag", "scrollbar_drag"}
+WHEEL_ACTIONS = {"wheel_down", "wheel_up"}
 
 # 所有动作字段（每一步都拥有全部字段，用哪个填哪个）
 COMMON_DEFAULTS = {
@@ -70,7 +88,17 @@ COMMON_DEFAULTS = {
     "loop_positions": {},       # 按循环次数分别设置的点击位置 {"1": {...}, "2": {...}}
     "click_rx": 0.5,            # 点击点相对框选区域的横向比例（0~1）
     "click_ry": 0.5,            # 点击点相对框选区域的纵向比例（0~1）
-    "click_action": "left_click",  # 鼠标动作：left_click / double_click / right_click / move_only
+    "click_action": "left_click",  # 鼠标动作：单击/双击/右键/中键/仅移动/左键拖动/拖滚动条/滚轮
+    "drag_dx": 0,               # 按住左键拖动终点相对起点的水平位移（录制屏幕物理像素）
+    "drag_dy": 0,               # 按住左键拖动终点相对起点的垂直位移
+    "drag_duration": 0.5,       # 拖动耗时（秒），复原当时按住的节奏
+    "drag_points": [],          # 可选拖动轨迹 [[dx,dy], ...]，完全复原拖动路径
+    "drag_button": "left",      # 拖动按键（left / right / middle）
+    "wheel_clicks": 0,          # 滚轮格数（正数向上、负数向下）
+    "recorded_screen": [],      # 录制时屏幕尺寸 [宽, 高]，回放时按比例缩放拖动距离
+    "recorded_t": 0.0,          # 录制原始时间戳（秒），用于核对当时的先后顺序
+    "recorded_trace": [],       # 本步对应的原始键鼠明细（毫秒时间线，便于完全复原）
+    "copied_text": "",          # 复制快捷键附带读到的剪贴板文本（仅作核对，回放不自动写剪贴板）
     "text": "",                 # 输入内容
     "clear_first": True,        # 输入前是否先清空
     "file_path": "",            # 上传文件夹（兼容旧任务里的单个文件路径）
@@ -112,10 +140,20 @@ def step_summary(step: dict) -> str:
         rx = float(step.get("click_rx", 0.5) or 0.5)
         ry = float(step.get("click_ry", 0.5) or 0.5)
         mark = "中心" if abs(rx - 0.5) < 0.02 and abs(ry - 0.5) < 0.02 else f"{int(rx*100)}%,{int(ry*100)}%"
-        act = CLICK_ACTION_SHORT.get(get_click_action(step), "左键单击")
+        act_key = get_click_action(step)
+        act = CLICK_ACTION_SHORT.get(act_key, "左键单击")
         if act == "仅移动":
             act = "移到"
-        parts.append(f"{act}:{Path(step['template']).name}({mark})")
+        name = Path(step["template"]).name
+        if act_key in DRAG_ACTIONS:
+            dx = int(round(float(step.get("drag_dx", 0) or 0)))
+            dy = int(round(float(step.get("drag_dy", 0) or 0)))
+            parts.append(f"{act}:{name}({mark})→({dx:+d},{dy:+d})")
+        elif act_key in WHEEL_ACTIONS:
+            n = abs(int(step.get("wheel_clicks", 0) or 0)) or 1
+            parts.append(f"{act}{n}格:{name}({mark})")
+        else:
+            parts.append(f"{act}:{name}({mark})")
     loops_pos = step.get("loop_positions") or {}
     if isinstance(loops_pos, dict) and loops_pos:
         nums = sorted(int(k) for k in loops_pos if str(k).isdigit())
@@ -129,7 +167,10 @@ def step_summary(step: dict) -> str:
         is_folder = fp.is_dir() or bool(step.get("upload_all")) or not fp.suffix
         parts.append(f"{'文件夹' if is_folder else '上传'}:{fp.name}({mode})")
     if step.get("key"):
-        parts.append(f"按键:{step['key']}")
+        k = str(step["key"])
+        if str(step.get("copied_text", "")).strip():
+            k += f"(已复制「{str(step['copied_text']).strip()[:12]}」)"
+        parts.append(f"按键:{k}")
     if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
         parts.append(f"等待:{step['seconds']}秒")
     return " ".join(parts) if parts else "空白步骤"

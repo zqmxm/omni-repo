@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 import threading
 import time
@@ -26,7 +27,7 @@ from tkinter import (
 from model import (
     new_step, new_task, step_summary,
     load_task, validate_task, friendly_error,
-    get_click_action, CLICK_ACTION_UI, context_pad,
+    get_click_action, CLICK_ACTION_UI, DRAG_ACTIONS, WHEEL_ACTIONS, context_pad,
 )
 from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
@@ -35,16 +36,16 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.22"
+APP_TITLE = "步骤自动化助手 v1.2.23"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
-    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点，点旁边「👁 查看」可看粘贴的完整原图、红框框选区域和红色十字/黄点落点；四选一：左键单击 / 左键双击 / 右键单击 / 仅移动不点击（双击会等新窗口就绪）。\n"
+    "2. 鼠标动作：截图 → 点「点击位置图片」按 Ctrl+V 粘贴并框选落点，点旁边「👁 查看」可看粘贴的完整原图、红框框选区域和红色十字/黄点落点（拖动动作还画绿色箭头指向终点）；可选左键单击 / 左键双击 / 右键单击 / 中键单击 / 仅移动不点击 / 按住左键拖动 / 按住左键拖滚动条 / 滚轮上滚 / 滚轮下滚（双击会等新窗口就绪）。\n"
     "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
     "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；点「导出日志/排查包」直接生成桌面 zip，包内首位附「诊断摘要_先看我.txt」自动写明失败原因与处理建议，发助手即可秒定位。\n"
-    "7. 🎥 录制生成步骤：点「录制生成步骤」后正常操作电脑，软件后台录视频并同步记录点击/输入/上传（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮），点「⏹ 停止录制」或按 F10 自动生成可逐条修改的步骤；中文输入法在浏览器搜索框等输入框直接打字也能自动读取；回放时录制步骤只在原落点附近识图，界面变了请重新录制或改该步截图。视频保存在 tasks/recordings/。\n"
+    "7. 🎥 录制生成步骤：点「录制生成步骤」后像平时一样操作电脑，后台录像并同步按毫秒时间线完整记录每一次键盘按下/松开（含全部按键、组合键、复制 Ctrl+C）、鼠标左/右/中键按下与松开、按住左键不放拖动到哪（含拖选文字、拖界面滚动条、拖文件）和滚轮方向格数（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮）；点「⏹ 停止录制」或按 F10 自动生成按原顺序排列、可逐条修改的步骤，点「🕒 查看录制原始动作时间线」可核对当时几点几分按了什么。回放时录制步骤只在原落点附近识图，拖动距离按屏幕大小等比缩放。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
     "9. 每轮不同点击位置：在「① 鼠标动作位置」点「➕ 添加第 N 次循环位置」，按循环次数分别截图框选（第 1 次点哪里、第 2 次点哪里…）；设置了 N 个位置后，第 N+1 次循环自动回到第 1 个位置依次循环。\n"
 )
@@ -471,9 +472,52 @@ class App:
             return box
 
         self._row("鼠标动作：", _mouse_action_group)
-        Label(self.editor, text="　「仅移动到此位置」= 只把鼠标移动到框选落点，不单击、不双击、不右键。",
-              font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
+        Label(self.editor,
+              text="　「仅移动到此位置」= 只移动不点；「按住左键拖动 / 拖滚动条」= 到落点按住左键不放拖到下方设定的终点再松开；"
+                   "「滚轮」= 到落点后按设定格数滚动。录制生成时会自动填好这些参数。",
+              wraplength=540, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
+            padx=16, pady=0, anchor=W)
         self._editor_vars["click_action"] = ca
+
+        # 拖动 / 滚轮的复原参数（录制生成或手工修改都在这里调整）
+        drag_box = Frame(self.editor)
+        drag_box.pack(padx=16, pady=(4, 0), anchor=W, fill=X)
+        Label(drag_box, text="　拖动 / 滚轮复原参数",
+              font=("Microsoft YaHei", 8, "bold"), fg="#16a085").pack(anchor=W)
+        drow = Frame(drag_box)
+        drow.pack(anchor=W, pady=(2, 0))
+        Label(drow, text="拖动水平位移(px)：", font=("Microsoft YaHei", 9)).pack(side=LEFT)
+        ddx = IntVar(value=int(float(step.get("drag_dx", 0) or 0)))
+        ttk.Spinbox(drow, from_=-4000, to=4000, increment=10, textvariable=ddx,
+                    width=8).pack(side=LEFT, padx=(2, 10))
+        Label(drow, text="垂直位移(px)：", font=("Microsoft YaHei", 9)).pack(side=LEFT)
+        ddy = IntVar(value=int(float(step.get("drag_dy", 0) or 0)))
+        ttk.Spinbox(drow, from_=-4000, to=4000, increment=10, textvariable=ddy,
+                    width=8).pack(side=LEFT, padx=(2, 10))
+        Label(drow, text="按住时长(秒)：", font=("Microsoft YaHei", 9)).pack(side=LEFT)
+        ddur = DoubleVar(value=float(step.get("drag_duration", 0.5) or 0.5))
+        ttk.Spinbox(drow, from_=0.1, to=10.0, increment=0.1, textvariable=ddur,
+                    width=6).pack(side=LEFT, padx=(2, 0))
+        self._editor_vars["drag_dx"] = ddx
+        self._editor_vars["drag_dy"] = ddy
+        self._editor_vars["drag_duration"] = ddur
+
+        wrow = Frame(drag_box)
+        wrow.pack(anchor=W, pady=(3, 0))
+        Label(wrow, text="滚轮格数：", font=("Microsoft YaHei", 9)).pack(side=LEFT)
+        wclk = IntVar(value=max(1, abs(int(step.get("wheel_clicks", 0) or 0))))
+        ttk.Spinbox(wrow, from_=1, to=60, increment=1, textvariable=wclk,
+                    width=6).pack(side=LEFT, padx=(2, 8))
+        Button(wrow, text="🕒 查看录制原始动作时间线", command=self._view_recorded_trace,
+               fg="white", bg="#8e44ad", font=("Microsoft YaHei", 8, "bold"),
+               padx=6).pack(side=LEFT)
+        self._editor_vars["wheel_clicks"] = wclk
+        Label(drag_box,
+              text="　录制时的位移按当时屏幕分辨率保存，回放会按屏幕大小等比缩放；"
+                   "「👁 查看」里绿色箭头 = 拖动终点。拖动滚动条、拖选文字后按 Ctrl+C 复制、"
+                   "按住拖文件都会按原始先后顺序分别生成步骤。",
+              wraplength=540, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
+            anchor=W, pady=(2, 2))
 
         # ===== 2. 输入文字 =====
         self._section("② 输入文字（填了才输入）")
@@ -591,8 +635,9 @@ class App:
 
     @staticmethod
     def _marked_preview(img: Image.Image, cx: float, cy: float,
-                        box: tuple | None = None) -> Image.Image:
-        """在图片副本上画红框 + 红色十字 + 黄色圆点，直观标出真实点击位置。"""
+                        box: tuple | None = None,
+                        end_xy: tuple[float, float] | None = None) -> Image.Image:
+        """在图片副本上画红框 + 红色十字 + 黄色圆点，拖动动作另画绿色箭头与终点。"""
         out = img.convert("RGB").copy()
         d = ImageDraw.Draw(out)
         w, h = out.size
@@ -608,6 +653,13 @@ class App:
         r = max(4, lw * 2)
         d.ellipse((x - r, y - r, x + r, y + r), fill=(255, 200, 0),
                   outline=(255, 0, 0), width=max(1, lw // 2))
+        if end_xy is not None:
+            ex, ey = int(round(end_xy[0])), int(round(end_xy[1]))
+            ex, ey = min(max(0, ex), w - 1), min(max(0, ey), h - 1)
+            d.line((x, y, ex, ey), fill=(0, 180, 60), width=max(2, lw))
+            er = max(5, r)
+            d.ellipse((ex - er, ey - er, ex + er, ey + er), fill=(0, 220, 80),
+                      outline=(0, 120, 40), width=max(1, lw // 2))
         return out
 
     @staticmethod
@@ -787,6 +839,10 @@ class App:
                         step[k] = _ev(k)
             box = step.get("capture_box")
             orig_size = step.get("capture_image_size")
+            act_key = get_click_action(step)
+            rec_screen = step.get("recorded_screen") or []
+            drag_dx = float(step.get("drag_dx", 0) or 0)
+            drag_dy = float(step.get("drag_dy", 0) or 0)
             items = []
 
             # 1) 粘贴过来的完整原图（全图、不裁切）+ 红框框选区域 + 红色十字/黄点落点
@@ -823,13 +879,22 @@ class App:
                         fcy = scaled_box[1] + (scaled_box[3] - scaled_box[1]) * ry
                     else:
                         fcx, fcy = full_img.width * rx, full_img.height * ry
-                    full_img = self._marked_preview(full_img, fcx, fcy, scaled_box)
+                    end_xy = None
+                    if act_key in DRAG_ACTIONS:
+                        if len(rec_screen) >= 2 and float(rec_screen[0]) > 0 and float(rec_screen[1]) > 0:
+                            end_xy = (fcx + drag_dx * full_img.width / float(rec_screen[0]),
+                                      fcy + drag_dy * full_img.height / float(rec_screen[1]))
+                        else:
+                            end_xy = (fcx + drag_dx, fcy + drag_dy)
+                    full_img = self._marked_preview(full_img, fcx, fcy, scaled_box, end_xy=end_xy)
                 rec_note = "｜左上角纯色块 = 录制浮窗遮除区" if full_path.name.startswith("rec_") else ""
+                drag_note = (f"｜绿色箭头 = 按住拖动到 ({int(round(drag_dx)):+d},{int(round(drag_dy)):+d})"
+                             if act_key in DRAG_ACTIONS else "")
                 items.append((
-                    "① 粘贴的完整截图（全图；红框 = 框选区域，红色十字 + 黄点 = 点击位置）",
+                    "① 粘贴的完整截图（全图；红框 = 框选区域，红色十字 + 黄点 = 起点，绿色箭头 = 拖动终点）",
                     full_img,
                     f"完整原图 {full_img.width}×{full_img.height} 像素｜"
-                    f"框内落点：横向{int(rx*100)}% / 纵向{int(ry*100)}%｜{full_path.name}{rec_note}",
+                    f"框内落点：横向{int(rx*100)}% / 纵向{int(ry*100)}%｜{full_path.name}{rec_note}{drag_note}",
                 ))
             else:
                 items.append((
@@ -869,7 +934,7 @@ class App:
         top.grab_set()
 
         Label(top, text=(f"第 {loop_no} 次循环 · " if loop_no else "")
-              + "点击位置预览：① 为粘贴的完整原图；红框 = 框选区域，红色十字 + 黄点 = 鼠标实际点击位置",
+              + "点击位置预览：① 为粘贴的完整原图；红框 = 框选区域，红色十字 + 黄点 = 起点，绿色箭头 = 拖动终点",
               fg="white", bg="#c0392b", font=("Microsoft YaHei", 10), pady=6).pack(fill=X)
 
         container = Frame(top)
@@ -923,6 +988,77 @@ class App:
         Button(top, text="关闭", command=top.destroy, fg="white", bg="#2980b9",
                font=("Microsoft YaHei", 10, "bold")).pack(pady=8)
         top.after(50, lambda: (_on_configure(), cv.yview_moveto(0)))
+
+    def _view_recorded_trace(self):
+        """查看录制时的毫秒级原始键鼠时间线：什么时候按了什么键、鼠标哪键按下/松开/拖动/滚轮。"""
+        trace = []
+        title = "录制原始动作时间线"
+        step = (self.task["steps"][self.current_index]
+                if self.current_index is not None
+                and 0 <= self.current_index < len(self.task["steps"]) else {})
+        if step.get("recorded_trace"):
+            trace = list(step["recorded_trace"])
+            title = f"第 {self.current_index + 1} 步 · 录制原始动作时间线"
+        else:
+            rl = getattr(self, "runlog", None)
+            ef = getattr(rl, "events_file", None)
+            if ef is not None and Path(ef).is_file():
+                try:
+                    for line in reversed(Path(ef).read_text("utf-8", errors="replace").splitlines()):
+                        if not line.strip():
+                            continue
+                        ev = json.loads(line)
+                        if ev.get("kind") == "ui_record_events" and \
+                                (ev.get("extra") or {}).get("raw_timeline"):
+                            trace = list(ev["extra"]["raw_timeline"])
+                            title = "本次录制完整原始动作时间线"
+                            break
+                except Exception:
+                    pass
+        top = Toplevel(self.root)
+        top.title(title)
+        dpi = getattr(self, "dpi_scale", 1.0)
+        top.geometry(f"{int(780 * dpi)}x{int(560 * dpi)}")
+        top.transient(self.root)
+        Label(top, text=title + "（相对录制开始的秒数，精确到毫秒）",
+              fg="white", bg="#8e44ad", font=("Microsoft YaHei", 10, "bold"), pady=6).pack(fill=X)
+        box = Frame(top)
+        box.pack(fill=BOTH, expand=True, padx=8, pady=6)
+        txt = Text(box, wrap="word", font=("Consolas", 9), bg="#fbfbfb")
+        sb = Scrollbar(box, orient=VERTICAL, command=txt.yview)
+        txt.config(yscrollcommand=sb.set)
+        txt.pack(side=LEFT, fill=BOTH, expand=True)
+        sb.pack(side=RIGHT, fill=Y)
+        if not trace:
+            txt.insert(END, "暂无录制原始时间线。\n\n"
+                       "点「🎥 录制生成步骤」录一次操作后，这里会列出每一次键盘按下/松开、"
+                       "鼠标按键按下/松开、滚动、拖动轨迹的精确时间，方便核对是否需要修改步骤。\n")
+        else:
+            lines = []
+            for r in trace:
+                t = float(r.get("t", 0))
+                k = str(r.get("kind", ""))
+                stamp = f"[{int(t // 60):02d}:{t % 60:06.3f}]"
+                if k in ("key_down", "key_up"):
+                    act = "按下" if k == "key_down" else "松开"
+                    mods = "+".join(r.get("mods") or [])
+                    name = str(r.get("name") or f"键码{r.get('vk', '?')}")
+                    lines.append(f"{stamp} 键盘{act}：{mods + '+' if mods else ''}{name}")
+                elif k in ("mouse_down", "mouse_up"):
+                    act = "按下" if k == "mouse_down" else "松开"
+                    btn = {"left": "左键", "right": "右键", "middle": "中键"}.get(
+                        str(r.get("button")), str(r.get("button")))
+                    lines.append(f"{stamp} 鼠标{btn}{act}：({r.get('x')}, {r.get('y')})")
+                elif k == "wheel":
+                    direction = "向上" if int(r.get("delta", 0)) > 0 else "向下"
+                    lines.append(f"{stamp} 鼠标滚轮{direction} {abs(int(r.get('clicks', 0) or 0))} 格："
+                                 f"({r.get('x')}, {r.get('y')})，增量 {r.get('delta')}")
+                else:
+                    lines.append(f"{stamp} {k}" + (f"：{r.get('text', '')}" if r.get("text") else ""))
+            txt.insert(END, "\n".join(lines) + "\n")
+        txt.config(state="disabled")
+        Button(top, text="关闭", command=top.destroy, fg="white", bg="#8e44ad",
+               font=("Microsoft YaHei", 10, "bold")).pack(pady=8)
 
     def _on_paste(self, event=None):
         """全局 Ctrl+V：剪贴板是图片时，自动弹出框选窗口，不再走上传文件。"""
@@ -1078,6 +1214,10 @@ class App:
                 if ek in self._editor_vars:
                     step[ek] = self._editor_vars[ek]
             step["click_action"] = str(self._editor_vars["click_action"].get())
+            for ek, conv in (("drag_dx", int), ("drag_dy", int),
+                             ("drag_duration", float), ("wheel_clicks", int)):
+                if ek in self._editor_vars:
+                    step[ek] = conv(self._editor_vars[ek].get())
             # 同步旧字段，便于老版本任务文件/排查包识别
             step["double_click"] = step["click_action"] == "double_click"
             step["text"] = self._editor_vars["text"].get()
@@ -1256,9 +1396,12 @@ class App:
         ok = messagebox.askyesno(
             "录制生成步骤",
             "点「是」后本软件会自动最小化，请像平时一样操作电脑：\n"
-            "· 后台同步录制屏幕视频，并记录鼠标单击/双击/右键、输入文字、按键和上传文件夹；\n"
+            "· 后台录制屏幕视频，并按毫秒时间线完整记录每一次键盘按下/松开、按了什么键、"
+            "鼠标左/右/中键按下与松开、按住左键拖动到哪（含拖界面滚动条、拖选文字复制）、"
+            "滚轮方向和格数、输入文字与上传文件夹；\n"
             "· 操作完成后，点屏幕左上角红色「⏹ 停止并生成步骤」，或按 F10；\n"
-            "· 自动生成的步骤与手工配置完全一致，可逐条修改、增删、调整顺序。\n\n"
+            "· 自动生成的步骤按原始先后顺序排列，与手工配置完全一致，可逐条修改、增删、调整顺序；"
+            "在鼠标动作区点「🕒 查看录制原始动作时间线」可核对当时每一下操作。\n\n"
             "现在开始录制吗？",
         )
         if not ok:
@@ -1406,17 +1549,22 @@ class App:
             if rec is not None:
                 def _record_events_summary(r):
                     brief = []
-                    for e in list(r._events)[:40]:
+                    for e in list(r._events)[:120]:
                         item = {"t": round(float(e.get("t", 0)), 2), "kind": e.get("kind")}
-                        for k in ("x", "y", "text", "key", "source", "folder"):
-                            if e.get(k) not in (None, ""):
+                        for k in ("x", "y", "x1", "y1", "dx", "dy", "duration", "button",
+                                  "path", "delta", "clicks", "text", "key", "source",
+                                  "folder", "copied_text", "t_up", "screen"):
+                            if e.get(k) not in (None, "", []):
                                 item[k] = e[k]
                         brief.append(item)
                     self._event(
                         "ui_record_events",
                         f"录制原始动作明细：捕获 {len(r._events)} 条，"
+                        f"毫秒键鼠时间线 {len(getattr(r, '_raw_timeline', []))} 条，"
                         f"浮窗/自身点击忽略 {len(r._ignored_clicks)} 次",
-                        extra={"events": brief, "ignored": list(r._ignored_clicks)[:30]},
+                        extra={"events": brief,
+                               "raw_timeline": list(getattr(r, "_raw_timeline", []))[:600],
+                               "ignored": list(r._ignored_clicks)[:30]},
                         level="DEBUG")
                 self.root.after(0, lambda r=rec: _record_events_summary(r))
             if rec is not None:
@@ -1470,8 +1618,10 @@ class App:
                            "steps": steps},
                     level="OK")
         messagebox.showinfo("生成成功",
-                            f"已生成 {len(steps)} 个步骤并选中第 {start_idx + 1} 步。\n"
-                            "可在右侧逐条修改动作、文字、上传文件夹、等待时间等，也可删除/调整顺序。\n\n"
+                            f"已按当时操作顺序生成 {len(steps)} 个步骤并选中第 {start_idx + 1} 步。\n"
+                            "键盘按键、鼠标按住拖动（含拖滚动条/拖选复制）、滚轮均已复原为可编辑步骤；"
+                            "可在右侧逐条修改动作、拖动位移、文字、上传文件夹、等待时间等，"
+                            "也可点「🕒 查看录制原始动作时间线」核对当时每一下操作。\n\n"
                             f"录制视频保存在：{video_path}")
 
     def _set_buttons_recording(self, recording: bool):

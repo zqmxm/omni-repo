@@ -3,15 +3,17 @@
 用户点「🎥 录制生成步骤」后：
 1. 软件自动最小化，后台同步做三件事：
    - 按约 8 帧/秒抓屏并保存为 MP4 视频（留档、可回放）；
-   - 通过 Windows 低级鼠标/键盘钩子 + 剪贴板监听，记录真实鼠标点击、双击、
-     右键、按键、粘贴内容；
+   - 通过 Windows 低级鼠标/键盘钩子 + 剪贴板监听，按毫秒时间线完整记录
+     键盘按下/松开与组合键、鼠标左/右/中键按下与松开、按住不放的拖动轨迹、
+     界面滚动条拖动、鼠标滚轮、输入文字、复制/粘贴内容；
    - 检测系统「选择文件」对话框，读出所选文件所在文件夹。
-2. 停止后按时间顺序把操作合并成通用步骤（与手工配置的步骤结构完全一致），
+2. 停止后严格按原始先后顺序生成通用步骤（与手工配置的步骤结构完全一致），
    每个鼠标动作自动保存「点击位置图片模板 + 上下文图 + 完整原图 + 落点标注图」，
-   因此生成的步骤可以直接运行，也可以逐条修改（动作、文字、文件夹、等待等）。
+   拖动/滚轮还保存位移、轨迹、时长与录制屏幕尺寸，因此生成的步骤可以直接
+   完全复原当时的操作，也可以逐条修改（动作、文字、文件夹、等待等）。
 
-说明：纯视频画面无法可靠区分左键单击/双击/右键和输入文字，因此录制时
-同步采集输入事件，视频作为操作留档，两者按时间戳对齐生成步骤。
+说明：纯视频画面无法可靠区分按键、鼠标按钮和拖动轨迹，因此录制时
+同步采集完整键鼠时间线，视频作为操作留档，两者按时间戳对齐生成步骤。
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pyautogui
 import pyperclip
 from PIL import Image, ImageGrab
 
@@ -47,6 +50,9 @@ WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
 WM_MBUTTONDOWN = 0x0207
+WM_MBUTTONUP = 0x0206
+WM_MOUSEWHEEL = 0x020A
+WM_MOUSEHWHEEL = 0x020E
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 WM_GETTEXT = 0x000D
@@ -73,10 +79,28 @@ GCS_COMPSTR = 0x0008   # ImmGetCompositionStringW：输入法尚未上屏的组�
 SPECIAL_KEYS = {
     VK_RETURN: "enter", VK_ESCAPE: "esc", VK_TAB: "tab", VK_BACK: "backspace",
     VK_DELETE: "delete", VK_SPACE: "space",
+    0x2D: "insert", 0x2C: "printscreen", 0x2F: "help",
     0x21: "pageup", 0x22: "pagedown", 0x23: "end", 0x24: "home",
     0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
     0x70: "f1", 0x71: "f2", 0x72: "f3", 0x73: "f4", 0x74: "f5", 0x75: "f6",
     0x76: "f7", 0x77: "f8", 0x78: "f9", 0x79: "f10", 0x7A: "f11", 0x7B: "f12",
+    0x90: "numlock", 0x91: "scrolllock", 0x5D: "apps",
+    0xB0: "volumemute", 0xB1: "volumedown", 0xB2: "volumeup",
+    0xB3: "nexttrack", 0xB4: "prevtrack", 0xB5: "playpause",
+}
+for _i in range(13, 25):
+    SPECIAL_KEYS[0x6F + _i] = f"f{_i}"
+for _i in range(10):
+    SPECIAL_KEYS[0x60 + _i] = f"num{_i}"
+SPECIAL_KEYS.update({0x6A: "numadd", 0x6B: "numsub", 0x6C: "nummult",
+                     0x6D: "numdiv", 0x6E: "numdecimal"})
+
+# 左右修饰键统一按 pyautogui 的组合键名称处理
+_MOD_VKS = {
+    VK_CONTROL: "ctrl", 0xA2: "ctrl", 0xA3: "ctrl",
+    VK_SHIFT: "shift", 0xA0: "shift", 0xA1: "shift",
+    VK_MENU: "alt", 0xA4: "alt", 0xA5: "alt",
+    VK_LWIN: "win", VK_RWIN: "win",
 }
 
 # 可打印字符映射（英文/数字/常用符号；中文输入法一般经剪贴板粘贴捕获）
@@ -144,6 +168,17 @@ class MOUSEHOOKSTRUCT(ctypes.Structure):
         ("pt", wintypes.POINT),
         ("hwnd", wintypes.HWND),
         ("wHitTestCode", wintypes.UINT),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    """WH_MOUSE_LL 低级鼠标钩子的数据结构（mouseData 高 16 位为滚轮增量）。"""
+    _fields_ = [
+        ("pt", wintypes.POINT),
+        ("mouseData", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
         ("dwExtraInfo", ctypes.c_size_t),
     ]
 
@@ -234,6 +269,40 @@ def point_pid(x: int, y: int) -> int:
 
 _UIA_MOD = None
 _UIA_ROOT = None
+
+
+def window_rect_at(x: int, y: int) -> tuple[int, int, int, int] | None:
+    """取屏幕坐标处所属顶层窗口的物理矩形（用于识别是否拖的是窗口滚动条）。"""
+    try:
+        u32 = ctypes.windll.user32
+        h = u32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        if not h:
+            return None
+        root = u32.GetAncestor(h, GA_ROOT) or h
+        return win32_window_rect(int(root))
+    except Exception:
+        return None
+
+
+def _downsample_path(path: list[tuple], max_points: int = 40) -> list[tuple]:
+    """等间隔抽样拖动轨迹，既保留拐点又避免步骤 JSON 过大。"""
+    if len(path) <= max_points:
+        return list(path)
+    step = (len(path) - 1) / float(max_points - 1)
+    return [path[min(len(path) - 1, int(round(i * step)))] for i in range(max_points)]
+
+
+def _vk_name(vk: int) -> str:
+    """虚拟键码 → pyautogui 按键名；不可直接回放的键返回空串。"""
+    vk = int(vk)
+    if vk in SPECIAL_KEYS:
+        return SPECIAL_KEYS[vk]
+    if vk in _MOD_VKS:
+        return _MOD_VKS[vk]
+    if vk in (VK_PROCESSKEY, VK_PACKET):
+        return ""
+    ch = vk_to_char(vk, False)
+    return ch.lower() if len(ch) == 1 and ch.isascii() else ""
 
 
 def _get_uia():
@@ -553,13 +622,17 @@ def build_steps(
     frames: dict[int, Image.Image],
     task_dir: Path,
     stamp: str | None = None,
+    raw_timeline: list[dict] | None = None,
 ) -> list[dict]:
-    """把录制事件流合并为可编辑的通用步骤列表（纯函数，便于后台测试）。
+    """把录制事件流按原始先后顺序生成可编辑的通用步骤列表（纯函数，便于后台测试）。
 
     events 每项至少含 {"t": float, "kind": str, ...}：
-      kind = click / double_click / right_click / text / key / upload
-      click 类需 x, y, frame_index；upload 需 folder (str), upload_all (bool)
+      kind = click / double_click / right_click / middle_click / drag /
+             scrollbar_drag / wheel / text / key / upload
+      鼠标类需 x, y, frame_index；drag/scrollbar_drag 另需 dx, dy, duration, path；
+      wheel 需 clicks（正=上滚，负=下滚）；upload 需 folder (str), upload_all (bool)。
     frames 为 frame_index -> PIL.Image 的映射（动作发生前的屏幕全图）。
+    raw_timeline 为毫秒级原始键鼠时间线，按步骤时间段附到 recorded_trace。
     """
     stamp = stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
     events = _drop_ime_draft_events(sorted(events, key=lambda e: float(e.get("t", 0))))
@@ -602,6 +675,7 @@ def build_steps(
                 flush()
             cur["text"] = content
             cur["clear_first"] = False
+            cur["recorded_t"] = round(text_start if text_start is not None else until_t, 3)
             has_cur = True
             if text_frame is not None and not cur.get("template"):
                 pass  # 文本步骤不绑定点击模板，避免误点
@@ -635,15 +709,57 @@ def build_steps(
 
         flush_text(t)
 
-        if kind in ("click", "double_click", "right_click"):
+        if kind in ("click", "double_click", "right_click", "middle_click"):
             flush()  # 每个鼠标动作独立一步，便于单独修改
             x, y = int(ev.get("x", 0)), int(ev.get("y", 0))
             fidx = ev.get("frame_index")
             frame = frames.get(fidx) if fidx is not None else None
             act = {"click": "left_click", "double_click": "double_click",
-                   "right_click": "right_click"}[kind]
+                   "right_click": "right_click", "middle_click": "middle_click"}[kind]
             cur["click_action"] = act
             cur["double_click"] = (act == "double_click")
+            cur["recorded_t"] = round(t, 3)
+            if ev.get("screen"):
+                cur["recorded_screen"] = list(ev["screen"])
+            if frame is not None:
+                cur.update(build_template(task_dir, frame, (x, y), stamp, seq))
+            has_cur = True
+            last_t = t
+            i += 1
+            continue
+
+        if kind in ("drag", "scrollbar_drag"):
+            # 按住鼠标按键不放拖动（含拖界面滚动条、拖选文字复制、拖文件）
+            flush()
+            x, y = int(ev.get("x", 0)), int(ev.get("y", 0))
+            fidx = ev.get("frame_index")
+            frame = frames.get(fidx) if fidx is not None else None
+            cur["click_action"] = "left_drag" if kind == "drag" else kind
+            cur["drag_button"] = str(ev.get("button") or "left")
+            cur["drag_dx"] = int(ev.get("dx", 0))
+            cur["drag_dy"] = int(ev.get("dy", 0))
+            cur["drag_duration"] = float(ev.get("duration", 0.5) or 0.5)
+            cur["drag_points"] = list(ev.get("path") or [])
+            cur["recorded_t"] = round(t, 3)
+            cur["recorded_screen"] = list(ev.get("screen") or [])
+            if frame is not None:
+                cur.update(build_template(task_dir, frame, (x, y), stamp, seq))
+            has_cur = True
+            last_t = float(ev.get("t_up") or t)
+            i += 1
+            continue
+
+        if kind == "wheel":
+            # 鼠标滚轮：正=向上滚，负=向下滚
+            flush()
+            x, y = int(ev.get("x", 0)), int(ev.get("y", 0))
+            fidx = ev.get("frame_index")
+            frame = frames.get(fidx) if fidx is not None else None
+            clicks = int(ev.get("clicks", 0) or 0)
+            cur["click_action"] = "wheel_up" if clicks > 0 else "wheel_down"
+            cur["wheel_clicks"] = abs(clicks) or 1
+            cur["recorded_t"] = round(t, 3)
+            cur["recorded_screen"] = list(ev.get("screen") or [])
             if frame is not None:
                 cur.update(build_template(task_dir, frame, (x, y), stamp, seq))
             has_cur = True
@@ -679,6 +795,9 @@ def build_steps(
                 if has_cur:
                     flush()
                 cur["key"] = key
+                if ev.get("copied_text"):
+                    cur["copied_text"] = str(ev["copied_text"])[:200]
+                cur["recorded_t"] = round(t, 3)
                 has_cur = True
                 last_t = t
             i += 1
@@ -689,8 +808,21 @@ def build_steps(
 
     flush_text(time.time())
     flush()
-    return [s for s in steps if any(s.get(k) for k in
-                                    ("url", "template", "text", "file_path", "key", "seconds"))]
+    steps = [s for s in steps if any(s.get(k) for k in
+                                     ("url", "template", "text", "file_path", "key", "seconds"))]
+    if raw_timeline:
+        # 把毫秒级原始键鼠时间线按时间段附到对应步骤，方便核对「什么时候按了什么」
+        ordered = sorted(raw_timeline, key=lambda e: float(e.get("t", 0)))
+        for i, s in enumerate(steps):
+            t0 = float(s.get("recorded_t") or 0)
+            t1 = float(steps[i + 1].get("recorded_t") or 0) if i + 1 < len(steps) else t0 + 1.0
+            if t1 <= t0:
+                t1 = t0 + 0.5
+            trace = [dict(e, t=round(float(e.get("t", 0)), 3)) for e in ordered
+                     if t0 - 0.04 <= float(e.get("t", 0)) <= t1 - 0.01]
+            if trace:
+                s["recorded_trace"] = trace[:60]
+    return steps
 
 
 class ScreenRecorder:
@@ -710,6 +842,8 @@ class ScreenRecorder:
         self.exclude_rects: list[tuple[int, int, int, int]] = list(exclude_rects or [])
         self._stop_event = threading.Event()
         self._events: list[dict] = []
+        self._raw_timeline: list[dict] = []   # 完整毫秒级键鼠时间线（按下/松开/轨迹/滚轮）
+        self._mouse_down: dict[str, dict] = {}  # 当前按住的鼠标键状态，用于识别拖动与滚动条拖动
         self._ignored_clicks: list[dict] = []  # 被浮窗/保护带/自身进程过滤的点击，用于排查漏录
         self._frames: dict[int, Image.Image] = {}
         self._frame_seq = 0
@@ -738,6 +872,13 @@ class ScreenRecorder:
         self._ctrl_down = False
         self._shift_down = False
         self._alt_down = False
+        self._pending_copy_t = 0.0   # 按下 Ctrl+C 的时间，稍后读取剪贴板核对复制内容
+        self._last_move_enq_t = 0.0  # 拖动轨迹采样节流
+        try:
+            sw, sh = pyautogui.size()
+            self._screen_size = [int(sw), int(sh)]
+        except Exception:
+            self._screen_size = [0, 0]
         self._dialog_last_text = ""
         self._dialog_since = 0.0
         self.video_path: Path | None = None
@@ -749,14 +890,28 @@ class ScreenRecorder:
     # ---------- 底层 Win32 钩子 ----------
     def _make_mouse_proc(self):
         u32 = ctypes.windll.user32
+        pressed: set[int] = set()
 
         def proc(code, wparam, lparam):
             if code >= 0 and not self._stop_event.is_set():
                 msg = int(wparam)
-                if msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN):
-                    data = ctypes.cast(lparam, ctypes.POINTER(MOUSEHOOKSTRUCT)).contents
-                    self._event_q.put(("mouse", msg, int(data.pt.x), int(data.pt.y),
-                                       time.perf_counter() - self._start_t))
+                data = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                t = time.perf_counter() - self._start_t
+                if msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
+                    pressed.add(msg)
+                    self._event_q.put(("mouse", msg, int(data.pt.x), int(data.pt.y), t))
+                elif msg in (WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP):
+                    pressed.discard(msg - 1)
+                    self._event_q.put(("mouse", msg, int(data.pt.x), int(data.pt.y), t))
+                elif msg == WM_MOUSEMOVE and pressed:
+                    # 仅在按住鼠标键时采样移动轨迹，节流到 20ms，避免事件队列膨胀
+                    if t - self._last_move_enq_t >= 0.02:
+                        self._last_move_enq_t = t
+                        self._event_q.put(("mouse", msg, int(data.pt.x), int(data.pt.y), t))
+                elif msg == WM_MOUSEWHEEL:
+                    delta = ctypes.c_short((int(data.mouseData) >> 16) & 0xFFFF).value
+                    if delta:
+                        self._event_q.put(("wheel", int(delta), int(data.pt.x), int(data.pt.y), t))
             return u32.CallNextHookEx(0, code, wparam, lparam)
 
         return HOOKPROC(proc)
@@ -1078,11 +1233,28 @@ class ScreenRecorder:
             except Exception:
                 break
             if item is not None:
-                if len(item) == 5 and item[0] == "mouse":
+                tag = item[0]
+                if tag == "mouse" and len(item) == 5:
                     self._on_mouse(int(item[1]), int(item[2]), int(item[3]), float(item[4]))
-                elif len(item) == 4 and item[0] == "key":
+                elif tag == "wheel" and len(item) == 5:
+                    self._on_wheel(int(item[1]), int(item[2]), int(item[3]), float(item[4]))
+                elif tag == "key" and len(item) == 4:
                     self._on_key(int(item[1]), int(item[2]), float(item[3]))
             t = time.perf_counter() - self._start_t
+            # 复制快捷键（Ctrl+C）后读取剪贴板，记录「复制了什么」供核对
+            if self._pending_copy_t and t - self._pending_copy_t >= 0.25:
+                self._pending_copy_t = 0.0
+                try:
+                    copied = pyperclip.paste() or ""
+                except Exception:
+                    copied = ""
+                if copied:
+                    with self._lock:
+                        for ev in reversed(self._events[-6:]):
+                            if ev.get("kind") == "key" and \
+                                    str(ev.get("key", "")).lower() in ("ctrl+c", "win+c"):
+                                ev["copied_text"] = copied[:200]
+                                break
             # 剪贴板变化监测：捕获 Ctrl+V / 右键粘贴 / 输入法短语上屏
             try:
                 txt = pyperclip.paste()
@@ -1133,65 +1305,151 @@ class ScreenRecorder:
                 t = time.perf_counter() - self._start_t
                 self._append_event({"t": t, "kind": "text", "text": text, "source": "typed"})
 
+    def _raw(self, kind: str, t: float, **kw):
+        """追加一条毫秒级原始键鼠时间线记录（有上限，防止长时间录制占内存）。"""
+        if len(self._raw_timeline) >= 20000:
+            return
+        rec = {"t": round(float(t), 4), "kind": kind}
+        rec.update(kw)
+        self._raw_timeline.append(rec)
+
+    @staticmethod
+    def _is_scrollbar_drag(start: dict, x1: int, y1: int, dx: int, dy: int) -> bool:
+        """判断按住左键拖动的是不是窗口滚动条（贴窗口右/下边缘，或长距离纯纵向拖动）。"""
+        sx, sy = start["x"], start["y"]
+        rect = window_rect_at(sx, sy)
+        if rect:
+            l, top, r, bottom = rect
+            if r - sx <= 28 and abs(dy) >= 20:
+                return True
+            if bottom - sy <= 28 and abs(dx) >= 20:
+                return True
+        return abs(dy) >= 120 and abs(dx) <= max(24, abs(dy) * 0.2)
+
     def _on_mouse(self, msg: int, x: int, y: int, t: float):
         # 点「停止并生成步骤」浮窗（含标题栏关闭按钮）等自身界面不应生成回放步骤
-        reason = None
-        if self._in_exclude(x, y):
-            reason = "浮窗排除矩形"
-        elif self._in_rec_corner(x, y):
-            reason = "左上角保护带"
-        elif point_pid(x, y) == os.getpid():
-            reason = "本软件窗口"
-        if reason:
-            with self._lock:
-                if len(self._ignored_clicks) < 60:
-                    self._ignored_clicks.append({"t": round(t, 2), "x": x, "y": y, "reason": reason})
-            return
-        self._flush_draft(t, force=True)
-        if msg == WM_LBUTTONDOWN:
-            # 双击合并：0.45 秒内同一位置附近再按一次左键
-            if self._last_click and self._last_click[0] == "click" and \
-                    self._events and self._events[-1].get("kind") == "click" and \
-                    t - self._last_click[1] <= 0.45 and \
-                    abs(x - self._last_click[2]) <= 14 and abs(y - self._last_click[3]) <= 14:
-                self._events[-1]["kind"] = "double_click"
-                self._events[-1]["t"] = t
-                self._events[-1]["x"], self._events[-1]["y"] = x, y
-                fr = self._frame_for_click(t - 0.12)
-                if fr:
-                    self._events[-1]["frame_index"] = self._save_frame(*fr)
-                self._last_click = ("double_click", t, x, y)
+        if msg != WM_MOUSEMOVE:
+            reason = None
+            if self._in_exclude(x, y):
+                reason = "浮窗排除矩形"
+            elif self._in_rec_corner(x, y):
+                reason = "左上角保护带"
+            elif point_pid(x, y) == os.getpid():
+                reason = "本软件窗口"
+            if reason:
+                with self._lock:
+                    if len(self._ignored_clicks) < 60:
+                        self._ignored_clicks.append({"t": round(t, 2), "x": x, "y": y, "reason": reason})
                 return
+        else:
+            # 移动轨迹只记录按住鼠标键期间的采样，不再做重量级 PID 判断
+            for st in self._mouse_down.values():
+                path = st["path"]
+                if not path or abs(x - path[-1][1]) >= 4 or t - st["last_t"] >= 0.05:
+                    path.append((round(t, 3), int(x), int(y)))
+                    st["last_t"] = t
+                    if len(path) > 160:
+                        path.pop(1)
+            return
+
+        self._flush_draft(t, force=True)
+        btn_of_down = {WM_LBUTTONDOWN: "left", WM_RBUTTONDOWN: "right", WM_MBUTTONDOWN: "middle"}
+        btn_of_up = {WM_LBUTTONUP: "left", WM_RBUTTONUP: "right", WM_MBUTTONUP: "middle"}
+
+        if msg in btn_of_down:
+            # 先按住不放，等收到「松开」再判断是单击/双击还是拖动，才能完整复原拖动
+            btn = btn_of_down[msg]
             self._flush_typed()
             fr = self._frame_for_click(t - 0.12)
-            ev = {"t": t, "kind": "click", "x": x, "y": y}
-            if fr:
-                ev["frame_index"] = self._save_frame(*fr)
-            self._append_event(ev)
-            self._last_click = ("click", t, x, y)
-        elif msg == WM_RBUTTONDOWN:
-            self._flush_typed()
-            fr = self._frame_for_click(t - 0.12)
-            ev = {"t": t, "kind": "right_click", "x": x, "y": y}
-            if fr:
-                ev["frame_index"] = self._save_frame(*fr)
+            st = {"t": t, "x": int(x), "y": int(y), "button": btn,
+                  "frame_index": self._save_frame(*fr) if fr else None,
+                  "path": [(round(t, 3), int(x), int(y))], "last_t": t}
+            self._mouse_down[btn] = st
+            self._raw("mouse_down", t, button=btn, x=int(x), y=int(y))
+            return
+
+        if msg in btn_of_up:
+            btn = btn_of_up[msg]
+            st = self._mouse_down.pop(btn, None)
+            self._raw("mouse_up", t, button=btn, x=int(x), y=int(y))
+            if st is None:
+                return
+            dx, dy = int(x) - st["x"], int(y) - st["y"]
+            dist = (dx * dx + dy * dy) ** 0.5
+            if dist >= 8.0:
+                kind = "scrollbar_drag" if (btn == "left" and
+                                            self._is_scrollbar_drag(st, int(x), int(y), dx, dy)) else "drag"
+                path = st["path"] + [(round(t, 3), int(x), int(y))]
+                pts = [[int(px - st["x"]), int(py - st["y"])]
+                       for _pt, px, py in _downsample_path(path, 40)]
+                ev = {"t": st["t"], "t_up": t, "kind": kind, "button": btn,
+                      "x": st["x"], "y": st["y"], "x1": int(x), "y1": int(y),
+                      "dx": dx, "dy": dy, "duration": round(max(0.05, t - st["t"]), 3),
+                      "path": pts, "frame_index": st["frame_index"],
+                      "screen": list(self._screen_size)}
+                self._append_event(ev)
+                return
+
+            # 短按（未拖动）→ 单击 / 双击 / 右键 / 中键
+            if btn == "left":
+                if self._last_click and self._last_click[0] == "click" and \
+                        self._events and self._events[-1].get("kind") == "click" and \
+                        t - self._last_click[1] <= 0.45 and \
+                        abs(x - self._last_click[2]) <= 14 and abs(y - self._last_click[3]) <= 14:
+                    self._events[-1]["kind"] = "double_click"
+                    self._events[-1]["t"] = st["t"]
+                    self._last_click = ("double_click", t, st["x"], st["y"])
+                    return
+                kind = "click"
+                self._last_click = ("click", t, st["x"], st["y"])
+            else:
+                kind = "right_click" if btn == "right" else "middle_click"
+            ev = {"t": st["t"], "kind": kind, "x": st["x"], "y": st["y"],
+                  "frame_index": st["frame_index"], "screen": list(self._screen_size)}
             self._append_event(ev)
 
+    def _on_wheel(self, delta: int, x: int, y: int, t: float):
+        """记录鼠标滚轮：delta > 0 向上滚，delta < 0 向下滚。"""
+        if self._in_exclude(x, y) or self._in_rec_corner(x, y) or point_pid(x, y) == os.getpid():
+            return
+        self._flush_draft(t, force=True)
+        clicks = int(round(delta / 120.0)) or (1 if delta > 0 else -1)
+        self._raw("wheel", t, x=int(x), y=int(y), delta=int(delta), clicks=clicks)
+        fr = self._frame_for_click(t - 0.12)
+        ev = {"t": t, "kind": "wheel", "x": int(x), "y": int(y),
+              "delta": int(delta), "clicks": clicks,
+              "frame_index": self._save_frame(*fr) if fr else None,
+              "screen": list(self._screen_size)}
+        self._append_event(ev)
+
     def _on_key(self, vk: int, flags: int, t: float):
-        if flags & 0x80:  # 松开按键：清除修饰键状态
-            if vk == VK_CONTROL:
+        is_up = bool(flags & 0x80)
+        mods_now = []
+        if self._ctrl_down:
+            mods_now.append("ctrl")
+        if self._alt_down or (flags & 0x20):
+            mods_now.append("alt")
+        if self._shift_down:
+            mods_now.append("shift")
+        # 完整记录每一次按键按下/松开（毫秒时间线，保证「什么时候按了什么」可核对）
+        self._raw("key_up" if is_up else "key_down", t,
+                  vk=int(vk), name=_vk_name(vk), mods=mods_now)
+
+        mod_name = _MOD_VKS.get(vk, "")
+        if is_up:  # 松开按键：清除修饰键状态
+            if mod_name == "ctrl":
                 self._ctrl_down = False
-            if vk == VK_SHIFT:
+            elif mod_name == "shift":
                 self._shift_down = False
-            if vk == VK_MENU:
+            elif mod_name == "alt":
                 self._alt_down = False
             return
-        if vk in (VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN):
-            if vk == VK_CONTROL:
+        if mod_name:
+            if mod_name == "ctrl":
                 self._ctrl_down = True
-            if vk == VK_SHIFT:
+            elif mod_name == "shift":
                 self._shift_down = True
-            if vk == VK_MENU:
+            elif mod_name == "alt":
                 self._alt_down = True
             return
         if vk == VK_F10 and not self._alt_down and self.stop_hotkey_cb:
@@ -1209,17 +1467,16 @@ class ScreenRecorder:
             self._paste_time = t
             self._ime_seen_t = t
             return
+        if vk == 0x43 and self._ctrl_down:  # Ctrl+C：稍后读取剪贴板核对复制内容
+            self._pending_copy_t = t
+        mods = []
+        if self._ctrl_down:
+            mods.append("ctrl")
+        if self._alt_down or (flags & 0x20):
+            mods.append("alt")
         if vk in SPECIAL_KEYS:
             self._flush_typed()
             key_name = SPECIAL_KEYS[vk]
-            alt = self._alt_down or bool(flags & 0x20)
-            mods = []
-            if alt and self._ctrl_down:
-                mods = ["ctrl", "alt"]
-            elif alt:
-                mods = ["alt"]
-            elif self._ctrl_down:
-                mods = ["ctrl"]
             # alt+tab 属于系统任务切换，回放会打乱窗口，不生成步骤
             if not (mods == ["alt"] and key_name == "tab"):
                 full_key = "+".join(mods + [key_name]) if mods else key_name
@@ -1227,13 +1484,8 @@ class ScreenRecorder:
             return
         ch = vk_to_char(vk, self._shift_down)
         if ch and (self._ctrl_down or self._alt_down):
-            # Ctrl+W / Alt+N 等窗口与浏览器快捷键：记成组合键，不能当成普通文字输入
+            # Ctrl+C / Ctrl+V / Ctrl+W / Alt+N 等快捷键：记成组合键，不能当成普通文字输入
             self._flush_typed()
-            mods = []
-            if self._ctrl_down:
-                mods.append("ctrl")
-            if self._alt_down or (flags & 0x20):
-                mods.append("alt")
             self._append_event({"t": t, "kind": "key", "key": "+".join(mods + [ch.lower()])})
             return
         if ch:
@@ -1271,11 +1523,24 @@ class ScreenRecorder:
             except Exception:
                 pass
         self.recording = False
+        # 若停止时鼠标键仍按住，按当前状态补一次松开，保证拖动/点击不丢
+        with self._lock:
+            pending = dict(self._mouse_down)
+            self._mouse_down.clear()
+        up_msg = {"left": WM_LBUTTONUP, "right": WM_RBUTTONUP, "middle": WM_MBUTTONUP}
+        for btn, st in pending.items():
+            try:
+                self._on_mouse(up_msg[btn], st["x"], st["y"], st["last_t"] + 0.01)
+            except Exception:
+                pass
+        self._raw("record_stop", time.perf_counter() - self._start_t)
         with self._lock:
             events = list(self._events)
             frames = dict(self._frames)
+            timeline = list(self._raw_timeline)
         try:
-            self.steps = build_steps(events, frames, self.task_dir, self._stamp)
+            self.steps = build_steps(events, frames, self.task_dir, self._stamp,
+                                     raw_timeline=timeline)
         except Exception as e:
             self.error = "生成步骤失败：" + friendly_msg(e)
             self.steps = []

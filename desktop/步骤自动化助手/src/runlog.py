@@ -23,7 +23,7 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "1.2.22"  # 与界面标题一致
+APP_VERSION = "1.2.23"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -169,7 +169,8 @@ class RunLogger:
 
     # ---------- 截图证据 ----------
     def save_screen(self, tag: str, mark_xy: tuple[float, float] | None = None,
-                    max_width: int = 1440) -> str | None:
+                    max_width: int = 1440,
+                    mark_extra_xy: tuple[float, float] | None = None) -> str | None:
         """截取当前屏幕（可标注点击坐标），保存为证据图，返回相对路径 截图/xxx.jpg。"""
         try:
             import pyautogui
@@ -180,12 +181,19 @@ class RunLogger:
             if img.width > max_width:
                 scale = max_width / img.width
                 img = img.resize((max_width, int(img.height * scale)), Image.Resampling.LANCZOS)
+            d = ImageDraw.Draw(img) if (mark_xy is not None or mark_extra_xy is not None) else None
             if mark_xy is not None:
                 x, y = mark_xy[0] * scale, mark_xy[1] * scale
-                d = ImageDraw.Draw(img)
                 d.ellipse((x - 18, y - 18, x + 18, y + 18), outline=(255, 0, 0), width=5)
                 d.line((x - 32, y, x + 32, y), fill=(255, 0, 0), width=3)
                 d.line((x, y - 32, x, y + 32), fill=(255, 0, 0), width=3)
+            if mark_extra_xy is not None:
+                ex, ey = mark_extra_xy[0] * scale, mark_extra_xy[1] * scale
+                if mark_xy is not None:
+                    sx, sy = mark_xy[0] * scale, mark_xy[1] * scale
+                    d.line((sx, sy, ex, ey), fill=(0, 180, 0), width=4)
+                d.ellipse((ex - 16, ey - 16, ex + 16, ey + 16), outline=(0, 180, 0), width=5)
+                d.ellipse((ex - 6, ey - 6, ex + 6, ey + 6), fill=(0, 220, 0))
             name = f"{time.strftime('%H%M%S')}_{tag}_{int(time.time() * 1000) % 1000:03d}.jpg"
             img.save(self.shots_dir / name, "JPEG", quality=75)
             return f"截图/{name}"

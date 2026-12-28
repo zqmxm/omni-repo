@@ -20,7 +20,8 @@ import pyautogui
 import cv2
 import numpy as np
 
-from model import friendly_error, get_click_action, CLICK_ACTIONS, CLICK_ACTION_SHORT, context_pad
+from model import (friendly_error, get_click_action, CLICK_ACTIONS, CLICK_ACTION_SHORT,
+                   DRAG_ACTIONS, WHEEL_ACTIONS, context_pad)
 
 # 关闭 pyautogui 的“移动到角落紧急停止”保护
 pyautogui.FAILSAFE = False
@@ -400,9 +401,9 @@ class Executor:
         else:
             self._log("DEBUG", detail)
 
-    def _shot(self, tag, mark_xy=None):
+    def _shot(self, tag, mark_xy=None, mark_extra_xy=None):
         if self.logger is not None and hasattr(self.logger, "save_screen"):
-            return self.logger.save_screen(tag, mark_xy=mark_xy)
+            return self.logger.save_screen(tag, mark_xy=mark_xy, mark_extra_xy=mark_extra_xy)
         return None
 
     def resolve_template(self, rel: str) -> Path:
@@ -978,6 +979,19 @@ class Executor:
         click_action = get_click_action(step)
         click_way = CLICK_ACTION_SHORT.get(click_action, "左键单击")
         click_desc = CLICK_ACTIONS.get(click_action, click_way)
+        # 录制时屏幕分辨率与回放不同时，按屏幕宽高比例缩放拖动距离
+        rec_screen = step.get("recorded_screen") or []
+        scale_x = (sw / float(rec_screen[0])) if len(rec_screen) >= 2 and float(rec_screen[0]) > 0 else 1.0
+        scale_y = (sh / float(rec_screen[1])) if len(rec_screen) >= 2 and float(rec_screen[1]) > 0 else 1.0
+        scale_x = min(4.0, max(0.25, scale_x))
+        scale_y = min(4.0, max(0.25, scale_y))
+        detail_desc = click_desc
+        if click_action in DRAG_ACTIONS:
+            detail_desc += (f"（横向 {int(round(float(step.get('drag_dx', 0) or 0) * scale_x)):+d}，"
+                            f"纵向 {int(round(float(step.get('drag_dy', 0) or 0) * scale_y)):+d}，"
+                            f"按住 {float(step.get('drag_duration', 0.5) or 0.5):.2f} 秒）")
+        elif click_action in WHEEL_ACTIONS:
+            detail_desc += f"（{abs(int(step.get('wheel_clicks', 0) or 0)) or 1} 格）"
 
         # 识图复核基准：框选区域 + 周围一圈上下文（旧任务无此文件时回退模板自身）
         ctx_path = tpl.with_name(tpl.stem + ".ctx.png")
@@ -995,7 +1009,7 @@ class Executor:
         header = (
             f"第 {idx} 步 · 图片鼠标动作参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
-            f"鼠标动作={click_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒，"
+            f"鼠标动作={detail_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒，"
             f"识图复核={'开启(' + verify_mode + ')' if verify_enabled else '关闭'}{roi_desc}{core_desc}"
         )
         self._log("DEBUG", header)
@@ -1007,6 +1021,9 @@ class Executor:
                            "has_context": ctx_img is not None, "recorded_roi": roi,
                            "click_action": click_action, "click_desc": click_desc,
                            "double_click": click_action == "double_click",
+                           "drag_dx": step.get("drag_dx", 0), "drag_dy": step.get("drag_dy", 0),
+                           "wheel_clicks": step.get("wheel_clicks", 0),
+                           "recorded_screen": rec_screen,
                            "click_ratio": [rx, ry], "wait_after": wait_after})
         if tw > sw or th > sh:
             self._log("WARN", "第 %d 步 · 模板比屏幕还大，请重新框选更小的按钮区域" % idx)
@@ -1092,7 +1109,51 @@ class Executor:
                                        "candidates_count": len(checked), "core_match": bool(cand.get("core_match")),
                                        "verify": v})
                     t_wait = time.perf_counter()
-                    if click_action == "double_click":
+                    action_extra: dict = {}
+                    if click_action in DRAG_ACTIONS:
+                        # 完全复原「按住鼠标左键不放 → 拖动到终点 → 松开」（含拖滚动条/拖选复制）
+                        dx = float(step.get("drag_dx", 0) or 0) * scale_x
+                        dy = float(step.get("drag_dy", 0) or 0) * scale_y
+                        tx = min(max(2.0, px + dx), sw - 3.0)
+                        ty = min(max(2.0, py + dy), sh - 3.0)
+                        dur = min(8.0, max(0.12, float(step.get("drag_duration", 0.5) or 0.5)))
+                        btn = str(step.get("drag_button", "left") or "left")
+                        if btn not in ("left", "right", "middle"):
+                            btn = "left"
+                        pyautogui.moveTo(px, py, duration=0.12)
+                        pyautogui.mouseDown(px, py, button=btn)
+                        pts = step.get("drag_points") or []
+                        try:
+                            if isinstance(pts, list) and len(pts) >= 3:
+                                stride = max(1, len(pts) // 24)
+                                sample = pts[1::stride]
+                                n = max(1, len(sample))
+                                for rdx, rdy in sample:
+                                    qx = min(max(2.0, px + float(rdx) * scale_x), sw - 3.0)
+                                    qy = min(max(2.0, py + float(rdy) * scale_y), sh - 3.0)
+                                    pyautogui.moveTo(qx, qy, duration=dur / n)
+                            else:
+                                pyautogui.moveTo(tx, ty, duration=dur)
+                        finally:
+                            pyautogui.moveTo(tx, ty, duration=0.04)
+                            time.sleep(0.10)
+                            pyautogui.mouseUp(tx, ty, button=btn)
+                        action_extra = {"drag_from": [int(px), int(py)],
+                                        "drag_to": [int(tx), int(ty)],
+                                        "drag_button": btn, "drag_duration": dur,
+                                        "screen_scale": [round(scale_x, 3), round(scale_y, 3)],
+                                        "drag_points_count": len(pts) if isinstance(pts, list) else 0}
+                    elif click_action in WHEEL_ACTIONS:
+                        # 完全复原鼠标滚轮方向与格数
+                        clicks = abs(int(step.get("wheel_clicks", 0) or 0)) or 1
+                        if click_action == "wheel_down":
+                            clicks = -clicks
+                        pyautogui.moveTo(px, py, duration=0.12)
+                        pyautogui.scroll(clicks)
+                        time.sleep(0.15)
+                        action_extra = {"wheel_clicks": clicks,
+                                        "scroll_xy": [int(px), int(py)]}
+                    elif click_action == "double_click":
                         pyautogui.doubleClick(px, py, interval=0.12)
                         # 双击常用于打开文档/文件夹：等新窗口真正出现并就绪，再执行下一步输入
                         deadline = t_wait + max(2.5, wait_after)
@@ -1115,6 +1176,8 @@ class Executor:
                                       "若目标是打开文件，可把「动作后等待」调大到 2~3 秒")
                     elif click_action == "right_click":
                         pyautogui.rightClick(px, py)
+                    elif click_action == "middle_click":
+                        pyautogui.click(px, py, button="middle")
                     elif click_action == "move_only":
                         pyautogui.moveTo(px, py, duration=0.2)
                     else:
@@ -1123,18 +1186,22 @@ class Executor:
                     if wait_after > elapsed:
                         time.sleep(wait_after - elapsed)
                     total_wait = max(wait_after, elapsed)
-                    shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py))
+                    end_mark = action_extra.get("drag_to") or action_extra.get("scroll_xy")
+                    shot = self._shot(f"第{idx}步{click_way}落点", mark_xy=(px, py),
+                                      mark_extra_xy=end_mark)
                     after_title = _foreground_window()[1]
                     self._event("action_click_ok",
-                                f"第 {idx} 步 · 识图复核通过后已{click_desc}屏幕坐标 ({int(px)},{int(py)})"
-                                f"（红圈标注位置，等待 {total_wait:.1f} 秒）",
-                                extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
-                                       "scale": round(scale, 3), "core_match": bool(cand.get("core_match")),
-                                       "click_action": click_action,
-                                       "click_desc": click_desc, "double_click": click_action == "double_click",
-                                       "image_verify": verify_enabled, "verify": v,
-                                       "wait_after": wait_after, "waited": round(total_wait, 2),
-                                       "before_window": before_title, "after_window": after_title},
+                                f"第 {idx} 步 · 识图复核通过后已{detail_desc}屏幕坐标 ({int(px)},{int(py)})"
+                                + (f" → 终点 {end_mark}" if end_mark else "")
+                                + f"（红圈标注位置，等待 {total_wait:.1f} 秒）",
+                                extra=dict({"click_xy": [int(px), int(py)], "score": round(score, 4),
+                                            "scale": round(scale, 3), "core_match": bool(cand.get("core_match")),
+                                            "click_action": click_action,
+                                            "click_desc": click_desc, "double_click": click_action == "double_click",
+                                            "image_verify": verify_enabled, "verify": v,
+                                            "wait_after": wait_after, "waited": round(total_wait, 2),
+                                            "before_window": before_title, "after_window": after_title},
+                                           **action_extra),
                                 screenshot=shot)
                     if before_title != after_title and after_title:
                         self._log("INFO", f"第 {idx} 步 · 动作后前台窗口变化：{before_title or '桌面'} → {after_title}"
