@@ -1069,22 +1069,27 @@ class Executor:
                 candidates, passed, checked = _scan()
                 if not passed and roi is not None and not hover_tried and not flat_anchor:
                     # 录制时鼠标悬停在目标上会触发按钮/任务栏高亮（如浏览器右上角关闭 X 变红），
-                    # 回放时鼠标不在该处导致整块模板与上下文全变；复现悬停后重新抓屏再匹配。
+                    # 还可能弹出悬停提示气泡（如 WPS「最小化」黄色提示，约需 0.5~1 秒才出现）。
+                    # 回放时复现悬停，并在 0.35 秒 / 累计 1.25 秒两次抓屏，覆盖高亮与气泡两种延迟。
                     hover_tried = True
                     hp = self._hover_point(step.get("recorded_anchor") or [], candidates, sw, sh)
                     if hp is not None:
                         pyautogui.moveTo(hp[0], hp[1], duration=0.15)
-                        time.sleep(0.35)
-                        screen = pyautogui.screenshot()
-                        screen_bgr = np.array(screen.convert("RGB"))[:, :, ::-1]
-                        hover_note = f"（悬停复现 {hp} 后重新识图）"
-                        self._log("DEBUG", f"第 {idx} 步 · 第 {attempt} 次未直接命中，已移动鼠标到录制落点 {hp} "
-                                           "复现悬停高亮后重新抓屏匹配")
-                        self._event("match_hover_retry",
-                                    f"第 {idx} 步 · 移动鼠标到 {hp} 复现录制时的悬停高亮态后重新识图",
-                                    extra={"step": idx, "attempt": attempt, "hover_xy": list(hp)})
-                        diag.clear()
-                        candidates, passed, checked = _scan()
+                        for extra_wait, note in ((0.35, "复现悬停高亮"), (0.9, "等待悬停提示气泡弹出")):
+                            time.sleep(extra_wait)
+                            screen = pyautogui.screenshot()
+                            screen_bgr = np.array(screen.convert("RGB"))[:, :, ::-1]
+                            diag.clear()
+                            candidates, passed, checked = _scan()
+                            hover_note = f"（悬停复现 {hp}、{note}后重新识图）"
+                            self._log("DEBUG", f"第 {idx} 步 · 第 {attempt} 次未直接命中，已移动鼠标到录制落点 {hp}，"
+                                               f"{note}后重新抓屏匹配")
+                            self._event("match_hover_retry",
+                                        f"第 {idx} 步 · 移动鼠标到 {hp} {note}后重新识图",
+                                        extra={"step": idx, "attempt": attempt, "hover_xy": list(hp),
+                                               "wait": extra_wait})
+                            if passed:
+                                break
                 if passed:
                     cand, v = max(passed, key=lambda item: item[1]["combined"])
                     scale, score = cand["scale"], cand["score"]
@@ -1273,7 +1278,7 @@ class Executor:
                 "该位置画面已与录制时不同，常见原因是录制结束后桌面新增/移动了图标或窗口，"
                 "或上一步打开的新窗口挡住了桌面/目标页面。请关闭或最小化挡住目标的窗口、"
                 "恢复录制时的界面后重跑，或删掉该步重新录制/重新框选（框选时尽量贴近图标本身，"
-                "少带任务栏/按钮的悬停高亮背景）。"
+                "少带任务栏/按钮的悬停高亮背景与悬停提示气泡，如『最小化』黄色提示）。"
             )
             # 与录制时的完整画面做整体比对，直接点明「画面已被新窗口/页面改变」
             try:
