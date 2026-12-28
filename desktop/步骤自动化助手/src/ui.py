@@ -35,7 +35,7 @@ from runlog import RunLogger, open_logs_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.16"
+APP_TITLE = "步骤自动化助手 v1.2.17"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -185,12 +185,6 @@ class App:
         ops1.pack(fill=X, pady=2)
         for text, cmd in [("↑ 上移", self.move_up), ("↓ 下移", self.move_down), ("删除", self.delete_step)]:
             Button(ops1, text=text, command=cmd, font=("Microsoft YaHei", 9)).pack(side=LEFT, padx=2)
-        self.step_save_btns = []
-        b = Button(ops1, text="💾 保存并下一步", command=self.save_and_next_step,
-                   fg="white", bg="#2980b9", font=("Microsoft YaHei", 9, "bold"))
-        b.pack(side=RIGHT, padx=2)
-        self.step_save_btns.append(b)
-
         ops2 = Frame(left)
         ops2.pack(fill=X, pady=4)
         self.btn_add = Button(ops2, text="＋ 添加步骤", command=self.add_step,
@@ -207,7 +201,7 @@ class App:
         b = Button(ed_header, text="💾 保存并下一步", command=self.save_and_next_step,
                    fg="white", bg="#2980b9", font=("Microsoft YaHei", 9, "bold"))
         b.pack(side=RIGHT, padx=2)
-        self.step_save_btns.append(b)
+        self.step_save_btns = [b]
         ed_box = Frame(right, relief="groove", bd=1)
         ed_box.pack(fill=BOTH, expand=True, pady=4)
         self.editor_canvas = Canvas(ed_box, highlightthickness=0, bd=0)
@@ -516,15 +510,6 @@ class App:
                                                       textvariable=wait_after, width=6))
         self._editor_vars["wait_after"] = wait_after
 
-        b = Button(self.editor, text="💾 保存并进入下一步", command=self.save_and_next_step,
-                   fg="white", bg="#2980b9", font=("Microsoft YaHei", 10, "bold"))
-        b.pack(padx=10, pady=12, anchor=W)
-        # 编辑区按钮每次切换步骤都会重建：清掉已销毁的旧按钮，避免运行/结束时配置状态抛 TclError
-        self.step_save_btns = [old for old in getattr(self, "step_save_btns", [])
-                               if old is not None and old.winfo_exists()]
-        if getattr(self, "running", False) or getattr(self, "recording", False):
-            b.config(state=DISABLED)
-        self.step_save_btns.append(b)
         self._sync_editor_scroll()
         self.editor_canvas.yview_moveto(0)
 
