@@ -68,6 +68,7 @@ VK_PROCESSKEY = 0xE5   # 输入法（IME）处理键：此时真实文字不会�
 VK_PACKET = 0xE7       # Unicode 包按键
 OBJID_CLIENT = 0xFFFFFFFC
 GA_ROOT = 2
+GCS_COMPSTR = 0x0008   # ImmGetCompositionStringW：输入法尚未上屏的组字串
 
 SPECIAL_KEYS = {
     VK_RETURN: "enter", VK_ESCAPE: "esc", VK_TAB: "tab", VK_BACK: "backspace",
@@ -292,6 +293,97 @@ def focused_edit_text() -> tuple[int, str]:
         return 0, ""
 
 
+def ime_composing() -> bool:
+    """当前输入框是否正处于输入法组字态（拼音尚未上屏）。
+
+    组字期间输入框会临时显示拼音字母（如打「反反复复」时先出现 ffff），
+    这不是用户要输入的文字，不能记成文字事件。
+    """
+    try:
+        u32 = ctypes.windll.user32
+        imm = ctypes.windll.imm32
+        fg = u32.GetForegroundWindow()
+        if not fg:
+            return False
+        imm.ImmGetContext.argtypes = [wintypes.HWND]
+        imm.ImmGetContext.restype = wintypes.HIMC
+        imm.ImmGetCompositionStringW.argtypes = [
+            wintypes.HIMC, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        imm.ImmGetCompositionStringW.restype = ctypes.c_long
+        imm.ImmReleaseContext.argtypes = [wintypes.HWND, wintypes.HIMC]
+        tid = u32.GetWindowThreadProcessId(fg, None)
+        hwnds = []
+        gi = GUITHREADINFO()
+        gi.cbSize = ctypes.sizeof(GUITHREADINFO)
+        if u32.GetGUIThreadInfo(tid, ctypes.byref(gi)) and gi.hwndFocus:
+            hwnds.append(int(gi.hwndFocus))
+        hwnds.append(int(fg))
+        for h in hwnds:
+            himc = imm.ImmGetContext(wintypes.HWND(h))
+            if not himc:
+                continue
+            try:
+                if imm.ImmGetCompositionStringW(
+                        wintypes.HIMC(himc), GCS_COMPSTR, None, 0) > 0:
+                    return True
+            finally:
+                imm.ImmReleaseContext(wintypes.HWND(h), wintypes.HIMC(himc))
+    except Exception:
+        pass
+    return False
+
+
+def _is_pinyin_draft(text: str) -> bool:
+    """是否像输入法组字时残留的纯拼音草稿（纯 ASCII 字母，短且不含网址/路径）。"""
+    t = str(text or "").strip()
+    return bool(t) and len(t) <= 24 and t.isascii() and t.isalpha()
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in str(text or ""))
+
+
+def _drop_ime_draft_events(events: list[dict]) -> list[dict]:
+    """剔除被中文上屏文本替换掉的拼音草稿事件（TSF 输入法下 IMM 查询不到组字态的兜底）。"""
+    out: list[dict] = []
+    for ev in sorted((dict(e) for e in events), key=lambda e: float(e.get("t", 0))):
+        if ev.get("kind") == "text":
+            prev_ev = None
+            blocked = False
+            for p in reversed(out):
+                k = p.get("kind")
+                if k == "text":
+                    prev_ev = p
+                    break
+                if k == "key" and str(p.get("key", "")) in ("space", "enter"):
+                    continue  # 选词用的空格/回车允许夹在组字与上屏之间
+                blocked = True
+                break  # 中间发生过其它操作，说明确实是两段独立输入
+            if prev_ev is not None and not blocked:
+                prev_text = str(prev_ev.get("text", ""))
+                prev_t = float(prev_ev.get("t", 0))
+                cur_text = str(ev.get("text", ""))
+                cur_t = float(ev.get("t", 0))
+                if (_is_pinyin_draft(prev_text)
+                        and _has_cjk(cur_text)
+                        and not cur_text.startswith(prev_text)
+                        and prev_text not in cur_text
+                        and 0.0 <= cur_t - prev_t <= 4.0):
+                    # 拼音草稿被中文上屏文本替换：合并为一条最终文字，并去掉夹在中间的选词键
+                    out[:] = [p for p in out if p is not prev_ev and not (
+                        p.get("kind") == "key"
+                        and str(p.get("key", "")) in ("space", "enter")
+                        and prev_t <= float(p.get("t", 0)) <= cur_t)]
+                    prev_ev["text"] = cur_text
+                    prev_ev["t"] = cur_t
+                    if ev.get("source"):
+                        prev_ev["source"] = ev.get("source")
+                    out.append(prev_ev)
+                    continue
+        out.append(ev)
+    return out
+
+
 def _looks_like_file_copy(text: str) -> bool:
     """复制文件路径/多选文件时剪贴板里是带盘符的路径列表，不当作输入文字。"""
     t = str(text or "").strip()
@@ -431,7 +523,7 @@ def build_steps(
     frames 为 frame_index -> PIL.Image 的映射（动作发生前的屏幕全图）。
     """
     stamp = stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
-    events = sorted(events, key=lambda e: float(e.get("t", 0)))
+    events = _drop_ime_draft_events(sorted(events, key=lambda e: float(e.get("t", 0))))
 
     def make_step() -> dict:
         s = {"type": "general"}
@@ -918,6 +1010,10 @@ class ScreenRecorder:
 
     def _poll_focus_text(self, t: float):
         """轮询当前焦点输入框文本变化，补获输入法上屏的文字。"""
+        if ime_composing():
+            # 拼音仍在组字候选阶段，此时读到的字母（如 ffff）不是真实输入，
+            # 也不更新 _focus_text，等上屏后直接与上次已提交文本比较
+            return
         h, s = focused_edit_text()
         if h != self._focus_hwnd:
             self._focus_hwnd, self._focus_text = h, s
@@ -1066,8 +1162,9 @@ class ScreenRecorder:
             except Exception:
                 pass
             return
-        if vk in (VK_PROCESSKEY, VK_PACKET):
-            # 输入法正在处理按键：真实文字稍后经焦点控件/剪贴板补获
+        if vk in (VK_PROCESSKEY, VK_PACKET) or ime_composing():
+            # 输入法正在处理按键/组字：拼音码和选词回车都不是独立操作，
+            # 真实上屏文字稍后经焦点控件/剪贴板补获
             self._ime_seen_t = t
             return
         if vk == VK_V and self._ctrl_down:
