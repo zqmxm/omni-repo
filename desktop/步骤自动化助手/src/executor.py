@@ -2,7 +2,7 @@
 
 每一步都是「动作组合」，按固定顺序执行：
   鼠标动作（左键单击/左键双击/右键单击/仅移动不点击）
-  → 输入文字 → 上传文件夹 → 按键 → 等待
+  → 输入文字 → 上传文件夹 → 按循环次数自动下移行（逐行粘贴）→ 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
 
 全过程输出详细日志、结构化事件与屏幕截图证据，便于完整复盘「做了什么、
@@ -515,6 +515,14 @@ class Executor:
             if not upload_handled and str(step.get("file_path", "")).strip():
                 r = self._upload_folder(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 上传文件夹：{r.message}")
+                if not r.ok:
+                    return r
+                done.append(r.message)
+
+            # 3.5) 按循环次数自动下移行（逐行粘贴到表格：第 1 轮起始行，第 2 轮下移 1 行…）
+            if step.get("paste_row_auto"):
+                r = self._move_down_rows(step, idx=idx)
+                self._log("DEBUG", f"第 {idx} 步 · 逐行下移：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -1646,6 +1654,32 @@ class Executor:
             return StepResult(True, f"已按序上传文件夹全部 {len(names)} 个文件：" + "、".join(names[:5])
                               + ("…" if len(names) > 5 else ""))
         return StepResult(True, f"已上传 {names[0]}（{mode}）")
+
+    def _move_down_rows(self, step: dict, idx: int = 0) -> StepResult:
+        """按循环次数从起始单元格下移若干行，配合本步按键实现逐行粘贴。
+
+        第 1 轮不下移（粘贴到起始格，如 A1），第 2 轮下移 1 行（A2），
+        第 3 轮下移 2 行（A3）……每轮都从本步框选的起始格重新出发，不累积漂移。
+        """
+        loop_i = max(1, int(self.loop_i or 1))
+        stride = max(1, int(step.get("paste_row_stride", 1) or 1))
+        rows = (loop_i - 1) * stride
+        if not str(step.get("template", "")).strip():
+            self._log("WARN", f"第 {idx} 步 · 已勾选逐行粘贴，但未框选起始单元格；"
+                              "将在当前光标位置下移，建议先框选第一行首格（如 A1）")
+        if rows <= 0:
+            msg = "第 1 轮：粘贴到起始行（不下移）"
+            self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 逐行粘贴：{msg}")
+            self._event("paste_row_move", f"第 {loop_i} 轮 · 第 {idx} 步 · {msg}",
+                        extra={"loop": loop_i, "step": idx, "rows": 0, "stride": stride})
+            return StepResult(True, msg)
+        time.sleep(0.15)
+        pyautogui.press("down", presses=rows, interval=0.03)
+        msg = f"已自动下移 {rows} 行（第 {loop_i} 轮，每轮 {stride} 行）"
+        self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步 · 逐行粘贴：{msg}")
+        self._event("paste_row_move", f"第 {loop_i} 轮 · 第 {idx} 步 · {msg}",
+                    extra={"loop": loop_i, "step": idx, "rows": rows, "stride": stride})
+        return StepResult(True, msg)
 
     def _press_key(self, step: dict) -> StepResult:
         key = str(step.get("key", "enter")).lower().strip()

@@ -36,7 +36,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.23"
+APP_TITLE = "步骤自动化助手 v1.2.24"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -48,6 +48,7 @@ TIPS = (
     "7. 🎥 录制生成步骤：点「录制生成步骤」后像平时一样操作电脑，后台录像并同步按毫秒时间线完整记录每一次键盘按下/松开（含全部按键、组合键、复制 Ctrl+C）、鼠标左/右/中键按下与松开、按住左键不放拖动到哪（含拖选文字、拖界面滚动条、拖文件）和滚轮方向格数（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮）；点「⏹ 停止录制」或按 F10 自动生成按原顺序排列、可逐条修改的步骤，点「🕒 查看录制原始动作时间线」可核对当时几点几分按了什么。回放时录制步骤只在原落点附近识图，拖动距离按屏幕大小等比缩放。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
     "9. 每轮不同点击位置：在「① 鼠标动作位置」点「➕ 添加第 N 次循环位置」，按循环次数分别截图框选（第 1 次点哪里、第 2 次点哪里…）；设置了 N 个位置后，第 N+1 次循环自动回到第 1 个位置依次循环。\n"
+    "10. 逐行粘贴到表格：在最后一个步骤「① 鼠标动作位置」框选第一行首格（如 A1），「④ 按键」填 ctrl+v，并勾选「按循环次数自动下移行再粘贴」；第 1 轮粘到 A1，第 2 轮自动下移 1 行粘到 A2，第 3 轮 A3……不用逐行框选。\n"
 )
 
 
@@ -574,6 +575,21 @@ class App:
               wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
                   padx=16, pady=0, anchor=W)
         self._editor_vars["key"] = kv
+
+        pra = BooleanVar(value=bool(step.get("paste_row_auto", False)))
+        self._row("逐行粘贴：", lambda p: ttk.Checkbutton(
+            p, variable=pra, text="勾选 = 按循环次数自动下移行再执行本步按键（复制内容逐行粘到表格）",
+            command=self._commit_editor))
+        self._editor_vars["paste_row_auto"] = pra
+        prs = IntVar(value=max(1, int(step.get("paste_row_stride", 1) or 1)))
+        self._row("每轮下移行数：", lambda p: ttk.Spinbox(
+            p, from_=1, to=1000, increment=1, textvariable=prs, width=6))
+        self._editor_vars["paste_row_stride"] = prs
+        Label(self.editor,
+              text="　用法：本步「① 鼠标动作位置」先框选第一行单元格（如 A1），「按键名」填 ctrl+v；"
+                   "勾选后第 1 轮粘到 A1，第 2 轮自动下移 1 行粘到 A2，第 3 轮 A3……填 2 则 A1、A3、A5。",
+              wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
+                  padx=16, pady=0, anchor=W)
 
         # ===== 5. 等待 =====
         self._section("⑤ 等待（大于 0 才等待）")
@@ -1225,6 +1241,10 @@ class App:
             step["file_path"] = self._editor_vars["file_path"].get().strip()
             step["upload_all"] = bool(self._editor_vars["upload_all"].get())
             step["key"] = self._editor_vars["key"].get().strip().lower()
+            if "paste_row_auto" in self._editor_vars:
+                step["paste_row_auto"] = bool(self._editor_vars["paste_row_auto"].get())
+            if "paste_row_stride" in self._editor_vars:
+                step["paste_row_stride"] = max(1, int(self._editor_vars["paste_row_stride"].get()))
             step["seconds"] = float(self._editor_vars["seconds"].get())
             step["confidence"] = float(self._editor_vars["confidence"].get())
             step["image_verify"] = bool(self._editor_vars["image_verify"].get())
