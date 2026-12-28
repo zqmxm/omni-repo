@@ -629,20 +629,6 @@ def build_steps(
             text_start = text_start if text_start is not None else t
             if text_frame is None:
                 text_frame = ev.get("frame_index")
-            # 网址 + 紧随回车 → 合并成「打开网址」步骤
-            joined = "".join(text_buf).strip()
-            nxt = events[i + 1] if i + 1 < len(events) else {}
-            if _is_url(joined) and nxt.get("kind") == "key" and nxt.get("key") == "enter" \
-                    and float(nxt.get("t", 0)) - t <= 2.0:
-                flush()
-                cur["url"] = joined
-                has_cur = True
-                text_buf = []
-                text_start = None
-                text_frame = None
-                last_t = float(nxt.get("t", t))
-                i += 2
-                continue
             last_t = t
             i += 1
             continue

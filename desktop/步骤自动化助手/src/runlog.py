@@ -23,7 +23,7 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "1.2.19"  # 与界面标题一致
+APP_VERSION = "1.2.20"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -311,7 +311,7 @@ class RunLogger:
                 "包含内容：\n"
                 "  诊断摘要_先看我.txt   一键诊断结论（置顶，发助手时最先看）\n"
                 "  诊断摘要.json         结构化诊断结果（含首次失败、关键事件、证据列表）\n"
-                "  logs/事件时间线.txt   按时间顺序的所有事项（界面操作、打开网址、点击、输入、\n"
+                "  logs/事件时间线.txt   按时间顺序的所有事项（界面操作、点击、输入、\n"
                 "                        上传、按键、等待、匹配得分、失败原因、截图文件名）\n"
                 "  logs/events.jsonl     结构化事件流（同样内容，便于程序分析）\n"
                 "  logs/run_log_*.txt    详细运行日志（环境、每步配置、异常堆栈、排查建议）\n"

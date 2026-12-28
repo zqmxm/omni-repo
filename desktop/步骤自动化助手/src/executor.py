@@ -1,7 +1,7 @@
 """执行引擎：按步骤顺序执行屏幕自动化动作。
 
 每一步都是「动作组合」，按固定顺序执行：
-  打开网址 → 鼠标动作（左键单击/左键双击/右键单击/仅移动不点击）
+  鼠标动作（左键单击/左键双击/右键单击/仅移动不点击）
   → 输入文字 → 上传文件夹 → 按键 → 等待
 只执行该步骤里配置了内容的动作，没配的跳过。
 
@@ -14,7 +14,6 @@ import math
 import os
 import time
 import traceback
-import webbrowser
 from pathlib import Path
 
 import pyautogui
@@ -441,15 +440,7 @@ class Executor:
         upload_handled = False
 
         try:
-            # 1) 打开网址
-            if str(step.get("url", "")).strip():
-                r = self._open_url(step)
-                self._log("DEBUG", f"第 {idx} 步 · 打开网址：{r.message}")
-                if not r.ok:
-                    return r
-                done.append(r.message)
-
-            # 2) 鼠标移动到粘贴截图框选的位置并执行所选动作
+            # 1) 鼠标移动到粘贴截图框选的位置并执行所选动作
             if str(step.get("template", "")).strip():
                 r = self._click_image(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 鼠标动作：{r.message}")
@@ -467,7 +458,7 @@ class Executor:
                         done.append(ur.message)
                         upload_handled = True
 
-            # 3) 输入文字
+            # 2) 输入文字
             if str(step.get("text", "")).strip():
                 r = self._input_text(step)
                 self._log("DEBUG", f"第 {idx} 步 · 输入文字：{r.message}")
@@ -475,7 +466,7 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 4) 上传文件夹（或兼容旧任务里的单个文件；已在鼠标动作后自动接入则跳过）
+            # 3) 上传文件夹（或兼容旧任务里的单个文件；已在鼠标动作后自动接入则跳过）
             if not upload_handled and str(step.get("file_path", "")).strip():
                 r = self._upload_folder(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 上传文件夹：{r.message}")
@@ -483,7 +474,7 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 5) 按键
+            # 4) 按键
             if str(step.get("key", "")).strip():
                 r = self._press_key(step)
                 self._log("DEBUG", f"第 {idx} 步 · 按键：{r.message}")
@@ -491,7 +482,7 @@ class Executor:
                     return r
                 done.append(r.message)
 
-            # 6) 等待（填了秒数才等）
+            # 5) 等待（填了秒数才等）
             if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:
                 r = self._wait(step)
                 self._log("DEBUG", f"第 {idx} 步 · 等待：{r.message}")
@@ -512,20 +503,6 @@ class Executor:
             return StepResult(False, friendly_error(e), need_choice=True)
 
     # ---------- 各动作实现 ----------
-    def _open_url(self, step: dict) -> StepResult:
-        url = str(step.get("url", "")).strip()
-        if not url.startswith(("http://", "https://", "file://")):
-            url = "https://" + url
-        try:
-            webbrowser.open(url)
-        except Exception as e:
-            self._log("WARN", f"默认浏览器打开失败，改用系统打开：{friendly_error(e)}")
-            os.startfile(url)
-        time.sleep(1.5)
-        shot = self._shot("打开网址后")
-        self._event("action_url", f"打开网址：{url}", extra={"url": url}, screenshot=shot)
-        return StepResult(True, f"已打开网址 {url}")
-
     def _find_candidates(self, tpl: np.ndarray, screen: np.ndarray, confidence: float,
                          diag: list | None = None, max_per_scale: int = 4,
                          max_total: int = 14,

@@ -1,7 +1,7 @@
 """任务与步骤的数据模型。
 
 不再有「步骤类型」概念：每一步都是通用步骤，可同时配置
-打开网址 / 粘贴截图框选位置（左键单击、左键双击、右键单击、仅移动不点击）
+粘贴截图框选位置（左键单击、左键双击、右键单击、仅移动不点击）
 / 输入文字 / 上传文件夹 / 按键 / 等待，执行时按固定顺序依次执行，
 填了就执行、留空就跳过。
 
@@ -9,7 +9,7 @@
 {
   "name": "我的任务",
   "steps": [
-    {"type": "general", "url": "https://example.com",
+    {"type": "general",
      "template": "templates/btn.png", "click_rx": 0.5, "click_ry": 0.5,
      "click_action": "left_click",
      "text": "hello", "file_path": "C:/上传文件夹", "upload_all": false,
@@ -60,7 +60,6 @@ CLICK_ACTION_SHORT = {
 
 # 所有动作字段（每一步都拥有全部字段，用哪个填哪个）
 COMMON_DEFAULTS = {
-    "url": "",                  # 打开网址
     "template": "",             # 点击位置图片（粘贴截图框选的区域）
     "capture_full": "",         # 粘贴的完整原图（供「查看」显示全图）
     "capture_marked": "",       # 完整原图 + 红框 + 黄点标注（供「查看」显示落点）
@@ -108,8 +107,6 @@ def new_step(step_type: str = "general") -> dict:
 def step_summary(step: dict) -> str:
     """生成步骤列表里显示的一行摘要（把所有配置了的内容拼起来）。"""
     parts = []
-    if str(step.get("url", "")).strip():
-        parts.append(f"打开:{str(step['url'])[:30]}")
     if step.get("template"):
         rx = float(step.get("click_rx", 0.5) or 0.5)
         ry = float(step.get("click_ry", 0.5) or 0.5)
@@ -140,7 +137,7 @@ def type_label(step_type: str) -> str:
 def has_action(step: dict) -> bool:
     """判断一个步骤是否配置了至少一个动作。"""
     return bool(
-        str(step.get("url", "")).strip() or step.get("template")
+        step.get("template")
         or step.get("text") or step.get("file_path")
         or step.get("key")
         or (step.get("seconds") and float(step.get("seconds", 0) or 0) > 0)

@@ -1,6 +1,6 @@
 """tkinter 主界面：步骤列表 + 步骤编辑 + 操作栏 + 日志区。
 
-每一步都是通用步骤：打开网址 / 粘贴截图框选位置（左键单击、左键双击、右键单击、
+每一步都是通用步骤：粘贴截图框选位置（左键单击、左键双击、右键单击、
 仅移动不点击） / 输入文字 / 上传文件夹 / 按键 / 等待，全部平铺在编辑区，
 填了就执行、留空就跳过。没有「步骤类型」选择。
 运行日志自动写文件，可导出排查包发给助手定位问题。
@@ -35,7 +35,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.19"
+APP_TITLE = "步骤自动化助手 v1.2.20"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -408,14 +408,8 @@ class App:
             self._sync_editor_scroll()
             return
 
-        # ===== 1. 打开网址 =====
-        self._section("① 打开网址（填了才打开）")
-        v = StringVar(value=step.get("url", ""))
-        self._row("网址：", lambda p: Entry(p, textvariable=v, font=("Microsoft YaHei", 10)))
-        self._editor_vars["url"] = v
-
-        # ===== 2. 粘贴截图框选鼠标动作位置 =====
-        self._section("② 鼠标动作位置（截图后按 Ctrl+V 粘贴，填了才执行）")
+        # ===== 1. 粘贴截图框选鼠标动作位置 =====
+        self._section("① 鼠标动作位置（截图后按 Ctrl+V 粘贴，填了才执行）")
         tpl = StringVar(value=step.get("template", ""))
 
         def _template_row(parent):
@@ -460,8 +454,8 @@ class App:
               font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["click_action"] = ca
 
-        # ===== 3. 输入文字 =====
-        self._section("③ 输入文字（填了才输入）")
+        # ===== 2. 输入文字 =====
+        self._section("② 输入文字（填了才输入）")
         txt = StringVar(value=step.get("text", ""))
         self._row("输入内容：", lambda p: Entry(p, textvariable=txt, font=("Microsoft YaHei", 9)))
         Label(self.editor, text="　直接粘贴到当前光标处（剪贴板 Ctrl+V，非模拟键盘），支持中文、符号、换行",
@@ -488,8 +482,8 @@ class App:
                    "留空 = 沿用本步默认输入内容（默认也空则不输入）。",
               wraplength=540, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
-        # ===== 4. 上传文件夹 =====
-        self._section("④ 上传文件夹（填了则弹出「选择文件」时自动接入）")
+        # ===== 3. 上传文件夹 =====
+        self._section("③ 上传文件夹（填了则弹出「选择文件」时自动接入）")
         fp = StringVar(value=step.get("file_path", ""))
         self._row("文件夹路径：", lambda p: Entry(p, textvariable=fp, font=("Microsoft YaHei", 9)))
         Button(self.editor, text="📂 浏览选择要上传的文件夹",
@@ -505,8 +499,8 @@ class App:
               text="　不勾时：只有 1 个文件则每轮都传它；多个文件按序第 1 轮传第 1 个、第 2 轮传第 2 个……传完最后一个回到第 1 个。",
               wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
-        # ===== 5. 按键 =====
-        self._section("⑤ 按键（选了才按）")
+        # ===== 4. 按键 =====
+        self._section("④ 按键（选了才按）")
         kv = StringVar(value=step.get("key", ""))
         self._row("按键名：", lambda p: ttk.Combobox(p, textvariable=kv, values=KEY_CHOICES,
                                                 font=("Microsoft YaHei", 10)))
@@ -516,12 +510,15 @@ class App:
                   padx=16, pady=0, anchor=W)
         self._editor_vars["key"] = kv
 
-        # ===== 6. 等待 =====
-        self._section("⑥ 等待（大于 0 才等待）")
+        # ===== 5. 等待 =====
+        self._section("⑤ 等待（大于 0 才等待）")
         sv = DoubleVar(value=float(step.get("seconds", 0) or 0))
         self._row("等待秒数：", lambda p: ttk.Spinbox(p, from_=0, to=300, increment=0.5,
                                                 textvariable=sv, width=8))
         self._editor_vars["seconds"] = sv
+        Label(self.editor,
+              text="　本步其他动作（鼠标/输入/上传/按键）全部完成后再暂停的秒数，用来等页面或窗口加载；0 = 不等待。",
+              wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
         # 通用参数
         self._section("识图复核与匹配参数")
@@ -546,6 +543,9 @@ class App:
         self._row("动作后等待(秒)：", lambda p: ttk.Spinbox(p, from_=0, to=60, increment=0.5,
                                                       textvariable=wait_after, width=6))
         self._editor_vars["wait_after"] = wait_after
+        Label(self.editor,
+              text="　仅「鼠标动作」完成后生效（默认 1 秒），等新窗口、文件对话框或页面响应；本步没有鼠标动作则不等待。",
+              wraplength=440, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
 
         self._sync_editor_scroll()
         self.editor_canvas.yview_moveto(0)
@@ -874,7 +874,6 @@ class App:
         step = self.task["steps"][self.current_index]
         try:
             # 所有动作字段统一保存
-            step["url"] = self._editor_vars["url"].get().strip()
             step["template"] = self._editor_vars["template"].get().strip()
             step["click_rx"] = float(self._editor_vars["click_rx"].get())
             step["click_ry"] = float(self._editor_vars["click_ry"].get())
