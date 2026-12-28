@@ -194,33 +194,45 @@ def _corr(a: np.ndarray, b: np.ndarray) -> float | None:
 
 
 def _ring_stats(ctx_a: np.ndarray, ctx_b: np.ndarray, pad_s: int,
-                nw: int, nh: int, ring: int) -> tuple[float, float] | None:
-    """只比对紧贴框选区域四周的一圈像素（排除模板自身），返回 (相关系数, 明显差异像素占比)。
+                nw: int, nh: int, ring: int) -> tuple[float, float, list[float], list[float], float] | None:
+    """只比对紧贴框选区域四周的一圈像素（排除模板自身）。
 
-    相邻图标/文字的颜色差异往往只占外圈一小块，单看相关系数容易被大片相同背景稀释，
-    因此同时统计「单通道差值 > 45」的像素比例，精准识别紧邻目标不同。
+    返回 (相关系数, 明显差异像素占比, 四边原始差异占比, 四边色偏补偿后差异占比, 总补偿后差异占比)。
+    相邻图标/文字的颜色差异往往只占外圈一小块；而录制/回放时同一按钮的悬停或窗口激活态
+    配色可能整体变亮/变暗（如暗红→亮红），四边均匀色差会让原始差异占比虚高，
+    逐边扣除中位色偏后的结构差异可把这两种情况区分开。
     """
     ch, cw = ctx_a.shape[:2]
     if pad_s < 2 or ring < 2 or cw < nw + 2 * ring or ch < nh + 2 * ring:
         return None
-    sa, sb = [], []
-    for sl in (
+    sides = (
         (slice(pad_s - ring, pad_s), slice(pad_s, pad_s + nw)),
         (slice(pad_s + nh, pad_s + nh + ring), slice(pad_s, pad_s + nw)),
         (slice(pad_s, pad_s + nh), slice(pad_s - ring, pad_s)),
         (slice(pad_s, pad_s + nh), slice(pad_s + nw, pad_s + nw + ring)),
-    ):
-        sa.append(sl)
-        sb.append(sl)
-    diff = np.concatenate([np.abs(ctx_a[sl].astype(np.int16) - ctx_b[sl].astype(np.int16)).reshape(-1, 3)
-                           for sl in sa], axis=0)
-    a = np.concatenate([ctx_a[sl].ravel() for sl in sa]).astype(np.float32)
-    b = np.concatenate([ctx_b[sl].ravel() for sl in sb]).astype(np.float32)
+    )
+    side_bad: list[float] = []
+    side_comp: list[float] = []
+    comp_bad_cnt = 0
+    comp_total = 0
+    for sl in sides:
+        a = ctx_a[sl].astype(np.float32)
+        b = ctx_b[sl].astype(np.float32)
+        d_raw = np.abs(a - b).max(axis=2)
+        side_bad.append(float(np.mean(d_raw > 45)))
+        delta = np.median((b - a).reshape(-1, 3), axis=0)
+        b_comp = np.clip(b - delta, 0, 255)
+        bad_cnt = int(np.sum(np.abs(a - b_comp).max(axis=2) > 45))
+        side_comp.append(bad_cnt / max(1, a.shape[0] * a.shape[1]))
+        comp_bad_cnt += bad_cnt
+        comp_total += a.shape[0] * a.shape[1]
+    a = np.concatenate([ctx_a[sl].ravel() for sl in sides]).astype(np.float32)
+    b = np.concatenate([ctx_b[sl].ravel() for sl in sides]).astype(np.float32)
     if len(a) < 16 or a.std() < 1.0 or b.std() < 1.0:
         return None
     corr = float(np.corrcoef(a, b)[0, 1])
-    bad_ratio = float(np.mean(diff.max(axis=1) > 45))
-    return corr, bad_ratio
+    bad_ratio = float(np.mean(np.abs(a - b).reshape(-1, 3).max(axis=1) > 45))
+    return corr, bad_ratio, side_bad, side_comp, (comp_bad_cnt / max(1, comp_total))
 
 
 def _orb_similarity(a: np.ndarray, b: np.ndarray) -> float | None:
@@ -609,6 +621,9 @@ class Executor:
         ctx_score = None
         ring_score = None
         ring_bad = None
+        side_bad = None
+        side_comp = None
+        comp_bad = None
         anchor_score = None
         orb_score = None
         if ctx is not None:
@@ -623,7 +638,7 @@ class Executor:
                 ring = max(6, min(pad_s, int(round(24 * scale))))
                 stats = _ring_stats(ctx_scaled, screen_ctx, pad_s, nw, nh, ring)
                 if stats is not None:
-                    ring_score, ring_bad = stats
+                    ring_score, ring_bad, side_bad, side_comp, comp_bad = stats
                 orb_score = _orb_similarity(ctx_scaled, screen_ctx)
                 # 落点附近小图复核（用户实际点击的那个图标/文字）
                 aw = max(12, min(int(44 * scale), nw))
@@ -652,16 +667,28 @@ class Executor:
         else:
             score_min, ctx_min, ring_min, ring_bad_max, anchor_min = confidence, 0.55, 0.55, 0.10, 0.50
         ctx_ok = ctx_score is None or ctx_score >= ctx_min
-        # 紧邻外圈阈值 10%：正常循环里鼠标悬停高亮、窗口边缘、提示条会带来约 5% 轻微变化，
-        # 而点到相邻图标/文字时坏点占比通常 >15%（实测相邻目标 17.7%），10% 既能放行轻微变化又能拦住误点
-        ring_ok = ring_score is None or (ring_score >= ring_min and (ring_bad is None or ring_bad <= ring_bad_max))
         anchor_ok = anchor_score is None or anchor_score >= anchor_min
+        # 紧邻外圈阈值 10%：正常循环里鼠标悬停高亮、窗口边缘、提示条会带来约 5% 轻微变化，
+        # 而点到相邻图标/文字时坏点占比通常 >15%（实测相邻目标 17.7%），10% 既能放行轻微变化又能拦住误点。
+        # 例外：同一按钮在录制/回放时悬停或窗口激活态配色整体变亮/变暗（如暗红→亮红），
+        # 四边均匀色差导致原始坏点 >90%，但相关系数高、扣除逐边中位色偏后结构一致，应视为同一目标放行。
+        uniform_tint = bool(
+            ring_bad is not None and ring_bad > ring_bad_max
+            and ring_score is not None and ring_score >= max(ring_min, 0.70)
+            and ctx_ok and anchor_ok and tpl_score >= score_min
+            and comp_bad is not None and comp_bad <= 0.18
+            and side_bad and min(side_bad) >= 0.45
+            and side_comp and sum(1 for b in side_comp if b <= 0.08) >= 3
+        )
+        ring_ok = ring_score is None or (ring_score >= ring_min and (
+            ring_bad is None or ring_bad <= ring_bad_max or uniform_tint))
+        bad_for_score = (comp_bad if uniform_tint and comp_bad is not None else ring_bad) or 0.0
         if ctx is not None:
             combined = (0.35 * tpl_score
                         + 0.30 * (ctx_score if ctx_score is not None else tpl_score)
                         + 0.25 * (ring_score if ring_score is not None else tpl_score)
                         + 0.10 * (orb_score or 0.0)
-                        - 2.0 * (ring_bad or 0.0))
+                        - 2.0 * bad_for_score)
         else:
             combined = 0.70 * tpl_score + 0.30 * (anchor_score if anchor_score is not None else tpl_score)
         reasons = []
@@ -671,13 +698,19 @@ class Executor:
             reasons.append(f"紧邻外圈不一致(相关{ring_score},差异占比{ring_bad})")
         if not anchor_ok:
             reasons.append(f"落点局部不一致({anchor_score:.2f}<0.50)")
+        if uniform_tint:
+            reasons.append("外圈均匀色偏已补偿（同一按钮悬停/激活态配色变化）")
         return {
             "passed": tpl_score >= score_min and ctx_ok and ring_ok and anchor_ok,
             "core_match": core_match,
+            "uniform_tint": uniform_tint,
             "tpl_score": round(tpl_score, 4),
             "ctx_score": None if ctx_score is None else round(ctx_score, 4),
             "ring_score": None if ring_score is None else round(ring_score, 4),
             "ring_bad": None if ring_bad is None else round(ring_bad, 4),
+            "comp_bad": None if comp_bad is None else round(comp_bad, 4),
+            "side_bad": None if side_bad is None else [round(b, 4) for b in side_bad],
+            "side_comp": None if side_comp is None else [round(b, 4) for b in side_comp],
             "anchor_score": None if anchor_score is None else round(anchor_score, 4),
             "orb_score": None if orb_score is None else round(orb_score, 4),
             "combined": round(combined, 4),
