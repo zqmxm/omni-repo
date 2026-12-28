@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import time
 import traceback
@@ -558,7 +559,8 @@ class Executor:
 
     def _verify_candidate(self, cand: dict, tpl: np.ndarray, ctx: np.ndarray | None,
                           pad: int, rx: float, ry: float, screen: np.ndarray,
-                          verify_enabled: bool, confidence: float) -> dict:
+                          verify_enabled: bool, confidence: float,
+                          core_match: bool = False) -> dict:
         """识图复核：确认候选位置与用户框选的「是同一个地方」，而非仅靠坐标。
 
         核对三层证据：
@@ -616,11 +618,17 @@ class Executor:
             anchor_score = _corr(screen_tpl[ay0:ay0 + ah, ax0:ax0 + aw],
                                  scaled[ay0:ay0 + ah, ax0:ax0 + aw])
 
-        ctx_ok = ctx_score is None or ctx_score >= 0.55
+        if core_match:
+            # 抗悬停核心匹配：录制模板含鼠标悬停高亮背景，回放时未悬停导致整块/上下文分数下降；
+            # 核心图标相似度 + 录制锚点就近 + 落点局部一致共同把关，放宽整块背景门槛
+            score_min, ctx_min, ring_min, ring_bad_max, anchor_min = min(confidence, 0.62), 0.35, 0.35, 0.60, 0.58
+        else:
+            score_min, ctx_min, ring_min, ring_bad_max, anchor_min = confidence, 0.55, 0.55, 0.10, 0.50
+        ctx_ok = ctx_score is None or ctx_score >= ctx_min
         # 紧邻外圈阈值 10%：正常循环里鼠标悬停高亮、窗口边缘、提示条会带来约 5% 轻微变化，
         # 而点到相邻图标/文字时坏点占比通常 >15%（实测相邻目标 17.7%），10% 既能放行轻微变化又能拦住误点
-        ring_ok = ring_score is None or (ring_score >= 0.55 and (ring_bad is None or ring_bad <= 0.10))
-        anchor_ok = anchor_score is None or anchor_score >= 0.50
+        ring_ok = ring_score is None or (ring_score >= ring_min and (ring_bad is None or ring_bad <= ring_bad_max))
+        anchor_ok = anchor_score is None or anchor_score >= anchor_min
         if ctx is not None:
             combined = (0.35 * tpl_score
                         + 0.30 * (ctx_score if ctx_score is not None else tpl_score)
@@ -637,7 +645,8 @@ class Executor:
         if not anchor_ok:
             reasons.append(f"落点局部不一致({anchor_score:.2f}<0.50)")
         return {
-            "passed": tpl_score >= confidence and ctx_ok and ring_ok and anchor_ok,
+            "passed": tpl_score >= score_min and ctx_ok and ring_ok and anchor_ok,
+            "core_match": core_match,
             "tpl_score": round(tpl_score, 4),
             "ctx_score": None if ctx_score is None else round(ctx_score, 4),
             "ring_score": None if ring_score is None else round(ring_score, 4),
@@ -670,6 +679,51 @@ class Executor:
                     int(ex + margin + tw / 2), int(ey + margin + th / 2))
         except (TypeError, ValueError):
             return None
+
+    def _core_candidates(self, tpl_img: np.ndarray, screen_bgr: np.ndarray,
+                         roi: tuple[int, int, int, int], confidence: float,
+                         rx: float, ry: float, anchor: list,
+                         sw: int, sh: int, diag: list | None = None) -> list[dict]:
+        """录制步骤备用通道：只比模板中心 60% 的图标主体，避开鼠标悬停高亮背景。
+
+        录制点击时鼠标必然悬停在目标上，任务栏/按钮会画出悬停高亮方块并被收进模板；
+        回放时鼠标未悬停，整块模板相似度骤降。改为比对中心图标主体，并用录制落点
+        (recorded_anchor) 限制候选距离，既放行悬停态变化，又不会点到相邻图标。
+        """
+        th, tw = tpl_img.shape[:2]
+        mx, my = int(tw * 0.2), int(th * 0.2)
+        if tw - 2 * mx < 12 or th - 2 * my < 12:
+            return []
+        core = tpl_img[my:th - my, mx:tw - mx]
+        core_conf = min(confidence, 0.62)
+        core_diag: list = []
+        hits = self._find_candidates(core, screen_bgr, core_conf, core_diag,
+                                     max_per_scale=3, max_total=8, roi=roi)
+        if diag is not None:
+            diag.extend(core_diag)
+        ex = ey = None
+        if len(anchor) == 4:
+            try:
+                ex = float(anchor[0]) * sw / float(anchor[2])
+                ey = float(anchor[1]) * sh / float(anchor[3])
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
+        max_dist = max(48.0, 0.45 * max(tw, th))
+        out: list[dict] = []
+        for c in hits:
+            sc = c["scale"]
+            left = int(round(c["left"] - mx * sc))
+            top = int(round(c["top"] - my * sc))
+            nw, nh = int(round(tw * sc)), int(round(th * sc))
+            if ex is not None and math.hypot(left + nw * rx - ex, top + nh * ry - ey) > max_dist:
+                continue
+            out.append({
+                "score": c["score"], "scale": c["scale"],
+                "left": left, "top": top, "nw": nw, "nh": nh,
+                "cx": left + nw / 2.0, "cy": top + nh / 2.0,
+                "core_match": True,
+            })
+        return out
 
     def _click_image(self, step: dict, idx: int = 0) -> StepResult:
         rel = str(step.get("template", ""))
@@ -709,11 +763,12 @@ class Executor:
         verify_mode = "模板+周围上下文+落点特征+ORB" if ctx_img is not None else "模板+落点局部+ORB（旧任务）"
         roi = self._recorded_roi(step, sw, sh, tw, th)
         roi_desc = f"，搜索范围=录制落点附近{roi}" if roi else ""
+        core_desc = "，备用=中心60%抗悬停匹配" if roi else ""
         header = (
             f"第 {idx} 步 · 图片鼠标动作参数：模板={rel}，模板尺寸={tw}x{th}，"
             f"屏幕尺寸={sw}x{sh}，置信度={confidence}，重试={retries}，"
             f"鼠标动作={click_desc}，落点比例=({rx:.2f}, {ry:.2f})，动作后等待={wait_after}秒，"
-            f"识图复核={'开启(' + verify_mode + ')' if verify_enabled else '关闭'}{roi_desc}"
+            f"识图复核={'开启(' + verify_mode + ')' if verify_enabled else '关闭'}{roi_desc}{core_desc}"
         )
         self._log("DEBUG", header)
         self._event("action_click_start", f"第 {idx} 步 · 准备按截图执行「{click_desc}」：{rel}",
@@ -734,10 +789,16 @@ class Executor:
             diag: list = []
             try:
                 candidates = self._find_candidates(tpl_img, screen_bgr, confidence, diag, roi=roi)
+                # 录制步骤增加中心图标抗悬停备用通道
+                if roi is not None:
+                    candidates.extend(self._core_candidates(
+                        tpl_img, screen_bgr, roi, confidence, rx, ry,
+                        step.get("recorded_anchor") or [], sw, sh, diag))
                 checked = []
                 for cand in candidates:
                     v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
-                                               screen_bgr, verify_enabled, confidence)
+                                               screen_bgr, verify_enabled, confidence,
+                                               core_match=bool(cand.get("core_match")))
                     checked.append((cand, v))
                 passed = [(c, v) for c, v in checked if v["passed"]]
                 if passed:
@@ -747,18 +808,20 @@ class Executor:
                     cx, cy = cand["cx"], cand["cy"]
                     px = left + nw * rx
                     py = top + nh * ry
+                    core_tag = "（抗悬停核心匹配）" if cand.get("core_match") else ""
                     self._log("DEBUG",
-                              f"第 {idx} 步 · 第 {attempt} 次识图复核通过：候选 {len(checked)} 个，"
+                              f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}：候选 {len(checked)} 个，"
                               f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"
                               f"落点局部={v['anchor_score']}，特征点={v['orb_score']}，综合={v['combined']:.3f}，缩放={scale:.3f}，"
                               f"命中中心=({int(cx)},{int(cy)})，实际点击坐标=({int(px)},{int(py)})")
                     self._event("match_ok",
-                                f"第 {idx} 步 · 第 {attempt} 次识图复核通过：模板 {score:.3f} / 上下文 {v['ctx_score']} / "
+                                f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}：模板 {score:.3f} / 上下文 {v['ctx_score']} / "
                                 f"落点 {v['anchor_score']} / 综合 {v['combined']:.3f}，点击 ({int(px)},{int(py)})",
                                 extra={"attempt": attempt, "score": round(score, 4),
                                        "scale": round(scale, 3), "center": [int(cx), int(cy)],
                                        "click_xy": [int(px), int(py)], "click_ratio": [rx, ry],
-                                       "candidates_count": len(checked), "verify": v})
+                                       "candidates_count": len(checked), "core_match": bool(cand.get("core_match")),
+                                       "verify": v})
                     t_wait = time.perf_counter()
                     if click_action == "double_click":
                         pyautogui.doubleClick(px, py, interval=0.12)
@@ -797,7 +860,8 @@ class Executor:
                                 f"第 {idx} 步 · 识图复核通过后已{click_desc}屏幕坐标 ({int(px)},{int(py)})"
                                 f"（红圈标注位置，等待 {total_wait:.1f} 秒）",
                                 extra={"click_xy": [int(px), int(py)], "score": round(score, 4),
-                                       "scale": round(scale, 3), "click_action": click_action,
+                                       "scale": round(scale, 3), "core_match": bool(cand.get("core_match")),
+                                       "click_action": click_action,
                                        "click_desc": click_desc, "double_click": click_action == "double_click",
                                        "image_verify": verify_enabled, "verify": v,
                                        "wait_after": wait_after, "waited": round(total_wait, 2),
@@ -852,7 +916,8 @@ class Executor:
                 "这是录制生成的步骤，只在录制时的原位置附近查找（避免点到别的相似图标）。"
                 "该位置画面已与录制时不同，常见原因是录制结束后桌面新增/移动了图标或窗口，"
                 "或上一步打开的新窗口挡住了桌面/目标页面。请关闭或最小化挡住目标的窗口、"
-                "恢复录制时的界面后重跑，或删掉该步重新录制/重新框选。"
+                "恢复录制时的界面后重跑，或删掉该步重新录制/重新框选（框选时尽量贴近图标本身，"
+                "少带任务栏/按钮的悬停高亮背景）。"
             )
             # 与录制时的完整画面做整体比对，直接点明「画面已被新窗口/页面改变」
             try:
