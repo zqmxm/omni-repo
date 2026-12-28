@@ -23,7 +23,7 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "1.2.21"  # 与界面标题一致
+APP_VERSION = "1.2.22"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",
@@ -159,13 +159,13 @@ class RunLogger:
         if screenshot:
             rec["screenshot"] = screenshot
         with self.events_file.open("a", encoding="utf-8") as ef:
-            ef.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            ef.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
         shot_note = f"  [截图: {screenshot}]" if screenshot else ""
         with self.timeline_file.open("a", encoding="utf-8") as tf:
             tf.write(f"{ts} [{kind}] {detail}{shot_note}\n")
         self._line(f"{ts} [事件] [{kind}] {detail}{shot_note}")
         if extra:
-            self._line(f"    详情：{json.dumps(extra, ensure_ascii=False)}")
+            self._line(f"    详情：{json.dumps(extra, ensure_ascii=False, default=str)}")
 
     # ---------- 截图证据 ----------
     def save_screen(self, tag: str, mark_xy: tuple[float, float] | None = None,
@@ -228,7 +228,7 @@ class RunLogger:
                    f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(task.get('steps', []))}｜循环次数：{loop_desc}",
                    extra={"task": task, "loops": loops}, screenshot=shot)
         for i, s in enumerate(task.get("steps", []), start=1):
-            self.write("DEBUG", f"  第 {i} 步配置：{json.dumps(s, ensure_ascii=False)}")
+            self.write("DEBUG", f"  第 {i} 步配置：{json.dumps(s, ensure_ascii=False, default=str)}")
 
     def finish_run(self, stats: dict) -> None:
         shot = self.save_screen("运行结束屏幕")
@@ -301,7 +301,7 @@ class RunLogger:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             if diag_out is not None:
                 zf.writestr("诊断摘要_先看我.txt", diag_out["report"])
-                zf.writestr("诊断摘要.json", json.dumps(diag_out["result"], ensure_ascii=False, indent=2))
+                zf.writestr("诊断摘要.json", json.dumps(diag_out["result"], ensure_ascii=False, indent=2, default=str))
             zf.writestr("README_排查说明.txt", (
                 "步骤自动化助手 · 日志与问题排查包\n"
                 "================================\n"
@@ -324,7 +324,7 @@ class RunLogger:
             zf.writestr("environment.txt",
                         "\n".join(x.replace("{LOG_FILE}", str(self.session_file))
                                   for x in environment_lines()) + "\n")
-            zf.writestr("task.json", json.dumps(task, ensure_ascii=False, indent=2))
+            zf.writestr("task.json", json.dumps(task, ensure_ascii=False, indent=2, default=str))
 
             # 完整事件时间线 + 结构化事件流（每次会话追加，导的是累积全量）
             for src, arc in ((self.timeline_file, "logs/事件时间线.txt"),

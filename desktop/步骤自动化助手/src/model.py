@@ -206,7 +206,7 @@ def validate_task(task: dict) -> tuple[bool, str]:
 def save_task(task: dict, path: str | Path) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(task, ensure_ascii=False, indent=2), encoding="utf-8")
+    p.write_text(json.dumps(task, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
 
 
 def load_task(path: str | Path) -> dict:

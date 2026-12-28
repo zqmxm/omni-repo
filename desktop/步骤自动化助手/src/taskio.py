@@ -17,7 +17,7 @@ def export_task(task: dict, task_dir: Path, zip_path: str | Path) -> Path:
 
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         # 写入任务 JSON（放在根目录 task.json）
-        zf.writestr("task.json", json.dumps(task, ensure_ascii=False, indent=2))
+        zf.writestr("task.json", json.dumps(task, ensure_ascii=False, indent=2, default=str))
         # 写入 templates 里的所有截图
         templates_dir = task_dir / "templates"
         if templates_dir.exists():
