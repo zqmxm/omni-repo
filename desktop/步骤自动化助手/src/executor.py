@@ -546,9 +546,9 @@ class Executor:
         ex, ey = cx * sx, cy * sy
         tx, ty = ex, ey + shift_y
         scroll_clicks = 0
-        # 逐行下移超过一屏时，不能继续把 y 加到标签栏/任务栏上：
-        # 先 Ctrl+Home 归零（消除累计误差），再向下滚动让目标行落在数据区中部，
-        # 同时保证右键菜单仍朝下弹出、与录制时的菜单位置一致。
+        # 逐行下移不能把 y 无限加到标签栏/任务栏；同轮「复制起点」与「粘贴起点」
+        # 必须共享同一份视图滚动状态，否则两边行号错位，表现为「到下面又去复制上面的」。
+        # 安全底再预留 3 行给右键菜单，保证菜单始终朝下弹出（与录制菜单位置一致）。
         if shift_rows > 0 and row_h > 0:
             try:
                 shot = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
@@ -559,43 +559,50 @@ class Executor:
             grid_bottom = (grid_ys[-1] - 1.5 * row_h) if grid_ys else (sh - 320 * sy)
             safe_bottom = max(ey + 4 * row_h,
                               min(sh - 280 * sy, grid_bottom))
-            if ty > safe_bottom:
-                cache_key = (self.loop_i, int(shift_rows))
-                cached = getattr(self, "_row_scroll_cache", None)
-                if cached and cached.get("key") == cache_key:
-                    ty = float(cached["ty"])
-                    scroll_clicks = int(cached.get("clicks", 0))
-                    shift_y = max(0.0, ty - ey)
-                else:
-                    max_vis = max(1, int((safe_bottom - ey + row_h * 0.5) // row_h))
-                    need_scroll = max(0, int(shift_rows) - max_vis + 2)
+            menu_room = 3 * row_h
+            scroll_limit = safe_bottom - menu_room
+            cache_key = (self.loop_i,)
+            cached = getattr(self, "_row_scroll_cache", None)
+            if not cached or cached.get("key") != cache_key:
+                view_rows = 0
+                scroll_clicks = 0
+                if ty > scroll_limit:
+                    max_vis = max(1, int((scroll_limit - ey + row_h * 0.5) // row_h))
+                    need_scroll = max(0, int(shift_rows) - max_vis + 1)
                     scroll_clicks = max(1, int(math.ceil(need_scroll / 3.0)))
-                    # 先把焦点点回表格数据区，再 Ctrl+Home 归零，避免焦点不在表格时滚轮失效
-                    pyautogui.click(int(round(tx)), int(round(min(safe_bottom, ey))))
+                    # 先把焦点点回表格数据区，再 Ctrl+Home 归零（消除累计误差），再向下滚动
+                    pyautogui.click(int(round(tx)), int(round(min(scroll_limit, ey))))
                     time.sleep(0.1)
                     pyautogui.hotkey("ctrl", "home")
                     time.sleep(0.25)
-                    pyautogui.moveTo(int(round(tx)), int(round(min(safe_bottom, ey + row_h))),
+                    pyautogui.moveTo(int(round(tx)), int(round(min(scroll_limit, ey + row_h))),
                                      duration=0.05)
                     for _ in range(scroll_clicks):
                         pyautogui.scroll(-1)
                         time.sleep(0.06)
                     time.sleep(0.3)
-                    # WPS/Excel 默认滚轮每格 3 行；再夹到安全区，绝不点到标签栏
-                    scrolled_rows = scroll_clicks * 3
-                    ty = ey + max(0, int(shift_rows) - scrolled_rows) * row_h
-                    ty = min(safe_bottom - row_h * 0.5, max(ey, ty))
-                    shift_y = max(0.0, ty - ey)
-                    self._row_scroll_cache = {"key": cache_key, "ty": ty,
-                                              "clicks": scroll_clicks}
+                    # WPS/Excel 滚轮每格 3 行；落点夹在菜单安全区内，绝不点到标签栏
+                    view_rows = scroll_clicks * 3
+                row_offset = max(0, int(shift_rows) - view_rows) * row_h
+                row_offset = min(max(0.0, scroll_limit - ey), row_offset)
+                self._row_scroll_cache = {"key": cache_key, "row_offset": row_offset,
+                                          "view_rows": view_rows, "clicks": scroll_clicks,
+                                          "row_h": row_h, "shift_rows": int(shift_rows)}
+                if scroll_clicks:
                     msg = (f"第 {self.loop_i} 轮目标行超出一屏，自动归零并向下滚动 "
-                           f"{scroll_clicks} 格（约 {scrolled_rows} 行），落点校正到 "
-                           f"({tx:.0f},{ty:.0f})（安全底 {safe_bottom:.0f}）")
+                           f"{scroll_clicks} 格（约 {view_rows} 行），本轮统一行偏移 "
+                           f"{row_offset:.0f}px（菜单安全底 {scroll_limit:.0f}）")
                     self._log("INFO", f"第 {idx} 步 · {msg}")
                     self._event("sheet_auto_scroll", f"第 {idx} 步 · {msg}",
                                 extra={"step": idx, "loop": self.loop_i,
-                                       "shift_rows": int(shift_rows), "clicks": scroll_clicks,
-                                       "ty": round(ty, 1), "safe_bottom": round(safe_bottom, 1)})
+                                       "shift_rows": int(shift_rows),
+                                       "view_rows": view_rows, "clicks": scroll_clicks,
+                                       "row_offset": round(row_offset, 1),
+                                       "safe_bottom": round(scroll_limit, 1)})
+            cached = self._row_scroll_cache
+            ty = ey + float(cached["row_offset"])
+            scroll_clicks = int(cached.get("clicks", 0))
+            shift_y = max(0.0, float(cached["row_offset"]))
         if tx < 4 or ty < 4 or tx >= sw - 4 or ty >= sh - 4:
             return StepResult(False, f"按行高推算的目标格坐标 ({tx:.0f},{ty:.0f}) 超出屏幕",
                               need_choice=True)
@@ -609,15 +616,22 @@ class Executor:
             pyautogui.click(int(round(tx)), int(round(ty)))
             action = "鼠标左键单击"
         scroll_note = f"，自动滚动 {scroll_clicks} 格" if scroll_clicks else ""
+        view_rows = 0
+        if shift_rows > 0 and row_h > 0:
+            c = getattr(self, "_row_scroll_cache", None)
+            view_rows = int(c.get("view_rows", 0)) if c else 0
+        row_note = (f"第 {self.loop_i} 轮目标第 {int(shift_rows) + 1} 行"
+                    + (f"（已向下滚动 {view_rows} 行）" if view_rows else "")
+                    + f"，平移 {shift_y:.0f}px") if shift_rows > 0 else f"录制原格"
         msg = (f"{action}本轮目标格 ({int(round(tx))},{int(round(ty))})"
-               f"（录制落点 ({int(round(ex))},{int(round(ey))})，"
-               f"第 {self.loop_i} 轮平移 {shift_y:.0f}px{scroll_note}）")
+               f"（录制落点 ({int(round(ex))},{int(round(ey))})，{row_note}{scroll_note}）")
         self._log("INFO", f"第 {idx} 步 · {msg}")
         self._event("row_menu_cell_click", f"第 {idx} 步 · {msg}",
                     extra={"step": idx, "loop": self.loop_i, "xy": [int(round(tx)), int(round(ty))],
                            "recorded_xy": [int(round(ex)), int(round(ey))],
                            "shift_y": round(shift_y, 1), "right_click": right_click,
-                           "scroll_clicks": scroll_clicks})
+                           "scroll_clicks": scroll_clicks,
+                           "target_row": int(shift_rows) + 1, "view_rows": view_rows})
         self._menu_row_last_shift_y = ty - ey
         return StepResult(True, msg)
 

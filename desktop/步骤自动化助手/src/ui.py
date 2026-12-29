@@ -33,10 +33,13 @@ from executor import Executor
 from capture import _clipboard_image, capture_template_from_clipboard
 from taskio import export_task, import_task
 from runlog import RunLogger, desktop_dir
-from recorder import ScreenRecorder, win32_window_rect
+from recorder import (
+    ScreenRecorder, win32_window_rect, WH_KEYBOARD_LL, WM_KEYDOWN,
+    KBDLLHOOKSTRUCT, HOOKPROC, MSG, PM_REMOVE, _setup_u32,
+)
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.36"
+APP_TITLE = "步骤自动化助手 v1.2.37"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -44,7 +47,7 @@ TIPS = (
     "3. 识图复核默认开启：同时比对框选区域、周围一圈内容和落点局部，确认是同一目标才点击，防止点错相邻图标。\n"
     "4. 输入内容用剪贴板直接粘贴（非模拟键盘），支持中文、符号和换行。\n"
     "5. 上传文件夹：选好文件夹后，鼠标点击弹出「选择文件」窗口时自动接入本步文件夹（无需手动选文件）；不勾 = 每轮按序传 1 个，勾「一次上传全部」= 一次全选全传；循环次数 0 = 无限循环。\n"
-    "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；点「导出日志/排查包」直接生成桌面 zip，包内首位附「诊断摘要_先看我.txt」自动写明失败原因与处理建议，发助手即可秒定位。\n"
+    "6. 运行时自动最小化自身窗口避免遮挡，适配不同分辨率/DPI 缩放；运行中随时可按 F12 立即停止（窗口最小化时同样有效），或点主界面「停止(F12)」；点「导出日志/排查包」直接生成桌面 zip，包内首位附「诊断摘要_先看我.txt」自动写明失败原因与处理建议，发助手即可秒定位。\n"
     "7. 🎥 录制生成步骤：点「录制生成步骤」后像平时一样操作电脑，后台录像并同步按毫秒时间线完整记录每一次键盘按下/松开（含全部按键、组合键、复制 Ctrl+C）、鼠标左/右/中键按下与松开、按住左键不放拖动到哪（含拖选文字、拖界面滚动条、拖文件）和滚轮方向格数（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮）；点「⏹ 停止录制」或按 F10 自动生成按原顺序排列、可逐条修改的步骤，点「🕒 查看录制原始动作时间线」可核对当时几点几分按了什么。回放时录制步骤只在原落点附近识图，拖动距离按屏幕大小等比缩放。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
     "9. 每轮不同点击位置：在「① 鼠标动作位置」点「➕ 添加第 N 次循环位置」，按循环次数分别截图框选（第 1 次点哪里、第 2 次点哪里…）；设置了 N 个位置后，第 N+1 次循环自动回到第 1 个位置依次循环。\n"
@@ -138,6 +141,9 @@ class App:
         self.rec_status_lbl = None
         self.rec_stop_btn = None
         self.stop_flag = False
+        self._stop_hotkey_evt: threading.Event | None = None
+        self._stop_hook_handles: list[int] = []
+        self._stop_hook_procs: list = []
         self._editor_vars: dict = {}
         self._selecting = False
         self._capture_evidence = None
@@ -186,10 +192,10 @@ class App:
             ("导出任务(zip)", self.export_task),
             ("导入任务", self.import_task), ("🎥 录制生成步骤", self.start_recording),
             ("⏹ 停止录制", self.stop_recording),
-            ("运行", self.run_task), ("停止", self.stop_task),
+            ("运行", self.run_task), ("停止(F12)", self.stop_task),
         ]:
             color = ("#27ae60" if text == "运行" else
-                     "#c0392b" if text == "停止" else
+                     "#c0392b" if text.startswith("停止(") else
                      "#8e44ad" if text == "🎥 录制生成步骤" else
                      "#e67e22" if text == "⏹ 停止录制" else "#3498db")
             btn = Button(ops, text=text, command=cmd, fg="white", bg=color,
@@ -1765,7 +1771,8 @@ class App:
             "1. 目标窗口/桌面图标已打开且未被其他窗口遮挡；\n"
             "2. 粘贴截图框选的目标按钮仍在原位。\n\n"
             "点「是」后本软件会自动最小化，避免挡住目标，\n"
-            "然后按步骤在屏幕上找到框选区域并执行所选鼠标动作。"
+            "然后按步骤在屏幕上找到框选区域并执行所选鼠标动作。\n"
+            "运行中随时可按 F12 立即停止（窗口最小化时同样有效）。"
             + (f"\n\n已导入多轮输入表格（{input_sheet_mod.summarize_overrides(self.input_overrides)}），"
                "将按每轮对应行输入不同内容。" if self.input_overrides else ""),
         ):
@@ -1776,6 +1783,7 @@ class App:
         loops = max(0, int(self.var_loops.get()))  # 必须在主线程读取；0 = 无限循环
         self.running = True
         self.stop_flag = False
+        self._install_stop_hotkey()
         self._set_buttons_running(True)
         # 关键：运行时最小化自身窗口，避免遮住桌面图标/目标窗口导致图片匹配失败
         self.root.iconify()
@@ -1832,11 +1840,71 @@ class App:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def stop_task(self):
+    def stop_task(self, by_hotkey: bool = False):
         if not self.running:
             return
         self.stop_flag = True
-        self._event("ui_stop_click", "用户点击「停止」，等待当前步骤结束…", level="WARN")
+        self._event("ui_stop_click",
+                    "用户按 F12 停止热键，等待当前步骤结束…" if by_hotkey
+                    else "用户点击「停止」，等待当前步骤结束…", level="WARN")
+
+    def _install_stop_hotkey(self):
+        """运行期间注册全局 F12 停止热键：主窗口已最小化也能立即停止。"""
+        if self._stop_hotkey_evt is not None and not self._stop_hotkey_evt.is_set():
+            return
+        self._uninstall_stop_hotkey()
+        evt = threading.Event()
+        self._stop_hotkey_evt = evt
+        self._stop_hook_handles = []
+        self._stop_hook_procs = []
+
+        def hook_thread():
+            try:
+                u32 = ctypes.windll.user32
+                _setup_u32()
+
+                def proc(code, wparam, lparam):
+                    if code >= 0 and wparam == WM_KEYDOWN:
+                        data = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                        if int(data.vkCode) == 0x7B:  # VK_F12
+                            self.root.after(0, lambda: self.stop_task(by_hotkey=True))
+                            return 1
+                    return u32.CallNextHookEx(0, code, wparam, lparam)
+
+                cb = HOOKPROC(proc)
+                self._stop_hook_procs = [cb]
+                h = u32.SetWindowsHookExW(WH_KEYBOARD_LL, cb, 0, 0)
+                if h:
+                    self._stop_hook_handles = [int(h)]
+                else:
+                    self.root.after(0, lambda: self._log(
+                        "WARN", "F12 停止热键注册失败，仍可点主界面「停止」按钮"))
+                msg = MSG()
+                while not evt.is_set():
+                    if u32.PeekMessageW(ctypes.byref(msg), 0, 0, 0, PM_REMOVE):
+                        u32.TranslateMessage(ctypes.byref(msg))
+                        u32.DispatchMessageW(ctypes.byref(msg))
+                    else:
+                        time.sleep(0.01)
+            except Exception as e:
+                self.root.after(0, lambda: self._log(
+                    "WARN", f"F12 停止热键异常：{e}"))
+            finally:
+                for h in self._stop_hook_handles:
+                    try:
+                        if h:
+                            ctypes.windll.user32.UnhookWindowsHookEx(h)
+                    except Exception:
+                        pass
+                self._stop_hook_handles = []
+                self._stop_hook_procs = []
+
+        threading.Thread(target=hook_thread, daemon=True).start()
+
+    def _uninstall_stop_hotkey(self):
+        if self._stop_hotkey_evt is not None:
+            self._stop_hotkey_evt.set()
+            self._stop_hotkey_evt = None
 
     def _restore_window(self):
         self.root.deiconify()
@@ -1844,6 +1912,7 @@ class App:
 
     def _on_run_done(self, stats):
         self.running = False
+        self._uninstall_stop_hotkey()
         self._set_buttons_running(False)
         self._restore_window()
         summary = (
@@ -1857,6 +1926,7 @@ class App:
 
     def _on_run_done_failed(self):
         self.running = False
+        self._uninstall_stop_hotkey()
         self._set_buttons_running(False)
         self._restore_window()
 
