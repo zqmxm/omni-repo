@@ -315,6 +315,34 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                            "② 无需重新录制，也无需手动改第 3/4 步配置。"),
             }
 
+    # ---- 3.8 旧版臆测「滚轮 1 格 = 3 行」，实际表格没滚，逐行复制回跳 ----
+    scrolls = [e for e in seg if e.get("kind") == "sheet_auto_scroll"]
+    legacy_scroll = next((e for e in scrolls
+                          if (e.get("extra") or {}).get("clicks")
+                          and (e.get("extra") or {}).get("view_rows")
+                          == (e.get("extra") or {}).get("clicks", 0) * 3
+                          and "measured_err" not in (e.get("extra") or {})), None)
+    if legacy_scroll is not None:
+        sx = legacy_scroll["extra"]
+        bad_row = next((e for e in seg if e.get("kind") == "row_menu_cell_click"
+                        and (e.get("extra") or {}).get("loop") == sx.get("loop")
+                        and (e.get("extra") or {}).get("view_rows")), None)
+        return {
+            "tag": "逐行滚动臆测导致回跳（v0.0.60 及更早）", "level": "ERROR",
+            "title": f"第 {sx.get('loop')} 轮起逐行复制回跳到上面几行，滚轮实际没生效",
+            "cause": ("旧版硬编码「滚轮 1 格 = 3 行」，滚动后直接把落点减 3 行，从不验证表格是否真的滚动。"
+                      "WPS/Excel 每格滚动行数取决于系统鼠标设置，焦点不在表格时滚轮还可能完全无效；"
+                      "于是目标第 N 行被扣成第 N-3 行，表现为「刚跑完第 8 行，下一轮又回去复制第 6 行」。"
+                      "连带右键菜单位置偏低向上翻转，菜单项识图失败被自动跳过。"),
+            "evidence": (f"滚动事件：{legacy_scroll['detail'][:300]}（view_rows={sx.get('view_rows')} "
+                         f"= clicks {sx.get('clicks')} × 3，属臆测值，无实测字段）；\n"
+                         + (f"该轮落点事件：{bad_row['detail'][:300]}\n" if bad_row else "")
+                         + (f"首次失败：{fail['detail'][:300]}" if fail else "本次未出现显式失败事件")),
+            "advice": ("① 升级到 v0.0.61 及以上：滚动前后对表格内容带做半行步长平移比对，实测真实滚动行数；"
+                       "滚轮连续无效时自动改用键盘 ↓ 逐行推动视图，直到目标行回到录制落点附近，"
+                       "绝不凭空扣行；② 无需重新录制，也无需改表格或步骤配置。"),
+        }
+
     # ---- 4. 场景漂移 / 被其他窗口遮挡 ----
     drift = next((e for e in seg if e.get("kind") == "scene_drift"), None)
     if fail is not None and (drift is not None or "画面整体比对" in fail["detail"]

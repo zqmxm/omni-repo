@@ -533,6 +533,45 @@ class Executor:
         self._row_height_cache[key] = val
         return val
 
+    @staticmethod
+    def _measure_view_rows(base_bgr: np.ndarray, cur_bgr: np.ndarray,
+                           ex: float, ey: float, row_h: float,
+                           max_rows: int = 24) -> tuple[int, float]:
+        """实测表格视图相对基准帧已向下滚动了几行（不再假定「滚轮 1 格 = 3 行」）。
+
+        WPS/Excel 的每格滚动行数取决于系统鼠标设置，滚轮还可能因焦点不在表格
+        而完全无效；硬编码 3 行会让落点整体回跳 3 行，表现为「循环到下面又去
+        复制上面几行」。做法：取表格内容带，用半行步长做垂直平移比较，误差最小
+        的位移即真实滚动行数。返回 (rows, err)，err 过大表示画面不是纯滚动。
+        """
+        h, w = base_bgr.shape[:2]
+        x0, x1 = max(0, int(ex - 260)), min(w, int(ex + 520))
+        # 只取表格数据带，避开上方固定的功能区与名称框（它们不会随表格滚动）
+        y0, y1 = max(0, int(ey - 0.5 * row_h)), min(h, int(ey + 9 * row_h))
+        if x1 - x0 < 80 or y1 - y0 < 160:
+            return 0, 999.0
+
+        def band(img: np.ndarray) -> np.ndarray:
+            b = img[y0:y1, x0:x1]
+            b = cv2.resize(b, (max(16, (x1 - x0) // 6), max(16, (y1 - y0) // 6)),
+                           interpolation=cv2.INTER_AREA)
+            g = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            return cv2.GaussianBlur(g, (5, 5), 0)
+
+        b0, b1 = band(base_bgr), band(cur_bgr)
+        hh = b0.shape[0]
+        step = max(1.0, row_h / 6 / 2)  # 缩放后的「半行」步长
+        best_k, best_err = 0, float("inf")
+        for k in range(0, min(max_rows * 2, int((hh - 12) / step)) + 1):
+            s = int(round(k * step))
+            if s >= hh - 12:
+                break
+            # 向下滚动 k/2 行后，当前画面 y 处显示的是基准画面 y+s 处的内容
+            err = float(np.abs(b0[s:] - b1[:hh - s]).mean())
+            if err < best_err:
+                best_err, best_k = err, k
+        return int(round(best_k / 2.0)), best_err
+
     def _shifted_cell_click(self, step: dict, idx: int, shift_y: float,
                             right_click: bool, shift_rows: int = 0,
                             row_h: float = 0.0) -> StepResult:
@@ -556,6 +595,10 @@ class Executor:
             except Exception:
                 grid_ys, det_h = [], None
             row_h = det_h or row_h
+            # 功能区里也可能有几条横线被误判成网格线；没有稳定周期就当作检测失败，
+            # 用屏幕尺寸兜底，避免把安全底算得比录制落点还低、把目标行夹到错行。
+            if det_h is None or len(grid_ys) < 5:
+                grid_ys = []
             grid_bottom = (grid_ys[-1] - 1.5 * row_h) if grid_ys else (sh - 320 * sy)
             safe_bottom = max(ey + 4 * row_h,
                               min(sh - 280 * sy, grid_bottom))
@@ -566,43 +609,87 @@ class Executor:
             if not cached or cached.get("key") != cache_key:
                 view_rows = 0
                 scroll_clicks = 0
-                if ty > scroll_limit:
-                    max_vis = max(1, int((scroll_limit - ey + row_h * 0.5) // row_h))
-                    need_scroll = max(0, int(shift_rows) - max_vis + 1)
-                    scroll_clicks = max(1, int(math.ceil(need_scroll / 3.0)))
-                    # 先把焦点点回表格数据区，再 Ctrl+Home 归零（消除累计误差），再向下滚动
+                key_presses = 0
+                measured_err = 0.0
+                # 目标行偏低时右键长菜单会向上翻转、菜单项脱离录制位置，
+                # 因此只要偏离录制落点超过 3 行就主动把目标行滚回上方。
+                menu_limit = min(scroll_limit, ey + 3 * row_h)
+                if ty > menu_limit:
+                    # 先把焦点点回表格数据区，再 Ctrl+Home 归零（消除累计误差）
                     pyautogui.click(int(round(tx)), int(round(min(scroll_limit, ey))))
                     time.sleep(0.1)
                     pyautogui.hotkey("ctrl", "home")
                     time.sleep(0.25)
                     pyautogui.moveTo(int(round(tx)), int(round(min(scroll_limit, ey + row_h))),
                                      duration=0.05)
-                    for _ in range(scroll_clicks):
-                        pyautogui.scroll(-1)
+                    try:
+                        prev = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                    except Exception:
+                        prev = None
+                    # 理想状态：把目标行滚回录制落点附近，右键菜单与录制时位置一致
+                    target_rows = max(1, int(shift_rows))
+                    wheel_useful, wheel_stall, stall = True, 0, 0
+                    for _ in range(60):
+                        gap = target_rows - view_rows
+                        if gap <= 0 or prev is None:
+                            break
+                        # 滚轮一格的行数因系统设置而异，甚至可能完全无效；
+                        # 连续两格没有实测位移就改用键盘 ↓ 逐行推动视图。
+                        use_wheel = wheel_useful and gap >= 3 and scroll_clicks < 10
+                        if use_wheel:
+                            pyautogui.scroll(-1)
+                            scroll_clicks += 1
+                        else:
+                            presses = 3 if gap >= 3 else 1
+                            pyautogui.press("down", presses=presses, interval=0.02)
+                            key_presses += presses
                         time.sleep(0.06)
-                    time.sleep(0.3)
-                    # WPS/Excel 滚轮每格 3 行；落点夹在菜单安全区内，绝不点到标签栏
-                    view_rows = scroll_clicks * 3
-                row_offset = max(0, int(shift_rows) - view_rows) * row_h
-                row_offset = min(max(0.0, scroll_limit - ey), row_offset)
+                        try:
+                            cur = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                        except Exception:
+                            break
+                        # 只测「本次动作前后」的增量，避免累计位移超出测量范围
+                        delta, err = self._measure_view_rows(prev, cur, ex, ey, row_h,
+                                                            max_rows=6)
+                        measured_err = err
+                        prev = cur
+                        if err <= 18 and delta > 0:
+                            view_rows = min(target_rows + 2, view_rows + delta)
+                            wheel_stall, stall = 0, 0
+                        else:
+                            stall += 1
+                            if use_wheel:
+                                wheel_stall += 1
+                                if wheel_stall >= 2:
+                                    wheel_useful = False
+                            # 画面完全没再变：表格已滚到底，别再空转几十次
+                            elif err <= 6 and stall >= 5:
+                                break
+                # 落点一律按「实测滚动行数」换算；没滚就等于没扣行，绝不再凭空减 3 行
+                row_offset = (int(shift_rows) - view_rows) * row_h
+                row_offset = max(-2 * row_h, min(scroll_limit - ey, row_offset))
                 self._row_scroll_cache = {"key": cache_key, "row_offset": row_offset,
                                           "view_rows": view_rows, "clicks": scroll_clicks,
+                                          "key_presses": key_presses,
+                                          "measured_err": round(measured_err, 2),
                                           "row_h": row_h, "shift_rows": int(shift_rows)}
-                if scroll_clicks:
-                    msg = (f"第 {self.loop_i} 轮目标行超出一屏，自动归零并向下滚动 "
-                           f"{scroll_clicks} 格（约 {view_rows} 行），本轮统一行偏移 "
-                           f"{row_offset:.0f}px（菜单安全底 {scroll_limit:.0f}）")
+                if scroll_clicks or key_presses or view_rows:
+                    msg = (f"第 {self.loop_i} 轮目标行超出一屏，自动归零并实测向下滚动 "
+                           f"{view_rows} 行（滚轮 {scroll_clicks} 格、键盘 {key_presses} 次↓），"
+                           f"本轮统一行偏移 {row_offset:.0f}px（菜单安全底 {scroll_limit:.0f}）")
                     self._log("INFO", f"第 {idx} 步 · {msg}")
                     self._event("sheet_auto_scroll", f"第 {idx} 步 · {msg}",
                                 extra={"step": idx, "loop": self.loop_i,
                                        "shift_rows": int(shift_rows),
                                        "view_rows": view_rows, "clicks": scroll_clicks,
+                                       "key_presses": key_presses,
+                                       "measured_err": round(measured_err, 2),
                                        "row_offset": round(row_offset, 1),
                                        "safe_bottom": round(scroll_limit, 1)})
             cached = self._row_scroll_cache
             ty = ey + float(cached["row_offset"])
             scroll_clicks = int(cached.get("clicks", 0))
-            shift_y = max(0.0, float(cached["row_offset"]))
+            shift_y = float(cached["row_offset"])
         if tx < 4 or ty < 4 or tx >= sw - 4 or ty >= sh - 4:
             return StepResult(False, f"按行高推算的目标格坐标 ({tx:.0f},{ty:.0f}) 超出屏幕",
                               need_choice=True)
