@@ -572,6 +572,69 @@ class Executor:
                 best_err, best_k = err, k
         return int(round(best_k / 2.0)), best_err
 
+    @staticmethod
+    def _sheet_col_index(screen_bgr: np.ndarray, ex: float, ey: float,
+                         sx: float, sy: float, row_h: float) -> int:
+        """检测录制落点所在列相对 A 列的偏移（A=0, B=1, C=2…）。
+
+        用表格数据带的垂直网格线 + 行号栏深色边界定位列边界，供 Ctrl+Home 后
+        按右方向键精确回到同一列，不再依赖鼠标像素横坐标推算列号。
+        """
+        h, w = screen_bgr.shape[:2]
+        y0 = max(0, int(ey - 0.5 * row_h))
+        y1 = min(h, int(ey + 4 * row_h))
+        if y1 - y0 < 60 or w < 80:
+            return 0
+        prof = np.median(screen_bgr[y0:y1].mean(axis=2), axis=0)
+        dips = [x for x in range(2, w - 2)
+                if prof[x] < prof[x - 1] - 3 and prof[x] < prof[x + 1] - 3 and prof[x] < 248]
+        xs: list[int] = []
+        for d in dips:
+            if not xs or d - xs[-1] > 4:
+                xs.append(d)
+        # 行号栏是深色竖条，其右侧第一列起点为明显的「暗→亮」跳变
+        jumps = [x for x in range(3, min(w - 1, 320))
+                 if prof[x] > 200 and prof[x - 3] < 150]
+        starts = ([jumps[0]] if jumps else []) + xs
+        left = [x for x in starts if x <= ex + 2]
+        return max(0, len(left) - 1)
+
+    @staticmethod
+    def _active_cell_y(screen_bgr: np.ndarray, ex: float, ey: float,
+                       row_h: float) -> tuple[float, float] | None:
+        """识别当前选中/复制单元格的上下边框，返回中心 y 与实测行高。
+
+        键盘精确导航后用本函数找到活动单元格中心，再在该处真实右键单击，
+        使右键菜单位置与录制一致，且不受表格是否已滚动影响。
+        """
+        h, w = screen_bgr.shape[:2]
+        band_w = max(60, int(1.5 * row_h))
+        x0, x1 = max(0, int(ex - band_w)), min(w, int(ex + band_w))
+        if x1 - x0 < 40:
+            return None
+        b, g, r = cv2.split(screen_bgr[:, x0:x1].astype(np.int16))
+        # WPS/Excel 选中框通常为蓝/绿色，复制虚线框为深绿 (33,115,70)
+        profiles = (
+            (((g - r > 35) & (g - b > 25)).mean(axis=1), 0.35),
+            (((b - r > 60) & (b - g > 20)).mean(axis=1), 0.45),
+        )
+        y_lo = max(0, int(ey - 3 * row_h))
+        for prof, thresh in profiles:
+            ys = [y for y in range(y_lo, h) if prof[y] > thresh]
+            clusters: list[list[int]] = []
+            for y in ys:
+                if not clusters or y - clusters[-1][-1] > 2:
+                    clusters.append([y])
+                else:
+                    clusters[-1].append(y)
+            bs = [(c[0], c[-1]) for c in clusters]
+            for i in range(len(bs) - 1):
+                top, bot = bs[i][1], bs[i + 1][0]
+                ch = bot - top
+                if 0.55 * row_h <= ch <= 2.2 * row_h:
+                    return (top + bot) / 2.0, float(ch)
+        return None
+
     def _shifted_cell_click(self, step: dict, idx: int, shift_y: float,
                             right_click: bool, shift_rows: int = 0,
                             row_h: float = 0.0) -> StepResult:
@@ -611,68 +674,118 @@ class Executor:
                 scroll_clicks = 0
                 key_presses = 0
                 measured_err = 0.0
-                # 目标行偏低时右键长菜单会向上翻转、菜单项脱离录制位置，
-                # 因此只要偏离录制落点超过 3 行就主动把目标行滚回上方。
-                menu_limit = min(scroll_limit, ey + 3 * row_h)
-                if ty > menu_limit:
-                    # 先把焦点点回表格数据区，再 Ctrl+Home 归零（消除累计误差）
-                    pyautogui.click(int(round(tx)), int(round(min(scroll_limit, ey))))
-                    time.sleep(0.1)
+                nav_ok = False
+                # v0.0.62 根因修复：旧版靠滚轮/像素平移把目标行「拉回录制落点附近」，
+                # 一旦滚轮无效或 _measure_view_rows 误差超阈，view_rows 恒为 0，
+                # row_offset=(shift_rows-0)*row_h 会被夹到 scroll_limit-ey（约 632px≈8 行），
+                # 于是第 9 轮起每轮都点同一格 B9、反复复制同一个名称。
+                # 现改为键盘精确导航：点回本列 → Esc 清复制虚线 → Ctrl+Home 归零 →
+                # →×列偏移 → ↓×目标行 → 抓屏识别活动单元格边框中心 → 在该处真实右键。
+                # 行数由编辑器本身保证（不依赖滚轮、不依赖画面滚动测量、不会撞到底部夹死）。
+                try:
+                    shot_before = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                    col_idx = self._sheet_col_index(shot_before, ex, ey, sx, sy, row_h)
+                    pyautogui.click(int(round(ex)), int(round(ey)))
+                    time.sleep(0.08)
+                    pyautogui.press("esc")
                     pyautogui.hotkey("ctrl", "home")
-                    time.sleep(0.25)
-                    pyautogui.moveTo(int(round(tx)), int(round(min(scroll_limit, ey + row_h))),
-                                     duration=0.05)
-                    try:
-                        prev = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
-                    except Exception:
-                        prev = None
-                    # 理想状态：把目标行滚回录制落点附近，右键菜单与录制时位置一致
-                    target_rows = max(1, int(shift_rows))
-                    wheel_useful, wheel_stall, stall = True, 0, 0
-                    for _ in range(60):
-                        gap = target_rows - view_rows
-                        if gap <= 0 or prev is None:
-                            break
-                        # 滚轮一格的行数因系统设置而异，甚至可能完全无效；
-                        # 连续两格没有实测位移就改用键盘 ↓ 逐行推动视图。
-                        use_wheel = wheel_useful and gap >= 3 and scroll_clicks < 10
-                        if use_wheel:
-                            pyautogui.scroll(-1)
-                            scroll_clicks += 1
-                        else:
-                            presses = 3 if gap >= 3 else 1
-                            pyautogui.press("down", presses=presses, interval=0.02)
-                            key_presses += presses
-                        time.sleep(0.06)
+                    time.sleep(0.14)
+                    if col_idx > 0:
+                        pyautogui.press("right", presses=col_idx, interval=0.025)
+                    pyautogui.press("down", presses=max(1, int(shift_rows)), interval=0.035)
+                    time.sleep(0.22)
+                    shot_after = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                    det = self._active_cell_y(shot_after, ex, ey, row_h)
+                    if det is not None:
+                        active_y, _ = det
+                        if ey - 4 * row_h <= active_y <= sh - max(40.0, 0.5 * row_h):
+                            row_offset = active_y - ey
+                            key_presses = col_idx + int(shift_rows)
+                            view_rows = int(shift_rows)
+                            nav_ok = True
+                            self._row_scroll_cache = {
+                                "key": cache_key, "row_offset": row_offset,
+                                "view_rows": view_rows, "clicks": 0,
+                                "key_presses": key_presses, "measured_err": 0.0,
+                                "row_h": row_h, "shift_rows": int(shift_rows),
+                                "method": "keyboard_nav"}
+                            msg = (f"第 {self.loop_i} 轮目标第 {int(shift_rows) + 1} 行："
+                                   f"键盘 Ctrl+Home → 右 {col_idx} 列 → 下 {int(shift_rows)} 行，"
+                                   f"实测选中格中心 ({ex:.0f},{active_y:.0f})，不再靠滚轮估算")
+                            self._log("INFO", f"第 {idx} 步 · {msg}")
+                            self._event("sheet_keyboard_nav", f"第 {idx} 步 · {msg}",
+                                        extra={"step": idx, "loop": self.loop_i,
+                                               "shift_rows": int(shift_rows),
+                                               "col_offset": col_idx,
+                                               "key_presses": key_presses,
+                                               "active_xy": [round(ex), round(active_y)],
+                                               "row_h": row_h})
+                except Exception as e:
+                    self._log("WARN", f"第 {idx} 步 · 键盘精确导航失败，回退滚动定位：{friendly_error(e)}")
+                if not nav_ok:
+                    # 目标行偏低时右键长菜单会向上翻转、菜单项脱离录制位置，
+                    # 因此只要偏离录制落点超过 3 行就主动把目标行滚回上方。
+                    menu_limit = min(scroll_limit, ey + 3 * row_h)
+                    if ty > menu_limit:
+                        # 先把焦点点回表格数据区，再 Ctrl+Home 归零（消除累计误差）
+                        pyautogui.click(int(round(tx)), int(round(min(scroll_limit, ey))))
+                        time.sleep(0.1)
+                        pyautogui.hotkey("ctrl", "home")
+                        time.sleep(0.25)
+                        pyautogui.moveTo(int(round(tx)), int(round(min(scroll_limit, ey + row_h))),
+                                         duration=0.05)
                         try:
-                            cur = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                            prev = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
                         except Exception:
-                            break
-                        # 只测「本次动作前后」的增量，避免累计位移超出测量范围
-                        delta, err = self._measure_view_rows(prev, cur, ex, ey, row_h,
-                                                            max_rows=6)
-                        measured_err = err
-                        prev = cur
-                        if err <= 18 and delta > 0:
-                            view_rows = min(target_rows + 2, view_rows + delta)
-                            wheel_stall, stall = 0, 0
-                        else:
-                            stall += 1
-                            if use_wheel:
-                                wheel_stall += 1
-                                if wheel_stall >= 2:
-                                    wheel_useful = False
-                            # 画面完全没再变：表格已滚到底，别再空转几十次
-                            elif err <= 6 and stall >= 5:
+                            prev = None
+                        # 理想状态：把目标行滚回录制落点附近，右键菜单与录制时位置一致
+                        target_rows = max(1, int(shift_rows))
+                        wheel_useful, wheel_stall, stall = True, 0, 0
+                        for _ in range(60):
+                            gap = target_rows - view_rows
+                            if gap <= 0 or prev is None:
                                 break
-                # 落点一律按「实测滚动行数」换算；没滚就等于没扣行，绝不再凭空减 3 行
-                row_offset = (int(shift_rows) - view_rows) * row_h
-                row_offset = max(-2 * row_h, min(scroll_limit - ey, row_offset))
-                self._row_scroll_cache = {"key": cache_key, "row_offset": row_offset,
-                                          "view_rows": view_rows, "clicks": scroll_clicks,
-                                          "key_presses": key_presses,
-                                          "measured_err": round(measured_err, 2),
-                                          "row_h": row_h, "shift_rows": int(shift_rows)}
+                            # 滚轮一格的行数因系统设置而异，甚至可能完全无效；
+                            # 连续两格没有实测位移就改用键盘 ↓ 逐行推动视图。
+                            use_wheel = wheel_useful and gap >= 3 and scroll_clicks < 10
+                            if use_wheel:
+                                pyautogui.scroll(-1)
+                                scroll_clicks += 1
+                            else:
+                                presses = 3 if gap >= 3 else 1
+                                pyautogui.press("down", presses=presses, interval=0.02)
+                                key_presses += presses
+                            time.sleep(0.06)
+                            try:
+                                cur = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                            except Exception:
+                                break
+                            # 只测「本次动作前后」的增量，避免累计位移超出测量范围
+                            delta, err = self._measure_view_rows(prev, cur, ex, ey, row_h,
+                                                                max_rows=6)
+                            measured_err = err
+                            prev = cur
+                            if err <= 18 and delta > 0:
+                                view_rows = min(target_rows + 2, view_rows + delta)
+                                wheel_stall, stall = 0, 0
+                            else:
+                                stall += 1
+                                if use_wheel:
+                                    wheel_stall += 1
+                                    if wheel_stall >= 2:
+                                        wheel_useful = False
+                                # 画面完全没再变：表格已滚到底，别再空转几十次
+                                elif err <= 6 and stall >= 5:
+                                    break
+                    # 落点一律按「实测滚动行数」换算；没滚就等于没扣行，绝不再凭空减 3 行
+                    row_offset = (int(shift_rows) - view_rows) * row_h
+                    row_offset = max(-2 * row_h, min(scroll_limit - ey, row_offset))
+                    self._row_scroll_cache = {"key": cache_key, "row_offset": row_offset,
+                                              "view_rows": view_rows, "clicks": scroll_clicks,
+                                              "key_presses": key_presses,
+                                              "measured_err": round(measured_err, 2),
+                                              "row_h": row_h, "shift_rows": int(shift_rows),
+                                              "method": "scroll_fallback"}
                 if scroll_clicks or key_presses or view_rows:
                     msg = (f"第 {self.loop_i} 轮目标行超出一屏，自动归零并实测向下滚动 "
                            f"{view_rows} 行（滚轮 {scroll_clicks} 格、键盘 {key_presses} 次↓），"

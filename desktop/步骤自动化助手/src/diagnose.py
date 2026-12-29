@@ -38,7 +38,7 @@ IMPORTANT_KINDS = {
     "paste_row_menu_converted", "paste_row_move", "row_menu_popup",
     "auto_clipboard_input_learned", "auto_clipboard_input",
     "auto_skip_enabled", "auto_failure_choice", "ui_auto_skip_change",
-    "sheet_auto_scroll", "row_height_detect_fail", "dynamic_content_anchor_pass",
+    "sheet_auto_scroll", "sheet_keyboard_nav", "row_height_detect_fail", "dynamic_content_anchor_pass",
 }
 
 
@@ -342,6 +342,33 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                        "滚轮连续无效时自动改用键盘 ↓ 逐行推动视图，直到目标行回到录制落点附近，"
                        "绝不凭空扣行；② 无需重新录制，也无需改表格或步骤配置。"),
         }
+
+    # ---- 3.9 v0.0.61 滚动到底被夹死：连续多轮点同一格、反复复制同一个名称 ----
+    clicks = [e for e in seg if e.get("kind") == "row_menu_cell_click"
+              and (e.get("extra") or {}).get("shift_y", 0) > 0]
+    if len(clicks) >= 3:
+        by_loop: dict[int, set[tuple]] = {}
+        for e in clicks:
+            ex = e.get("extra") or {}
+            by_loop.setdefault(int(ex.get("loop") or 0), set()).add(
+                tuple(ex.get("xy") or ()))
+        stuck = [lp for lp, pts in by_loop.items() if len(pts) == 1]
+        if len(stuck) >= 3:
+            sample = next(e for e in clicks if int((e.get("extra") or {}).get("loop") or 0) == stuck[0])
+            sx = sample.get("extra") or {}
+            return {
+                "tag": "滚动落点被安全底夹死，一直复制同一格（v0.0.61 及更早）", "level": "ERROR",
+                "title": f"第 {stuck[0]}～{stuck[-1]} 轮连续点击同一位置 {list(next(iter(by_loop[stuck[0]])))}，反复复制同一行",
+                "cause": ("旧版按「目标行 - 实测滚动行数」换算像素落点并夹到屏幕菜单安全底。"
+                          "当表格滚轮无效、键盘焦点不在表格或平移比对误差过大时，实测滚动行数恒为 0，"
+                          "行偏移被夹死在 scroll_limit-ey（约 8 行），于是后面每一轮都点同一格，"
+                          "虽然每步都显示成功，却一直复制同一个名称。"),
+                "evidence": (f"连续 {len(stuck)} 轮同坐标：{sample['detail'][:300]}；"
+                             + (f"首次失败：{fail['detail'][:300]}" if fail else "全程无显式失败，属隐性错行")),
+                "advice": ("① 升级到 v0.0.62 及以上：改为键盘精确导航（Ctrl+Home → 右到录制列 → ↓到目标行），"
+                           "再识别活动单元格边框中心做真实右键，行数由表格编辑器保证，不再受滚轮/安全底夹死；"
+                           "② 无需重新录制，也无需改表格或步骤配置。"),
+            }
 
     # ---- 4. 场景漂移 / 被其他窗口遮挡 ----
     drift = next((e for e in seg if e.get("kind") == "scene_drift"), None)
