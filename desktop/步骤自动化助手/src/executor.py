@@ -384,6 +384,9 @@ class Executor:
         elif isinstance(effective, dict) and "loop_positions" in effective:
             effective = dict(effective)
             effective.pop("loop_positions", None)
+        if idx in getattr(self, "_paste_row_disabled", ()) and effective.get("paste_row_auto"):
+            effective = dict(effective)
+            effective["paste_row_auto"] = False
         return effective
 
     def _log(self, level: str, msg: str, detail: str | None = None) -> None:
@@ -425,6 +428,17 @@ class Executor:
             self._log("INFO", f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(steps)}｜循环次数：{loop_desc}")
         if self.input_overrides:
             self._log("INFO", f"已导入多轮输入内容表格：{len(self.input_overrides)} 轮，每轮按表格对应行输入")
+        # 逐行粘贴只需在一个步骤勾选；同一任务多处勾选会导致每轮重复下移与重复粘贴
+        paste_idxs = [i for i, s in enumerate(steps, 1) if s.get("paste_row_auto")]
+        self._paste_row_disabled = set()
+        if len(paste_idxs) > 1:
+            self._paste_row_disabled.update(paste_idxs[1:])
+            msg = (f"检测到第 {'、'.join(map(str, paste_idxs))} 步共 {len(paste_idxs)} 处勾选「逐行粘贴」；"
+                   f"为避免同一轮重复下移与重复粘贴，已仅保留第 {paste_idxs[0]} 步执行逐行下移与自动 Ctrl+V，"
+                   f"其余步骤按原鼠标/按键动作运行（若不需要请取消多余步骤的勾选）")
+            self._log("WARN", msg)
+            self._event("paste_row_warning", msg,
+                        extra={"paste_steps": paste_idxs, "kept": paste_idxs[0]})
         try:
             loop_i = 0
             while infinite or loop_i < loops:
@@ -483,6 +497,18 @@ class Executor:
         """执行一个通用步骤：按固定顺序执行所有填了内容的动作。"""
         done = []
         upload_handled = False
+        row_mode = "copy" if step.get("copy_row_auto") else ("paste" if step.get("paste_row_auto") else "")
+        # 右键单击会弹出菜单：菜单弹出后按 ↓ 移动的是菜单项而非单元格，
+        # 而在点击前按 ↓ 又可能落到上一个步骤所在的窗口。此类步骤不自动下移/补按键，
+        # 明确提示改成「左键单击目标单元格 + 勾逐行粘贴 + 按键留空自动 Ctrl+V」。
+        right_row_conflict = bool(row_mode) and get_click_action(step) == "right_click"
+        if right_row_conflict:
+            msg = (f"第 {idx} 步同时勾选了逐行{ '复制' if row_mode == 'copy' else '粘贴' }与「右键单击」；"
+                   "右键菜单会吃掉 ↓ 键，无法逐行移动单元格。请改为「左键单击目标单元格 + 勾选逐行粘贴/复制 + 按键留空」，"
+                   "并删除多余的右键菜单/菜单粘贴步骤；本步已跳过自动下移与自动复制/粘贴，避免误操作")
+            self._log("WARN", msg)
+            self._event("paste_row_right_click_warning", msg, extra={"step": idx, "mode": row_mode})
+            row_mode = ""
 
         try:
             # 1) 鼠标移动到粘贴截图框选的位置并执行所选动作
@@ -520,7 +546,6 @@ class Executor:
                 done.append(r.message)
 
             # 3.5) 按循环次数自动下移行（逐行复制/逐行粘贴：第 1 轮起始行，第 2 轮下移 1 行…）
-            row_mode = "copy" if step.get("copy_row_auto") else ("paste" if step.get("paste_row_auto") else "")
             if row_mode:
                 r = self._move_down_rows(step, idx=idx, mode=row_mode)
                 self._log("DEBUG", f"第 {idx} 步 · 逐行下移：{r.message}")
