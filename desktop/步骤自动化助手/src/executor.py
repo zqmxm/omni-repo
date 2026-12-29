@@ -437,6 +437,35 @@ class Executor:
                 return False
         return True
 
+    def _learn_row_copy_input(self, steps: list, copy_menu_idx: int) -> None:
+        """第 1 轮逐行复制后，识别「录制时把复制名称填进搜索框」的输入步骤。
+
+        判定：剪贴板当前文本（去除单元格换行与首尾空白）与后续某输入步骤的固定文字一致。
+        命中后记入 _clipboard_input_idxs，第 2 轮起自动改用最近复制的内容，
+        无需用户手动逐条勾选「用最近复制的内容」。
+        """
+        try:
+            import pyperclip
+            copied = (pyperclip.paste() or "").strip()
+        except Exception:
+            copied = ""
+        if not copied:
+            return
+        self._row_copy_first_text = copied
+        self._last_copied_text = copied
+        for j in range(copy_menu_idx + 1, len(steps) + 1):
+            sj = steps[j - 1]
+            txt = str(sj.get("text", "")).strip()
+            if (txt and txt == copied and not sj.get("input_from_clipboard")
+                    and not sj.get("paste_row_auto") and not sj.get("copy_row_auto")):
+                self._clipboard_input_idxs.add(j)
+                msg = (f"第 {j} 步输入文字 {txt!r} 与第 {copy_menu_idx} 步逐行复制的起始行一致；"
+                       f"第 2 轮起自动改用最近复制的内容，逐行搜索对应名称")
+                self._log("INFO", msg)
+                self._event("auto_clipboard_input_learned", msg,
+                            extra={"step": j, "copy_menu_step": copy_menu_idx,
+                                   "recorded_text": txt})
+
     def run(self, task: dict, loops: int = 1) -> dict:
         """执行整个任务，返回统计。loops<=0 表示无限循环，直到用户点「停止」。"""
         stats = {"loops": 0, "steps": 0, "ok": 0, "failed": 0, "skipped": 0}
@@ -460,35 +489,58 @@ class Executor:
             self._log("WARN", msg)
             self._event("paste_row_warning", msg,
                         extra={"paste_steps": paste_idxs, "kept": paste_idxs[0]})
-        # 兼容录制的「右键菜单 + 点菜单粘贴」流程：
-        # 如果某步勾了逐行复制/粘贴却选了「右键单击」，且下一步就是右键菜单项，
-        # 自动改为「左键单击起始格 → 按轮次下移 → 自动 Ctrl+V/C」，并跳过菜单点击步，
-        # 否则右键菜单会吃掉 ↓ 键、导致每轮都贴在同一格（运行却“成功”）。
+        # 兼容录制的「右键菜单 + 点菜单复制/匹配目标格式粘贴」流程（v0.0.53）：
+        # 用户录制的是「左键选单元格 → 右键 → 点菜单『复制』/『粘贴选项-匹配目标格式』」。
+        # 旧版跳过菜单步并改发 Ctrl+V/C，会丢失「匹配目标格式」等原操作，且 WPS 普通
+        # Ctrl+V 会把长编码粘成科学计数法。现改为保留第 i+1 步菜单项原样执行，
+        # 只在弹出菜单之前完成「左键选中起始格 → 按轮次下移 → Shift+F10 弹菜单」，
+        # 避免右键菜单吃掉 ↓ 键导致每轮都落在同一格。
         self._menu_row_converted: dict[int, dict] = {}
         self._skip_steps: set[int] = set()
         self._last_copied_text = ""
+        self._row_copy_first_text = ""
+        self._clipboard_input_idxs: set[int] = set()
+        self._row_copy_menu_steps: set[int] = set()
         for i, s in enumerate(steps, 1):
-            if not (s.get("copy_row_auto") or s.get("paste_row_auto")):
-                continue
             if get_click_action(s) != "right_click":
                 continue
             nxt = steps[i] if i < len(steps) else None
             if nxt is None or not self._looks_like_menu_item(s, nxt):
                 continue
+            src_i, row_mode = i, ""
+            if s.get("copy_row_auto") or s.get("paste_row_auto"):
+                row_mode = "copy" if s.get("copy_row_auto") else "paste"
+            elif i >= 2 and get_click_action(steps[i - 2]) == "left_click" and (
+                    steps[i - 2].get("copy_row_auto") or steps[i - 2].get("paste_row_auto")):
+                src_i = i - 1
+                row_mode = "copy" if steps[i - 2].get("copy_row_auto") else "paste"
+            if not row_mode:
+                continue
+            src_step = steps[src_i - 1]
+            stride = int(src_step.get("paste_row_stride", 1) or 1)
             conv = dict(s)
             conv["click_action"] = "left_click"
             conv["double_click"] = False
+            conv["_menu_row_mode"] = row_mode
+            conv["_menu_row_stride"] = stride
+            conv["copy_row_auto"] = False
+            conv["paste_row_auto"] = False
             self._menu_row_converted[i] = conv
-            self._skip_steps.add(i + 1)
-            verb = "粘贴" if s.get("paste_row_auto") else "复制"
-            key_hint = "ctrl+v" if s.get("paste_row_auto") else "ctrl+c"
-            msg = (f"第 {i} 步勾选了「逐行{verb}」同时选了「右键单击」，第 {i+1} 步为右键菜单项；"
-                   f"已自动转为「左键单击起始格 + 按轮次下移 + 自动 {key_hint}」，并跳过第 {i+1} 步菜单点击，"
-                   f"避免右键菜单吃掉 ↓ 键导致每轮都落在同一格")
+            if src_i != i:
+                prev = dict(src_step)
+                prev["copy_row_auto"] = False
+                prev["paste_row_auto"] = False
+                self._menu_row_converted[src_i] = prev
+            if row_mode == "copy":
+                self._row_copy_menu_steps.add(i + 1)
+            verb = "逐行复制" if row_mode == "copy" else "逐行粘贴"
+            msg = (f"第 {i} 步与第 {i+1} 步为录制的右键菜单操作（{verb}）；"
+                   f"已改为「左键选中起始格 → 按轮次下移 → Shift+F10 弹出当前格菜单」，"
+                   f"第 {i+1} 步菜单项照常执行，完整保留录制的复制/匹配目标格式粘贴方式")
             self._log("INFO", msg)
             self._event("paste_row_menu_converted", msg,
-                        extra={"step": i, "skip_step": i + 1,
-                               "mode": "paste" if s.get("paste_row_auto") else "copy"})
+                        extra={"step": i, "menu_step": i + 1, "source_step": src_i,
+                               "mode": row_mode})
         try:
             loop_i = 0
             while infinite or loop_i < loops:
@@ -508,6 +560,20 @@ class Executor:
                     stats["steps"] += 1
                     eff_step = self._step_for_loop(
                         loop_i, idx, self._menu_row_converted.get(idx, step))
+                    # 逐行复制已生效时，第 1 轮若某输入步骤的固定文字正好等于本行复制内容，
+                    # 说明录制时是把复制的名称填进搜索框；第 2 轮起自动改用「最近复制的内容」，
+                    # 避免搜回第一行的旧结果（如第 2 轮仍贴第一行的编码）。
+                    if (loop_i >= 2 and idx in self._clipboard_input_idxs
+                            and str(eff_step.get("text", "")).strip()
+                            and not eff_step.get("input_from_clipboard")
+                            and not self.input_overrides):
+                        eff_step = dict(eff_step, input_from_clipboard=True)
+                        self._event("auto_clipboard_input",
+                                    f"第 {loop_i} 轮 · 第 {idx} 步 · 输入文字自动改用最近复制的内容"
+                                    f"（录制时固定文字 {str(step.get('text', ''))[:20]!r} 与逐行复制的起始行一致）",
+                                    extra={"loop": loop_i, "step": idx,
+                                           "recorded_text": str(step.get("text", ""))[:80]})
+                        self._log("INFO", f"第 {loop_i} 轮 · 第 {idx} 步：输入文字自动跟随最近复制的内容")
                     self._event("step_start", f"第 {loop_i} 轮 · 第 {idx} 步开始",
                                 extra={"loop": loop_i, "step": idx, "config": eff_step})
                     if idx in self._skip_steps:
@@ -528,6 +594,8 @@ class Executor:
                                     extra={"loop": loop_i, "step": idx, "cost": round(cost, 2)},
                                     screenshot=shot)
                         self._log("OK", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}")
+                        if loop_i == 1 and idx in self._row_copy_menu_steps and not self._row_copy_first_text:
+                            self._learn_row_copy_input(steps, idx)
                     else:
                         choice = self.on_failure(idx, eff_step, result.message)
                         if choice == "skip":
@@ -557,6 +625,12 @@ class Executor:
         done = []
         upload_handled = False
         row_mode = "copy" if step.get("copy_row_auto") else ("paste" if step.get("paste_row_auto") else "")
+        # 录制的「右键菜单 + 点菜单复制/匹配目标格式粘贴」：本步已转换为左键选中起始格，
+        # 在弹出菜单之前先按轮次下移，再用 Shift+F10 弹出当前选中格的右键菜单，
+        # 下一步的菜单项照常识图点击，完整保留录制的粘贴格式与复制方式。
+        menu_row_mode = str(step.get("_menu_row_mode", "") or "")
+        if menu_row_mode:
+            row_mode = ""
         # 右键单击会弹出菜单：菜单弹出后按 ↓ 移动的是菜单项而非单元格，
         # 而在点击前按 ↓ 又可能落到上一个步骤所在的窗口。此类步骤不自动下移/补按键，
         # 明确提示改成「左键单击目标单元格 + 勾逐行粘贴 + 按键留空自动 Ctrl+V」。
@@ -605,14 +679,28 @@ class Executor:
                 done.append(r.message)
 
             # 3.5) 按循环次数自动下移行（逐行复制/逐行粘贴：第 1 轮起始行，第 2 轮下移 1 行…）
-            if row_mode:
+            if menu_row_mode:
+                mv_step = dict(step, paste_row_stride=step.get("_menu_row_stride", 1))
+                r = self._move_down_rows(mv_step, idx=idx, mode=menu_row_mode)
+                self._log("DEBUG", f"第 {idx} 步 · 菜单前逐行下移：{r.message}")
+                if not r.ok:
+                    return r
+                done.append(r.message)
+                time.sleep(0.25)
+                pyautogui.hotkey("shift", "f10")
+                time.sleep(0.65)
+                popup_note = "按 Shift+F10 弹出当前选中格的右键菜单，下一步点击原录制的菜单项"
+                self._event("row_menu_popup", f"第 {idx} 步 · {popup_note}",
+                            extra={"step": idx, "mode": menu_row_mode})
+                done.append(popup_note)
+            elif row_mode:
                 r = self._move_down_rows(step, idx=idx, mode=row_mode)
                 self._log("DEBUG", f"第 {idx} 步 · 逐行下移：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
 
-            # 4) 按键（逐行复制/粘贴留空时自动补 ctrl+c / ctrl+v）
+            # 4) 按键（逐行复制/粘贴留空时自动补 ctrl+c / ctrl+v；菜单组不自动补键）
             key = str(step.get("key", "")).strip()
             if not key and row_mode == "copy":
                 key = "ctrl+c"
@@ -1530,19 +1618,26 @@ class Executor:
         append = bool(step.get("append_prev", False))
         clear = bool(step.get("clear_first", True)) and not append
         if from_clipboard:
-            # 不改写剪贴板：直接把前面「逐行复制 / Ctrl+C」得到的内容粘进当前输入框
+            # 把前面「逐行复制 / Ctrl+C」得到的内容粘进当前输入框；
+            # WPS/Excel 复制单个单元格会带尾随 \r\n 与空格，需去掉后再粘贴，否则搜索框会多出换行/空格。
+            stripped_note = ""
             try:
-                text = pyperclip.paste()
+                raw = pyperclip.paste() or ""
+                text = raw.strip()
+                if text and text != raw:
+                    pyperclip.copy(text)
+                    time.sleep(0.05)
+                    stripped_note = "（已去除单元格复制自带的换行/首尾空白）"
             except Exception as e:
                 text = ""
                 self._log("WARN", f"读取剪贴板失败：{friendly_error(e)}")
             if not text:
-                msg = "本步勾选了「用最近复制的内容」，但剪贴板为空；请确认前面已有复制步骤"
+                msg = "本步使用了「用最近复制的内容」，但剪贴板为空；请确认前面已有复制步骤"
                 self._log("WARN", msg)
                 self._event("action_input_fail", msg, extra={"input_from_clipboard": True})
                 return StepResult(False, msg, need_choice=True)
             verified = True
-            self._log("INFO", f"输入文字：直接粘贴最近复制的内容 {text[:60]!r}（不改写剪贴板）")
+            self._log("INFO", f"输入文字：直接粘贴最近复制的内容 {text[:60]!r}{stripped_note}")
         else:
             text = str(step.get("text", ""))
             self._log("DEBUG", f"输入文字（直接粘贴，非模拟键盘）：{text!r}（长度 {len(text)}，"
@@ -1569,7 +1664,7 @@ class Executor:
         time.sleep(0.35)
         shot = self._shot("输入文字后")
         self._event("action_input",
-                    (f"直接粘贴最近复制的内容（不改写剪贴板）：{text!r}（长度 {len(text)}，"
+                    (f"直接粘贴最近复制的内容{stripped_note}：{text!r}（长度 {len(text)}，"
                      f"输入前清空={clear}{'，逐轮追加到上一轮后面' if append else ''}）"
                      if from_clipboard else
                      f"直接粘贴文字（剪贴板 Ctrl+V，非模拟键盘）：{text!r}（长度 {len(text)}，"

@@ -35,7 +35,8 @@ IMPORTANT_KINDS = {
     "action_verify_fail", "scene_drift", "match_hover_retry", "ui_failure_choice",
     "ui_record_events", "ui_record_done", "ui_run_click", "ui_import_input_sheet",
     "ui_generate_input_sheet", "paste_row_right_click_warning", "paste_row_warning",
-    "paste_row_menu_converted", "paste_row_move",
+    "paste_row_menu_converted", "paste_row_move", "row_menu_popup",
+    "auto_clipboard_input_learned", "auto_clipboard_input",
 }
 
 
@@ -430,7 +431,9 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
         gen_n = int(md.group(1)) if md else 0
         mcap = re.search(r"捕获\s*(\d+)\s*条", last_done["detail"])
         cap_n = int(mcap.group(1)) if mcap else len(pairs)
-        if cap_n > gen_n + 1 and gen_n > 0:
+        # v0.0.45 起录制按毫秒时间线合并为可编辑步骤，多条原始动作生成较少步骤属正常，
+        # 仅在步骤异常少时才提示，避免抢占真正的问题结论。
+        if cap_n >= 15 and gen_n <= 3:
             return {
                 "tag": "录制合并/漏录", "level": "WARN",
                 "title": f"录制捕获 {cap_n} 条动作，但只生成 {gen_n} 个步骤",
@@ -462,10 +465,25 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
             "cause": ("右键单击弹出的菜单会吃掉 ↓ 键，若又在下一步点菜单「粘贴」，"
                       "每轮都点同一个起始格、不会自动下移，运行统计仍显示成功但结果不对。"),
             "evidence": row_warn["detail"][:300],
-            "advice": ("① 把该步鼠标动作改为「左键单击起始单元格」+ 勾「逐行粘贴/复制」+ 按键留空自动 Ctrl+V/C，"
-                       "并删除紧随其后的右键菜单「粘贴」步骤；"
-                       "② 如果每轮复制的目标内容要用作下一步搜索输入，在搜索步勾「用最近复制的内容」；"
-                       "③ 升级到 v0.0.52 及以上，软件会自动把「右键菜单 + 下一步点菜单粘贴」转为左键起始格逐行粘贴。"),
+            "advice": ("① v0.0.53 及以上已自动保留录制的右键菜单「复制 / 匹配目标格式」操作："
+                       "在弹出菜单之前先按轮次下移，再用 Shift+F10 弹出当前格菜单，不会丢失粘贴格式；"
+                       "② 逐行复制的起始行文字若在后面被填进搜索框，第 2 轮起会自动改用最近复制的内容，无需手动勾选；"
+                       "③ 手动配置时也可把该步改为「左键单击起始单元格」+ 勾「逐行粘贴/复制」+ 按键留空，并删除菜单点击步骤。"),
+        }
+
+    # ---- 13.6 v0.0.52 旧版跳过了录制菜单项（如「匹配目标格式」）----
+    old_skip = next((e for e in reversed(seg)
+                     if e.get("kind") == "step_skip"
+                     and "右键菜单中的点击项" in e.get("detail", "")), None)
+    if old_skip:
+        return {
+            "tag": "逐行粘贴丢失菜单格式（v0.0.52 旧版）", "level": "WARN",
+            "title": "旧版跳过了录制的「匹配目标格式」菜单点击，改用普通 Ctrl+V",
+            "cause": ("v0.0.52 把「右键菜单 + 点菜单粘贴」直接替换为 Ctrl+V，"
+                      "虽然逐行下移生效，但粘贴格式与录制原操作不同（WPS 长编码可能被粘成科学计数法），"
+                      "且逐行复制的文字若未用于搜索，第 2 轮仍搜回第一行。"),
+            "evidence": old_skip["detail"][:300],
+            "advice": "升级到 v0.0.53 及以上：保留原菜单点击，先在起始格按轮次下移再用 Shift+F10 弹菜单；逐行复制的起始行文字会自动用于后续搜索。",
         }
 
     end = ctx["run_end"]
