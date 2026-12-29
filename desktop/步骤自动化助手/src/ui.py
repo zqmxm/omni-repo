@@ -36,7 +36,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.32"
+APP_TITLE = "步骤自动化助手 v1.2.33"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -48,9 +48,10 @@ TIPS = (
     "7. 🎥 录制生成步骤：点「录制生成步骤」后像平时一样操作电脑，后台录像并同步按毫秒时间线完整记录每一次键盘按下/松开（含全部按键、组合键、复制 Ctrl+C）、鼠标左/右/中键按下与松开、按住左键不放拖动到哪（含拖选文字、拖界面滚动条、拖文件）和滚轮方向格数（左上角录制浮窗不进画面、不生成步骤，不挡窗口右上角关闭按钮）；点「⏹ 停止录制」或按 F10 自动生成按原顺序排列、可逐条修改的步骤，点「🕒 查看录制原始动作时间线」可核对当时几点几分按了什么。回放时录制步骤只在原落点附近识图，拖动距离按屏幕大小等比缩放。视频保存在 tasks/recordings/。\n"
     "8. 每轮不同输入：无需先填默认输入，直接点「📄 生成输入表格」导出 xlsx（按循环次数 × 步骤列好每轮该输入什么），照着填好保存后点「📥 导入输入表格」或直接点「运行」；运行时第 N 轮自动采用表格里第 N 行的输入内容，留空 = 沿用该步骤默认输入（默认也空则该步不输入）。\n"
     "9. 每轮不同点击位置：在「① 鼠标动作位置」点「➕ 添加第 N 次循环位置」，按循环次数分别截图框选（第 1 次点哪里、第 2 次点哪里…）；设置了 N 个位置后，第 N+1 次循环自动回到第 1 个位置依次循环。\n"
-    "10. 逐行粘贴 / 逐行复制：在步骤「① 鼠标动作位置」框选第一行首格（如 A1 或 G1），在「④ 按键」勾选「逐行粘贴」或「逐行复制」，按键留空会自动补 ctrl+v / ctrl+c；第 1 轮处理第 1 行，第 2 轮自动下移 1 行处理第 2 行，第 3 轮第 3 行……不用逐行框选。\n"
+    "10. 逐行复制 / 逐行粘贴：在步骤「① 鼠标动作位置」框选第一行首格（如 A1 或 G1），在「④ 按键」勾选「逐行复制」或「逐行粘贴」，按键留空会自动补 ctrl+c / ctrl+v；第 1 轮处理第 1 行，第 2 轮自动下移 1 行处理第 2 行，第 3 轮第 3 行……不用逐行框选。\n"
     "11. 逐轮追加到上一轮后面：勾选「追加到上轮后面」（输入区与按键区均可勾，作用相同），每轮不清空目标、先把光标移到末尾再输入/粘贴；例如第 1 轮「哈哈」、第 2 轮「方法」、第 3 轮「试试」，记事本里依次变成「哈哈」→「哈哈方法」→「哈哈方法试试」。\n"
     "12. 每行复制→搜索→回填（例：Excel 每行名称去系统查编码再填回同行）：① 在复制那步勾「逐行复制」；② 若搜索输入步录制时填的是第一行名称，第 2 轮起会自动改用「最近复制的内容」，也可手动勾选该选项；③ 在回填那步「① 鼠标动作位置」框选目标起始格（如 K1），勾「逐行粘贴」。若沿用了录制的「右键单击 + 点菜单『复制』/『匹配目标格式』」，软件会完整保留该菜单操作：按表格行高把鼠标移到本轮目标格后做真实鼠标右键单击，由下一步点击原菜单项，保证第 1 轮 K1、第 2 轮 K2……且粘贴格式与录制一致。\n"
+    "13. 步骤失败自动跳过：左下角「＋ 添加步骤」右侧勾选后，任一步骤失败不再弹「是/否」确认窗口，直接跳过该步并继续运行下一步；不勾时仍按原方式弹窗询问。该设置会记住，导出/导入任务也会一起带上。\n"
 )
 
 
@@ -119,6 +120,16 @@ class App:
             base = Path(__file__).resolve().parent.parent
         self.task_dir = base / "tasks"
         self.task_dir.mkdir(parents=True, exist_ok=True)
+        # 「步骤失败自动跳过」为全局运行偏好，重启后仍保持（与任务导出格式同步）
+        self.settings_file = self.task_dir / "settings.json"
+        self.auto_skip_var = BooleanVar(value=False)
+        try:
+            if self.settings_file.is_file():
+                cfg = json.loads(self.settings_file.read_text(encoding="utf-8"))
+                self.auto_skip_var.set(bool(cfg.get("auto_skip_on_fail", False)))
+        except Exception:
+            pass
+        self.task["auto_skip_on_fail"] = bool(self.auto_skip_var.get())
         self.current_index: int | None = None
         self.running = False
         self.recording = False
@@ -232,6 +243,10 @@ class App:
         self.btn_add = Button(ops2, text="＋ 添加步骤", command=self.add_step,
                               fg="white", bg="#27ae60", font=("Microsoft YaHei", 10, "bold"))
         self.btn_add.pack(side=LEFT, padx=2)
+        ttk.Checkbutton(
+            ops2, variable=self.auto_skip_var, command=self._on_auto_skip_change,
+            text="步骤失败自动跳过（不弹「是/否」窗口，跳过并继续运行下一步）",
+        ).pack(side=LEFT, padx=(10, 2))
 
         # 右：步骤编辑（Canvas + 滚动条，内容再长也能上下滚动到，不再被窗口裁掉）
         right = Frame(mid, width=600)
@@ -606,14 +621,14 @@ class App:
                 pra.set(False)
             self._commit_editor()
 
-        self._row("逐行粘贴：", lambda p: ttk.Checkbutton(
-            p, variable=pra, text="勾选 = 按循环次数自动下移行再粘贴（按键留空自动 ctrl+v）",
-            command=lambda: _on_row_mode("paste")))
-        self._editor_vars["paste_row_auto"] = pra
         self._row("逐行复制：", lambda p: ttk.Checkbutton(
             p, variable=cra, text="勾选 = 按循环次数自动下移行再复制该行（按键留空自动 ctrl+c）",
             command=lambda: _on_row_mode("copy")))
         self._editor_vars["copy_row_auto"] = cra
+        self._row("逐行粘贴：", lambda p: ttk.Checkbutton(
+            p, variable=pra, text="勾选 = 按循环次数自动下移行再粘贴（按键留空自动 ctrl+v）",
+            command=lambda: _on_row_mode("paste")))
+        self._editor_vars["paste_row_auto"] = pra
         prs = IntVar(value=max(1, int(step.get("paste_row_stride", 1) or 1)))
         self._row("每轮下移行数：", lambda p: ttk.Spinbox(
             p, from_=1, to=1000, increment=1, textvariable=prs, width=6))
@@ -1245,6 +1260,21 @@ class App:
             self._commit_editor()
             self._event("ui_choose_file", f"已选择上传文件：{path}", extra={"file_path": path}, level="OK")
 
+    def _on_auto_skip_change(self):
+        """左下角「步骤失败自动跳过」勾选变化：任务级生效并持久化，运行不再弹是/否窗口。"""
+        val = bool(self.auto_skip_var.get())
+        self.task["auto_skip_on_fail"] = val
+        try:
+            self.settings_file.write_text(
+                json.dumps({"auto_skip_on_fail": val}, ensure_ascii=False, indent=2),
+                encoding="utf-8")
+        except Exception:
+            pass
+        self._event("ui_auto_skip_change",
+                    ("已勾选「步骤失败自动跳过」：某步失败时自动跳过并继续下一步，不再弹确认窗口"
+                     if val else "已取消「步骤失败自动跳过」：某步失败时仍会弹窗询问跳过或停止"),
+                    extra={"auto_skip_on_fail": val})
+
     def _commit_editor(self):
         if self.current_index is None or getattr(self, "_committing", False):
             return
@@ -1318,6 +1348,7 @@ class App:
         if not path:
             return
         self.task["input_sheet"] = self.input_sheet_path
+        self.task["auto_skip_on_fail"] = bool(self.auto_skip_var.get())
         export_task(self.task, self.task_dir, path)
         self._event("ui_export_task", f"任务已导出：{path}", extra={"path": path}, level="OK")
 
@@ -1329,6 +1360,9 @@ class App:
             return
         try:
             self.task = import_task(path, self.task_dir)
+            if "auto_skip_on_fail" in self.task:
+                self.auto_skip_var.set(bool(self.task["auto_skip_on_fail"]))
+                self._on_auto_skip_change()
             self.var_name.set(self.task.get("name", "导入的任务"))
             self.current_index = None
             self.input_overrides = {}
@@ -1730,6 +1764,7 @@ class App:
             return
 
         self.task["name"] = self.var_name.get().strip() or "我的任务"
+        self.task["auto_skip_on_fail"] = bool(self.auto_skip_var.get())
         loops = max(0, int(self.var_loops.get()))  # 必须在主线程读取；0 = 无限循环
         self.running = True
         self.stop_flag = False
@@ -1774,6 +1809,7 @@ class App:
             on_failure=on_failure,
             logger=self.runlog,
             input_overrides=self.input_overrides,
+            auto_skip_on_fail=bool(self.auto_skip_var.get()),
         )
 
         def worker():
@@ -1858,6 +1894,7 @@ class App:
         """一键导出到桌面：包内首位自带「诊断摘要_先看我.txt」，无需另存为。"""
         self._commit_editor()
         self.task["name"] = self.var_name.get().strip() or "我的任务"
+        self.task["auto_skip_on_fail"] = bool(self.auto_skip_var.get())
         desktop = desktop_dir()
         stamp = time.strftime("%Y%m%d_%H%M%S")
         path = desktop / f"排查包_{stamp}.zip"

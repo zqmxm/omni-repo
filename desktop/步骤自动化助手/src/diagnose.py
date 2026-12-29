@@ -37,6 +37,7 @@ IMPORTANT_KINDS = {
     "ui_generate_input_sheet", "paste_row_right_click_warning", "paste_row_warning",
     "paste_row_menu_converted", "paste_row_move", "row_menu_popup",
     "auto_clipboard_input_learned", "auto_clipboard_input",
+    "auto_skip_enabled", "auto_failure_choice", "ui_auto_skip_change",
 }
 
 
@@ -502,6 +503,19 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
             "advice": "升级到 v0.0.54 及以上：保留原菜单点击，按表格行高把鼠标移到本轮目标格再右键单击弹菜单；逐行复制的起始行文字会自动用于后续搜索。",
         }
 
+    auto_skips = [e for e in seg if e.get("kind") == "auto_failure_choice"]
+    if auto_skips:
+        first_as = auto_skips[0]
+        return {
+            "tag": "步骤失败已自动跳过", "level": "WARN",
+            "title": f"本次运行有 {len(auto_skips)} 处步骤失败，已按设置自动跳过并继续",
+            "cause": "勾选了左下角「步骤失败自动跳过」，失败时不再弹「是/否」确认窗口；"
+                     "统计里 failed=0 只是因为失败计为跳过，实际仍有步骤未执行。",
+            "evidence": first_as["detail"][:300],
+            "advice": "① 查看「关键事件」里的首次失败原文与证据截图定位原因；"
+                      "② 若希望失败时停下来确认，取消勾选「步骤失败自动跳过」。",
+        }
+
     end = ctx["run_end"]
     if end:
         return {
@@ -601,6 +615,15 @@ def diagnose(raw_events: list[dict], zip_names: list[str] | None = None,
         f"【结论】{result['title']}",
         f"【分类】{result['tag']}",
         "",
+    ]
+    auto_skips = [e for e in ctx["seg"] if e.get("kind") == "auto_failure_choice"]
+    if auto_skips:
+        lines += [
+            f"【自动跳过提示】本次有 {len(auto_skips)} 处步骤失败已按左下角「步骤失败自动跳过」设置自动跳过，"
+            "未弹「是/否」窗口；统计里 failed=0 只是把失败计为跳过，实际有步骤未执行。以下仍是首次失败的真实原因：",
+            "",
+        ]
+    lines += [
         f"【最可能原因】{result['cause']}",
         "",
         "【判定依据】",

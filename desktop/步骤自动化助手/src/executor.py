@@ -305,11 +305,13 @@ class StepResult:
 
 class Executor:
     def __init__(self, task_dir: Path, log_cb=None, stop_cb=None, on_failure=None,
-                 logger=None, input_overrides: dict | None = None):
+                 logger=None, input_overrides: dict | None = None,
+                 auto_skip_on_fail: bool = False):
         self.task_dir = Path(task_dir)
         self.log_cb = log_cb or (lambda level, msg, detail=None: None)
         self.stop_cb = stop_cb or (lambda: False)
         self.on_failure = on_failure or (lambda idx, step, err: "stop")
+        self.auto_skip_on_fail = bool(auto_skip_on_fail)
         self.logger = logger
         self.input_overrides: dict[int, dict[int, str]] = {}
         for loop_no, mapping in (input_overrides or {}).items():
@@ -564,6 +566,11 @@ class Executor:
             self._log("INFO", f"开始运行任务：{task.get('name', '未命名任务')}｜步骤数：{len(steps)}｜循环次数：{loop_desc}")
         if self.input_overrides:
             self._log("INFO", f"已导入多轮输入内容表格：{len(self.input_overrides)} 轮，每轮按表格对应行输入")
+        self._auto_skip_active = bool(self.auto_skip_on_fail or task.get("auto_skip_on_fail", False))
+        if self._auto_skip_active:
+            msg = "已勾选「步骤失败自动跳过」：任一步骤失败时不弹「是/否」确认窗口，自动跳过并继续运行下一步"
+            self._log("INFO", msg)
+            self._event("auto_skip_enabled", msg, extra={"auto_skip_on_fail": True})
         # 逐行粘贴只需在一个步骤勾选；同一任务多处勾选会导致每轮重复下移与重复粘贴
         paste_idxs = [i for i, s in enumerate(steps, 1) if s.get("paste_row_auto")]
         self._paste_row_disabled = set()
@@ -682,7 +689,14 @@ class Executor:
                         if loop_i == 1 and idx in self._row_copy_menu_steps and not self._row_copy_first_text:
                             self._learn_row_copy_input(steps, idx)
                     else:
-                        choice = self.on_failure(idx, eff_step, result.message)
+                        if getattr(self, "_auto_skip_active", False):
+                            choice = "skip"
+                            self._event("auto_failure_choice",
+                                        f"第 {idx} 步失败，已按「步骤失败自动跳过」设置自动跳过并继续运行下一步",
+                                        extra={"loop": loop_i, "step": idx, "choice": "skip",
+                                               "error": result.message}, level="WARN")
+                        else:
+                            choice = self.on_failure(idx, eff_step, result.message)
                         if choice == "skip":
                             stats["skipped"] += 1
                             self._event("step_skip", f"第 {idx} 步跳过（耗时 {cost:.1f} 秒）：{result.message}",
