@@ -36,7 +36,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.35"
+APP_TITLE = "步骤自动化助手 v1.2.36"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -309,11 +309,19 @@ class App:
 
     def on_select(self, event):
         sel = self.listbox.curselection()
-        if not sel or sel[0] == self.current_index:
+        if not sel:
+            return
+        target = sel[0]
+        if target == self.current_index:
             return
         self._commit_editor()  # 切换步骤前先保存当前编辑区，避免勾选/输入丢失
-        self.current_index = sel[0]
-        self._show_editor(self.task["steps"][self.current_index])
+        # _commit_editor 会重建列表并把蓝色高亮设回旧步骤，这里必须恢复到用户实际点击的步骤，
+        # 否则第一次点击时右侧编辑区已切换、左侧蓝色条却仍停在原处，需要点第二次才移过来
+        self.current_index = target
+        self.listbox.selection_clear(0, END)
+        self.listbox.selection_set(target)
+        self.listbox.see(target)
+        self._show_editor(self.task["steps"][target])
 
     def add_step(self, commit: bool = True):
         if commit:
