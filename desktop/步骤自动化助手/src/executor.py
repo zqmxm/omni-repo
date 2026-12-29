@@ -835,6 +835,37 @@ class Executor:
                 pass
         return None
 
+    def _anchor_candidate(self, step: dict, tpl_img: np.ndarray,
+                          rx: float, ry: float, screen_bgr: np.ndarray,
+                          sw: int, sh: int) -> dict | None:
+        """按录制落点比例构造一个候选位置，供识图复核单独把关。
+
+        低信息模板（搜索框空白内部、只有两条细边线、纯色块等）会让整条边线上
+        多个位置都得到几乎相同的模板分，真正的录制落点可能被 NMS 挤掉，
+        剩下的高分空白位置上下文不符而被全部拦下。把录制落点作为独立候选
+        送进同一套复核（模板/上下文/外圈/落点），画面一致时即可通过，
+        画面已变则依旧会被上下文与外圈拦住，不会盲点。
+        """
+        ap = self._recorded_anchor_point(step)
+        if ap is None:
+            return None
+        cx, cy, iw, ih = ap
+        sx, sy = sw / iw, sh / ih
+        ex, ey = cx * sx, cy * sy
+        th, tw = tpl_img.shape[:2]
+        nw, nh = max(12, int(round(tw * sx))), max(12, int(round(th * sy)))
+        left = int(round(ex - nw * rx))
+        top = int(round(ey - nh * ry))
+        if left < 0 or top < 0 or left + nw > sw or top + nh > sh:
+            return None
+        ref = cv2.resize(tpl_img, (nw, nh), interpolation=cv2.INTER_CUBIC)
+        cur = screen_bgr[top:top + nh, left:left + nw]
+        score = _corr(cur, ref)
+        if score is None:
+            score = 0.0
+        return {"score": float(score), "scale": sx, "left": left, "top": top,
+                "nw": nw, "nh": nh, "cx": ex, "cy": ey, "anchor_match": True}
+
     def _flat_anchor_check(self, step: dict, tpl_img: np.ndarray,
                            rx: float, ry: float, screen_bgr: np.ndarray,
                            sw: int, sh: int) -> tuple[dict, dict]:
@@ -1071,7 +1102,19 @@ class Executor:
                                                    screen_bgr, verify_enabled, confidence,
                                                    core_match=bool(cand.get("core_match")))
                         chk.append((cand, v))
-                    return cands, [(c, v) for c, v in chk if v["passed"]], chk
+                    passed = [(c, v) for c, v in chk if v["passed"]]
+                    if not passed:
+                        # 低信息模板（空白框/细线边）会让多个无关空白位置拿到相同高分，
+                        # 把真落点挤出候选；单独用录制落点做同一套复核把关。
+                        ac = self._anchor_candidate(step, tpl_img, rx, ry, screen_bgr, sw, sh)
+                        if ac is not None:
+                            v = self._verify_candidate(ac, tpl_img, ctx_img, pad, rx, ry,
+                                                       screen_bgr, verify_enabled, confidence)
+                            chk.append((ac, v))
+                            if v["passed"]:
+                                passed.append((ac, v))
+                                cands.append(ac)
+                    return cands, passed, chk
 
                 candidates, passed, checked = _scan()
                 if not passed and roi is not None and not hover_tried and not flat_anchor:
@@ -1112,7 +1155,8 @@ class Executor:
                         if rx >= 0.95 and left + nw >= sw - 4:
                             px = left + nw - max(6.0, nw * 0.25)
                     core_tag = ("（纯色空白按录制落点定位）" if flat_anchor else
-                                ("（抗悬停核心匹配）" if cand.get("core_match") else ""))
+                                ("（抗悬停核心匹配）" if cand.get("core_match") else
+                                 ("（低信息模板·录制落点兜底复核）" if cand.get("anchor_match") else "")))
                     self._log("DEBUG",
                               f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：候选 {len(checked)} 个，"
                               f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"
