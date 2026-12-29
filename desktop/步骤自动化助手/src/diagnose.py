@@ -38,6 +38,7 @@ IMPORTANT_KINDS = {
     "paste_row_menu_converted", "paste_row_move", "row_menu_popup",
     "auto_clipboard_input_learned", "auto_clipboard_input",
     "auto_skip_enabled", "auto_failure_choice", "ui_auto_skip_change",
+    "sheet_auto_scroll", "row_height_detect_fail",
 }
 
 

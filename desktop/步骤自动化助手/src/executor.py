@@ -468,29 +468,23 @@ class Executor:
                             extra={"step": j, "copy_menu_step": copy_menu_idx,
                                    "recorded_text": txt})
 
-    def _sheet_row_height(self, screen_bgr: np.ndarray,
+    def _sheet_grid_lines(self, screen_bgr: np.ndarray,
                           anchor_xy: tuple[float, float],
-                          sx: float, sy: float) -> float | None:
-        """从表格空白列的水平网格线周期推算当前行高（单位：当前屏幕像素）。
+                          sx: float, sy: float) -> tuple[list[int], float | None]:
+        """检测表格空白列的水平网格线（屏幕绝对 y）并推算行高。
 
-        Shift+F10 的键盘菜单位置与鼠标右键菜单不一致，需改用真实鼠标右键；
-        逐行下移时只要知道行高，就能把录制落点按轮次平移到目标格再右键。
-        结果按屏幕尺寸缓存，检测不到可靠网格时返回 None。
+        返回 (lines, row_h)；lines 覆盖当前可见数据区，可用于判断表格底部边界，
+        避免逐行下移时误点到 Sheet1/Sheet2 标签栏与任务栏。
         """
-        if not hasattr(self, "_row_height_cache"):
-            self._row_height_cache = {}
-        key = (screen_bgr.shape[1], screen_bgr.shape[0], round(sx, 3), round(sy, 3))
-        if key in self._row_height_cache:
-            return self._row_height_cache[key]
         h, w = screen_bgr.shape[:2]
         ex, ey = anchor_xy
         # 取目标列左侧的空白列带（避开数据文字与右键菜单），用中位灰度提取水平网格线
         x0 = max(0, int(ex - 650 * sx))
         x1 = min(w, max(x0 + 60, int(ex - 350 * sx)))
         y0 = max(0, int(ey - 280 * sy))
-        y1 = min(h, int(ey + 480 * sy))
+        y1 = max(y0 + 160, h - int(240 * sy))
         if x1 - x0 < 40 or y1 - y0 < 120:
-            return None
+            return [], None
         band = screen_bgr[y0:y1, x0:x1]
         prof = np.median(band.mean(axis=2), axis=1).astype(float)
         dips = [i for i in range(2, len(prof) - 2)
@@ -519,12 +513,30 @@ class Executor:
                     break
             if val < 16 or val > 200:
                 val = None
+        return [y0 + d for d in lines], val
+
+    def _sheet_row_height(self, screen_bgr: np.ndarray,
+                          anchor_xy: tuple[float, float],
+                          sx: float, sy: float) -> float | None:
+        """从表格空白列的水平网格线周期推算当前行高（单位：当前屏幕像素）。
+
+        Shift+F10 的键盘菜单位置与鼠标右键菜单不一致，需改用真实鼠标右键；
+        逐行下移时只要知道行高，就能把录制落点按轮次平移到目标格再右键。
+        结果按屏幕尺寸缓存，检测不到可靠网格时返回 None。
+        """
+        if not hasattr(self, "_row_height_cache"):
+            self._row_height_cache = {}
+        key = (screen_bgr.shape[1], screen_bgr.shape[0], round(sx, 3), round(sy, 3))
+        if key in self._row_height_cache:
+            return self._row_height_cache[key]
+        _, val = self._sheet_grid_lines(screen_bgr, anchor_xy, sx, sy)
         self._row_height_cache[key] = val
         return val
 
     def _shifted_cell_click(self, step: dict, idx: int, shift_y: float,
-                            right_click: bool) -> StepResult:
-        """按表格行高把录制落点平移到本轮目标格，再做真实鼠标左键/右键单击。"""
+                            right_click: bool, shift_rows: int = 0,
+                            row_h: float = 0.0) -> StepResult:
+        """按表格行高把录制落点平移到本轮目标格，超出一屏时自动滚动表格，再真实左/右键单击。"""
         ap = self._recorded_anchor_point(step)
         if ap is None:
             return StepResult(False, "录制落点缺失，无法按行高定位目标格", need_choice=True)
@@ -533,6 +545,57 @@ class Executor:
         sx, sy = sw / iw, sh / ih
         ex, ey = cx * sx, cy * sy
         tx, ty = ex, ey + shift_y
+        scroll_clicks = 0
+        # 逐行下移超过一屏时，不能继续把 y 加到标签栏/任务栏上：
+        # 先 Ctrl+Home 归零（消除累计误差），再向下滚动让目标行落在数据区中部，
+        # 同时保证右键菜单仍朝下弹出、与录制时的菜单位置一致。
+        if shift_rows > 0 and row_h > 0:
+            try:
+                shot = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                grid_ys, det_h = self._sheet_grid_lines(shot, (ex, ey), sx, sy)
+            except Exception:
+                grid_ys, det_h = [], None
+            row_h = det_h or row_h
+            grid_bottom = (grid_ys[-1] - 1.5 * row_h) if grid_ys else (sh - 320 * sy)
+            safe_bottom = max(ey + 4 * row_h,
+                              min(sh - 280 * sy, grid_bottom))
+            if ty > safe_bottom:
+                cache_key = (self.loop_i, int(shift_rows))
+                cached = getattr(self, "_row_scroll_cache", None)
+                if cached and cached.get("key") == cache_key:
+                    ty = float(cached["ty"])
+                    scroll_clicks = int(cached.get("clicks", 0))
+                    shift_y = max(0.0, ty - ey)
+                else:
+                    max_vis = max(1, int((safe_bottom - ey + row_h * 0.5) // row_h))
+                    need_scroll = max(0, int(shift_rows) - max_vis + 2)
+                    scroll_clicks = max(1, int(math.ceil(need_scroll / 3.0)))
+                    # 先把焦点点回表格数据区，再 Ctrl+Home 归零，避免焦点不在表格时滚轮失效
+                    pyautogui.click(int(round(tx)), int(round(min(safe_bottom, ey))))
+                    time.sleep(0.1)
+                    pyautogui.hotkey("ctrl", "home")
+                    time.sleep(0.25)
+                    pyautogui.moveTo(int(round(tx)), int(round(min(safe_bottom, ey + row_h))),
+                                     duration=0.05)
+                    for _ in range(scroll_clicks):
+                        pyautogui.scroll(-1)
+                        time.sleep(0.06)
+                    time.sleep(0.3)
+                    # WPS/Excel 默认滚轮每格 3 行；再夹到安全区，绝不点到标签栏
+                    scrolled_rows = scroll_clicks * 3
+                    ty = ey + max(0, int(shift_rows) - scrolled_rows) * row_h
+                    ty = min(safe_bottom - row_h * 0.5, max(ey, ty))
+                    shift_y = max(0.0, ty - ey)
+                    self._row_scroll_cache = {"key": cache_key, "ty": ty,
+                                              "clicks": scroll_clicks}
+                    msg = (f"第 {self.loop_i} 轮目标行超出一屏，自动归零并向下滚动 "
+                           f"{scroll_clicks} 格（约 {scrolled_rows} 行），落点校正到 "
+                           f"({tx:.0f},{ty:.0f})（安全底 {safe_bottom:.0f}）")
+                    self._log("INFO", f"第 {idx} 步 · {msg}")
+                    self._event("sheet_auto_scroll", f"第 {idx} 步 · {msg}",
+                                extra={"step": idx, "loop": self.loop_i,
+                                       "shift_rows": int(shift_rows), "clicks": scroll_clicks,
+                                       "ty": round(ty, 1), "safe_bottom": round(safe_bottom, 1)})
         if tx < 4 or ty < 4 or tx >= sw - 4 or ty >= sh - 4:
             return StepResult(False, f"按行高推算的目标格坐标 ({tx:.0f},{ty:.0f}) 超出屏幕",
                               need_choice=True)
@@ -545,13 +608,17 @@ class Executor:
         else:
             pyautogui.click(int(round(tx)), int(round(ty)))
             action = "鼠标左键单击"
+        scroll_note = f"，自动滚动 {scroll_clicks} 格" if scroll_clicks else ""
         msg = (f"{action}本轮目标格 ({int(round(tx))},{int(round(ty))})"
-               f"（录制落点 ({int(round(ex))},{int(round(ey))})，第 {self.loop_i} 轮平移 {shift_y:.0f}px）")
+               f"（录制落点 ({int(round(ex))},{int(round(ey))})，"
+               f"第 {self.loop_i} 轮平移 {shift_y:.0f}px{scroll_note}）")
         self._log("INFO", f"第 {idx} 步 · {msg}")
         self._event("row_menu_cell_click", f"第 {idx} 步 · {msg}",
                     extra={"step": idx, "loop": self.loop_i, "xy": [int(round(tx)), int(round(ty))],
                            "recorded_xy": [int(round(ex)), int(round(ey))],
-                           "shift_y": round(shift_y, 1), "right_click": right_click})
+                           "shift_y": round(shift_y, 1), "right_click": right_click,
+                           "scroll_clicks": scroll_clicks})
+        self._menu_row_last_shift_y = ty - ey
         return StepResult(True, msg)
 
     def run(self, task: dict, loops: int = 1) -> dict:
@@ -589,6 +656,9 @@ class Executor:
         # 现改为按表格行高把鼠标移到目标格，做真实鼠标右键单击：菜单位置与录制完全一致，
         # 同时第 1 轮起每轮点击的目标行自动下移，完整保留录制的复制/匹配目标格式方式。
         self._menu_row_converted: dict[int, dict] = {}
+        self._menu_item_steps: set[int] = set()
+        self._menu_row_last_shift_y = 0.0
+        self._row_scroll_cache = None
         self._skip_steps: set[int] = set()
         self._last_copied_text = ""
         self._row_copy_first_text = ""
@@ -623,6 +693,7 @@ class Executor:
                 prev["paste_row_auto"] = False
                 prev["_menu_row_shift"] = stride
                 self._menu_row_converted[src_i] = prev
+            self._menu_item_steps.add(i + 1)
             if row_mode == "copy":
                 self._row_copy_menu_steps.add(i + 1)
             verb = "逐行复制" if row_mode == "copy" else "逐行粘贴"
@@ -640,6 +711,8 @@ class Executor:
                     break
                 loop_i += 1
                 self.loop_i = loop_i
+                self._menu_row_last_shift_y = 0.0
+                self._row_scroll_cache = None
                 stats["loops"] += 1
                 total = "无限" if infinite else str(loops)
                 self._log("INFO", f"第 {loop_i}/{total} 轮开始，共 {len(steps)} 步")
@@ -652,6 +725,12 @@ class Executor:
                     stats["steps"] += 1
                     eff_step = self._step_for_loop(
                         loop_i, idx, self._menu_row_converted.get(idx, step))
+                    # 右键菜单项随目标格一起下移：把识图搜索窗口同步平移，
+                    # 否则目标行下移后菜单脱离录制的 ROI 导致「复制/匹配目标格式」找不到。
+                    if (idx in self._menu_item_steps
+                            and abs(self._menu_row_last_shift_y) > 0.5):
+                        eff_step = dict(eff_step,
+                                        _roi_shift_y=self._menu_row_last_shift_y)
                     # 逐行复制已生效时，第 1 轮若某输入步骤的固定文字正好等于本行复制内容，
                     # 说明录制时是把复制的名称填进搜索框；第 2 轮起自动改用「最近复制的内容」，
                     # 避免搜回第一行的旧结果（如第 2 轮仍贴第一行的编码）。
@@ -734,6 +813,8 @@ class Executor:
         if menu_row_mode:
             row_mode = ""
         shift_y = 0.0
+        shift_rows = 0
+        row_h = 0.0
         if (menu_row_mode or menu_row_shift) and self.loop_i > 1:
             stride = int(step.get("_menu_row_stride", menu_row_shift) or 1)
             shift_rows = (self.loop_i - 1) * stride
@@ -768,7 +849,8 @@ class Executor:
             if str(step.get("template", "")).strip():
                 if shift_y > 0.5:
                     r = self._shifted_cell_click(
-                        step, idx, shift_y, right_click=(get_click_action(step) == "right_click"))
+                        step, idx, shift_y, right_click=(get_click_action(step) == "right_click"),
+                        shift_rows=shift_rows, row_h=row_h)
                 else:
                     r = self._click_image(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 鼠标动作：{r.message}")
@@ -1075,7 +1157,7 @@ class Executor:
             if iw <= 0 or ih <= 0:
                 return None
             ex = cx * sw / iw
-            ey = cy * sh / ih
+            ey = cy * sh / ih + float(step.get("_roi_shift_y", 0) or 0)
             margin = max(96, int(1.5 * max(tw, th)))
             return (int(ex - margin - tw / 2), int(ey - margin - th / 2),
                     int(ex + margin + tw / 2), int(ey + margin + th / 2))
@@ -1468,7 +1550,11 @@ class Executor:
                     # 还可能弹出悬停提示气泡（如 WPS「最小化」黄色提示，约需 0.5~2 秒才出现）。
                     # 回放时复现悬停，并在 0.35 / 1.25 / 2.5 秒三次抓屏，覆盖高亮与气泡延迟。
                     hover_tried = True
-                    hp = self._hover_point(step.get("recorded_anchor") or [], candidates, sw, sh)
+                    hv_anchor = list(step.get("recorded_anchor") or [])
+                    roi_shift = float(step.get("_roi_shift_y", 0) or 0)
+                    if len(hv_anchor) == 4 and roi_shift and hv_anchor[3] > 0:
+                        hv_anchor[1] += roi_shift * hv_anchor[3] / sh
+                    hp = self._hover_point(hv_anchor, candidates, sw, sh)
                     if hp is not None:
                         pyautogui.moveTo(hp[0], hp[1], duration=0.15)
                         # 轻微抖动一次，确保部分控件重新收到 WM_MOUSEMOVE 并启动 tooltip 计时
