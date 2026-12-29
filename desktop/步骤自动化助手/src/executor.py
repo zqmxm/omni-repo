@@ -804,11 +804,13 @@ class Executor:
             return None
         near = min(candidates, key=lambda c: math.hypot(c["cx"] - ex, c["cy"] - ey),
                    default=None) if candidates else None
-        if near is not None:
-            # 收进候选框内侧 30%~70%，避免贴着屏幕/按钮最边缘悬停不到控件
+        if near is not None and (abs(ex - near["cx"]) > near["nw"] * 0.5 or
+                                 abs(ey - near["cy"]) > near["nh"] * 0.5):
+            # 录制落点偏离候选较多时，收进候选框内侧 30%~70%，避免悬停到控件外
             hx = min(max(ex, near["left"] + near["nw"] * 0.30), near["left"] + near["nw"] * 0.70)
             hy = min(max(ey, near["top"] + near["nh"] * 0.30), near["top"] + near["nh"] * 0.70)
         else:
+            # 录制落点就在目标框内：直接用原落点，才能精确复现录制时的悬停/提示气泡
             hx, hy = ex, ey
         return int(max(10, min(sw - 10, hx))), int(max(10, min(sh - 10, hy)))
 
@@ -834,6 +836,58 @@ class Executor:
             except (TypeError, ValueError):
                 pass
         return None
+
+    def _tooltip_missing_candidate(self, step: dict, tpl: np.ndarray,
+                                   ctx: np.ndarray | None, pad: int,
+                                   rx: float, ry: float, screen: np.ndarray,
+                                   sw: int, sh: int, confidence: float,
+                                   verify_enabled: bool) -> tuple[dict, dict] | None:
+        """悬停提示气泡未复现时的兜底候选：在录制落点附近按中心 40% 核心找对齐。
+
+        录制时悬停/右键弹出的提示气泡（如 WPS「最小化」黄底气泡）会被包进模板，
+        回放气泡出现时机不稳定，导致整块模板、外圈与落点局部分数骤降。
+        只在录制落点 ±10px 内搜索中心核心匹配峰值（>=0.82）并要求大范围上下文一致，
+        避免误点相邻图标；通过时返回带 tooltip_miss 标记的候选与复核结果。
+        """
+        ap = self._recorded_anchor_point(step)
+        if ap is None:
+            return None
+        cx, cy, iw, ih = ap
+        sx, sy = sw / iw, sh / ih
+        ex, ey = cx * sx, cy * sy
+        th, tw = tpl.shape[:2]
+        nw, nh = max(12, int(round(tw * sx))), max(12, int(round(th * sy)))
+        scaled = cv2.resize(tpl, (nw, nh),
+                            interpolation=cv2.INTER_AREA if sx < 1 else cv2.INTER_CUBIC)
+        ch, cw = max(8, int(nh * 0.4)), max(8, int(nw * 0.4))
+        y0, x0 = (nh - ch) // 2, (nw - cw) // 2
+        core_tpl = scaled[y0:y0 + ch, x0:x0 + cw]
+        best = None
+        for dx in range(-10, 11, 2):
+            for dy in range(-10, 11, 2):
+                left = int(round(ex - nw * rx)) + dx
+                top = int(round(ey - nh * ry)) + dy
+                if left < 0 or top < 0 or left + nw > sw or top + nh > sh:
+                    continue
+                core = _corr(_safe_crop(screen, left + x0, top + y0, cw, ch), core_tpl)
+                if core is not None and (best is None or core > best[0]):
+                    best = (core, left, top)
+        if best is None or best[0] < 0.82:
+            return None
+        core, left, top = best
+        full = _corr(_safe_crop(screen, left, top, nw, nh), scaled) or 0.0
+        cand = {"score": round(float(full), 4), "scale": round(float(sx), 4),
+                "left": left, "top": top, "nw": nw, "nh": nh,
+                "cx": left + nw / 2.0, "cy": top + nh / 2.0, "tooltip_miss": True}
+        v = self._verify_candidate(cand, tpl, ctx, pad, rx, ry, screen, verify_enabled, confidence)
+        if v.get("ctx_score") is not None and v["ctx_score"] < 0.45:
+            return None
+        v["passed"] = True
+        v["tooltip_miss"] = True
+        v["combined"] = round(max(float(v.get("combined") or 0), float(core)), 4)
+        v["reason"] = (f"悬停提示气泡未复现·中心核心匹配放行"
+                       f"（核心={core:.3f}，上下文={v.get('ctx_score')}）")
+        return cand, v
 
     def _anchor_candidate(self, step: dict, tpl_img: np.ndarray,
                           rx: float, ry: float, screen_bgr: np.ndarray,
@@ -1119,13 +1173,18 @@ class Executor:
                 candidates, passed, checked = _scan()
                 if not passed and roi is not None and not hover_tried and not flat_anchor:
                     # 录制时鼠标悬停在目标上会触发按钮/任务栏高亮（如浏览器右上角关闭 X 变红），
-                    # 还可能弹出悬停提示气泡（如 WPS「最小化」黄色提示，约需 0.5~1 秒才出现）。
-                    # 回放时复现悬停，并在 0.35 秒 / 累计 1.25 秒两次抓屏，覆盖高亮与气泡两种延迟。
+                    # 还可能弹出悬停提示气泡（如 WPS「最小化」黄色提示，约需 0.5~2 秒才出现）。
+                    # 回放时复现悬停，并在 0.35 / 1.25 / 2.5 秒三次抓屏，覆盖高亮与气泡延迟。
                     hover_tried = True
                     hp = self._hover_point(step.get("recorded_anchor") or [], candidates, sw, sh)
                     if hp is not None:
                         pyautogui.moveTo(hp[0], hp[1], duration=0.15)
-                        for extra_wait, note in ((0.35, "复现悬停高亮"), (0.9, "等待悬停提示气泡弹出")):
+                        # 轻微抖动一次，确保部分控件重新收到 WM_MOUSEMOVE 并启动 tooltip 计时
+                        pyautogui.moveTo(min(sw - 2, hp[0] + 2), min(sh - 2, hp[1] + 1), duration=0.05)
+                        pyautogui.moveTo(hp[0], hp[1], duration=0.05)
+                        for extra_wait, note in ((0.35, "复现悬停高亮"),
+                                                 (0.9, "等待悬停提示气泡弹出"),
+                                                 (1.25, "继续等待悬停提示气泡")):
                             time.sleep(extra_wait)
                             screen = pyautogui.screenshot()
                             screen_bgr = np.array(screen.convert("RGB"))[:, :, ::-1]
@@ -1140,6 +1199,16 @@ class Executor:
                                                "wait": extra_wait})
                             if passed:
                                 break
+                if not passed and hover_tried and roi is not None and not flat_anchor and verify_enabled:
+                    # 悬停提示气泡仍未弹出：按录制落点附近中心核心匹配作最后兜底
+                    tm = self._tooltip_missing_candidate(
+                        step, tpl_img, ctx_img, pad, rx, ry, screen_bgr,
+                        sw, sh, confidence, verify_enabled)
+                    if tm is not None:
+                        passed.append(tm)
+                        checked.append(tm)
+                        hover_note = "（悬停提示气泡未复现·中心核心匹配放行）"
+                        self._log("INFO", f"第 {idx} 步 · {hover_note}：{tm[1]['reason']}")
                 if passed:
                     cand, v = max(passed, key=lambda item: item[1]["combined"])
                     scale, score = cand["scale"], cand["score"]
@@ -1155,8 +1224,9 @@ class Executor:
                         if rx >= 0.95 and left + nw >= sw - 4:
                             px = left + nw - max(6.0, nw * 0.25)
                     core_tag = ("（纯色空白按录制落点定位）" if flat_anchor else
-                                ("（抗悬停核心匹配）" if cand.get("core_match") else
-                                 ("（低信息模板·录制落点兜底复核）" if cand.get("anchor_match") else "")))
+                                ("（悬停提示气泡未复现·中心核心放行）" if v.get("tooltip_miss") else
+                                 ("（抗悬停核心匹配）" if cand.get("core_match") else
+                                  ("（低信息模板·录制落点兜底复核）" if cand.get("anchor_match") else ""))))
                     self._log("DEBUG",
                               f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：候选 {len(checked)} 个，"
                               f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"

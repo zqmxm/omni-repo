@@ -23,7 +23,7 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
-APP_VERSION = "1.2.27"  # 与界面标题一致
+APP_VERSION = "1.2.28"  # 与界面标题一致
 
 LEVEL_TAG = {
     "OK": "[成功]",

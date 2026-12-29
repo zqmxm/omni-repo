@@ -921,8 +921,10 @@ class ScreenRecorder:
 
         def proc(code, wparam, lparam):
             if code >= 0 and not self._stop_event.is_set():
-                vk = int(wparam)
+                # WH_KEYBOARD_LL 回调的 wparam 是消息号（WM_KEYDOWN=256 / WM_KEYUP=257），
+                # 真正的虚拟键码在 KBDLLHOOKSTRUCT.vkCode；用错会导致所有按键/快捷键失效。
                 data = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                vk = int(data.vkCode)
                 self._event_q.put(("key", vk, int(data.flags),
                                    time.perf_counter() - self._start_t))
             return u32.CallNextHookEx(0, code, wparam, lparam)
