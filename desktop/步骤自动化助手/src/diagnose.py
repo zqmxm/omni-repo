@@ -34,7 +34,8 @@ IMPORTANT_KINDS = {
     "step_exception", "action_click_fail", "action_upload_fail", "action_input_fail",
     "action_verify_fail", "scene_drift", "match_hover_retry", "ui_failure_choice",
     "ui_record_events", "ui_record_done", "ui_run_click", "ui_import_input_sheet",
-    "ui_generate_input_sheet",
+    "ui_generate_input_sheet", "paste_row_right_click_warning", "paste_row_warning",
+    "paste_row_menu_converted", "paste_row_move",
 }
 
 
@@ -447,6 +448,24 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
             "cause": "最后一次运行没有自动报错，是点「停止」或在失败弹窗选了「停止任务」。",
             "evidence": choice["detail"][:300],
             "advice": "若实际效果不对（如多输入了拼音、少上传文件），可展开下面「关键事件」核对输入与上传明细。",
+        }
+
+    # ---- 13.5 逐行复制/粘贴配置冲突（运行统计可能全成功，但每轮都落在同一格）----
+    row_warn = next((e for e in reversed(seg)
+                     if e.get("kind") in ("paste_row_right_click_warning", "paste_row_warning")), None)
+    if row_warn:
+        converted = any(e.get("kind") == "paste_row_menu_converted" for e in seg)
+        return {
+            "tag": "逐行复制/粘贴冲突（隐性错误）", "level": "WARN",
+            "title": ("逐行复制/粘贴与右键菜单冲突，导致每轮都贴在同一格"
+                      if not converted else "已自动转换右键菜单的逐行粘贴，请核对是否按预期逐行落位"),
+            "cause": ("右键单击弹出的菜单会吃掉 ↓ 键，若又在下一步点菜单「粘贴」，"
+                      "每轮都点同一个起始格、不会自动下移，运行统计仍显示成功但结果不对。"),
+            "evidence": row_warn["detail"][:300],
+            "advice": ("① 把该步鼠标动作改为「左键单击起始单元格」+ 勾「逐行粘贴/复制」+ 按键留空自动 Ctrl+V/C，"
+                       "并删除紧随其后的右键菜单「粘贴」步骤；"
+                       "② 如果每轮复制的目标内容要用作下一步搜索输入，在搜索步勾「用最近复制的内容」；"
+                       "③ 升级到 v0.0.52 及以上，软件会自动把「右键菜单 + 下一步点菜单粘贴」转为左键起始格逐行粘贴。"),
         }
 
     end = ctx["run_end"]

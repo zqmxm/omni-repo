@@ -416,6 +416,27 @@ class Executor:
             return p
         return self.task_dir / p
 
+    @staticmethod
+    def _looks_like_menu_item(parent: dict, nxt: dict) -> bool:
+        """判断 nxt 是否是紧随右键单击之后的「右键菜单项点击」步骤。"""
+        if not str(nxt.get("template", "")).strip():
+            return False
+        if get_click_action(nxt) != "left_click":
+            return False
+        if (str(nxt.get("text", "")).strip() or str(nxt.get("key", "")).strip()
+                or str(nxt.get("file_path", "")).strip()
+                or nxt.get("input_from_clipboard")
+                or nxt.get("paste_row_auto") or nxt.get("copy_row_auto")
+                or float(nxt.get("seconds", 0) or 0) > 0):
+            return False
+        pa, na = parent.get("recorded_anchor") or [], nxt.get("recorded_anchor") or []
+        if len(pa) >= 2 and len(na) >= 2:
+            dx, dy = float(na[0]) - float(pa[0]), float(na[1]) - float(pa[1])
+            # 菜单一般在右键点右下方，且距离不远；明显跨窗口/跨区域的点击不视为菜单项
+            if not (0 <= dx <= 700 and -80 <= dy <= 900):
+                return False
+        return True
+
     def run(self, task: dict, loops: int = 1) -> dict:
         """执行整个任务，返回统计。loops<=0 表示无限循环，直到用户点「停止」。"""
         stats = {"loops": 0, "steps": 0, "ok": 0, "failed": 0, "skipped": 0}
@@ -439,6 +460,35 @@ class Executor:
             self._log("WARN", msg)
             self._event("paste_row_warning", msg,
                         extra={"paste_steps": paste_idxs, "kept": paste_idxs[0]})
+        # 兼容录制的「右键菜单 + 点菜单粘贴」流程：
+        # 如果某步勾了逐行复制/粘贴却选了「右键单击」，且下一步就是右键菜单项，
+        # 自动改为「左键单击起始格 → 按轮次下移 → 自动 Ctrl+V/C」，并跳过菜单点击步，
+        # 否则右键菜单会吃掉 ↓ 键、导致每轮都贴在同一格（运行却“成功”）。
+        self._menu_row_converted: dict[int, dict] = {}
+        self._skip_steps: set[int] = set()
+        self._last_copied_text = ""
+        for i, s in enumerate(steps, 1):
+            if not (s.get("copy_row_auto") or s.get("paste_row_auto")):
+                continue
+            if get_click_action(s) != "right_click":
+                continue
+            nxt = steps[i] if i < len(steps) else None
+            if nxt is None or not self._looks_like_menu_item(s, nxt):
+                continue
+            conv = dict(s)
+            conv["click_action"] = "left_click"
+            conv["double_click"] = False
+            self._menu_row_converted[i] = conv
+            self._skip_steps.add(i + 1)
+            verb = "粘贴" if s.get("paste_row_auto") else "复制"
+            key_hint = "ctrl+v" if s.get("paste_row_auto") else "ctrl+c"
+            msg = (f"第 {i} 步勾选了「逐行{verb}」同时选了「右键单击」，第 {i+1} 步为右键菜单项；"
+                   f"已自动转为「左键单击起始格 + 按轮次下移 + 自动 {key_hint}」，并跳过第 {i+1} 步菜单点击，"
+                   f"避免右键菜单吃掉 ↓ 键导致每轮都落在同一格")
+            self._log("INFO", msg)
+            self._event("paste_row_menu_converted", msg,
+                        extra={"step": i, "skip_step": i + 1,
+                               "mode": "paste" if s.get("paste_row_auto") else "copy"})
         try:
             loop_i = 0
             while infinite or loop_i < loops:
@@ -456,9 +506,18 @@ class Executor:
                         return stats
                     self.step_idx = idx
                     stats["steps"] += 1
-                    eff_step = self._step_for_loop(loop_i, idx, step)
+                    eff_step = self._step_for_loop(
+                        loop_i, idx, self._menu_row_converted.get(idx, step))
                     self._event("step_start", f"第 {loop_i} 轮 · 第 {idx} 步开始",
                                 extra={"loop": loop_i, "step": idx, "config": eff_step})
+                    if idx in self._skip_steps:
+                        stats["skipped"] += 1
+                        msg = (f"第 {idx} 步跳过：本步是上一步右键菜单中的点击项，"
+                               f"已由第 {idx - 1} 步「左键起始格 + 按轮次下移 + 自动复制/粘贴」替代")
+                        self._log("INFO", f"第 {loop_i} 轮 · {msg}")
+                        self._event("step_skip", f"第 {loop_i} 轮 · {msg}",
+                                    extra={"loop": loop_i, "step": idx, "auto": True})
+                        continue
                     t0 = time.perf_counter()
                     result = self._execute_one(idx, eff_step)
                     cost = time.perf_counter() - t0
@@ -1467,23 +1526,39 @@ class Executor:
         """
         import pyperclip
 
-        text = str(step.get("text", ""))
+        from_clipboard = bool(step.get("input_from_clipboard", False))
         append = bool(step.get("append_prev", False))
         clear = bool(step.get("clear_first", True)) and not append
-        self._log("DEBUG", f"输入文字（直接粘贴，非模拟键盘）：{text!r}（长度 {len(text)}，"
-                           f"输入前清空={clear}，逐轮追加={append}）")
-        try:
-            pyperclip.copy(text)
-            time.sleep(0.08)
-            actual = pyperclip.paste()
-        except Exception as e:
-            msg = f"写入剪贴板失败：{friendly_error(e)}"
-            self._log("ERROR", f"输入文字失败：{msg}")
-            self._event("action_input_fail", msg, extra={"text": text})
-            return StepResult(False, msg, need_choice=True)
-        verified = (actual == text)
-        if not verified:
-            self._log("WARN", "剪贴板回读内容与配置不一致，仍按当前剪贴板执行粘贴")
+        if from_clipboard:
+            # 不改写剪贴板：直接把前面「逐行复制 / Ctrl+C」得到的内容粘进当前输入框
+            try:
+                text = pyperclip.paste()
+            except Exception as e:
+                text = ""
+                self._log("WARN", f"读取剪贴板失败：{friendly_error(e)}")
+            if not text:
+                msg = "本步勾选了「用最近复制的内容」，但剪贴板为空；请确认前面已有复制步骤"
+                self._log("WARN", msg)
+                self._event("action_input_fail", msg, extra={"input_from_clipboard": True})
+                return StepResult(False, msg, need_choice=True)
+            verified = True
+            self._log("INFO", f"输入文字：直接粘贴最近复制的内容 {text[:60]!r}（不改写剪贴板）")
+        else:
+            text = str(step.get("text", ""))
+            self._log("DEBUG", f"输入文字（直接粘贴，非模拟键盘）：{text!r}（长度 {len(text)}，"
+                               f"输入前清空={clear}，逐轮追加={append}）")
+            try:
+                pyperclip.copy(text)
+                time.sleep(0.08)
+                actual = pyperclip.paste()
+            except Exception as e:
+                msg = f"写入剪贴板失败：{friendly_error(e)}"
+                self._log("ERROR", f"输入文字失败：{msg}")
+                self._event("action_input_fail", msg, extra={"text": text})
+                return StepResult(False, msg, need_choice=True)
+            verified = (actual == text)
+            if not verified:
+                self._log("WARN", "剪贴板回读内容与配置不一致，仍按当前剪贴板执行粘贴")
         if append:
             pyautogui.hotkey("ctrl", "end")
             time.sleep(0.08)
@@ -1494,13 +1569,17 @@ class Executor:
         time.sleep(0.35)
         shot = self._shot("输入文字后")
         self._event("action_input",
-                    f"直接粘贴文字（剪贴板 Ctrl+V，非模拟键盘）：{text!r}（长度 {len(text)}，"
-                    f"输入前清空={clear}{'，逐轮追加到上一轮后面' if append else ''}）",
+                    (f"直接粘贴最近复制的内容（不改写剪贴板）：{text!r}（长度 {len(text)}，"
+                     f"输入前清空={clear}{'，逐轮追加到上一轮后面' if append else ''}）"
+                     if from_clipboard else
+                     f"直接粘贴文字（剪贴板 Ctrl+V，非模拟键盘）：{text!r}（长度 {len(text)}，"
+                     f"输入前清空={clear}{'，逐轮追加到上一轮后面' if append else ''}）"),
                     extra={"text": text, "text_length": len(text), "clear_first": clear,
-                           "append_prev": append,
+                           "append_prev": append, "input_from_clipboard": from_clipboard,
                            "input_method": "clipboard_paste", "clipboard_verified": verified},
                     screenshot=shot)
-        return StepResult(True, f"已直接{'追加' if append else '粘贴'}「{text[:20]}」")
+        return StepResult(True, f"已直接{'追加' if append else '粘贴'}「{text[:20]}」"
+                          + ("（最近复制内容）" if from_clipboard else ""))
 
     @staticmethod
     def _folder_files(folder: Path) -> list[Path]:
@@ -1863,6 +1942,7 @@ class Executor:
                 import pyperclip
                 copied = pyperclip.paste()
                 if copied:
+                    self._last_copied_text = copied
                     extra["copied_text"] = copied[:200]
                     self._log("INFO", f"已复制内容：{copied[:60]!r}")
             except Exception:

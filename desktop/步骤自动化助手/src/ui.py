@@ -36,7 +36,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.29"
+APP_TITLE = "步骤自动化助手 v1.2.30"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -50,6 +50,7 @@ TIPS = (
     "9. 每轮不同点击位置：在「① 鼠标动作位置」点「➕ 添加第 N 次循环位置」，按循环次数分别截图框选（第 1 次点哪里、第 2 次点哪里…）；设置了 N 个位置后，第 N+1 次循环自动回到第 1 个位置依次循环。\n"
     "10. 逐行粘贴 / 逐行复制：在步骤「① 鼠标动作位置」框选第一行首格（如 A1 或 G1），在「④ 按键」勾选「逐行粘贴」或「逐行复制」，按键留空会自动补 ctrl+v / ctrl+c；第 1 轮处理第 1 行，第 2 轮自动下移 1 行处理第 2 行，第 3 轮第 3 行……不用逐行框选。\n"
     "11. 逐轮追加到上一轮后面：勾选「追加到上轮后面」（输入区与按键区均可勾，作用相同），每轮不清空目标、先把光标移到末尾再输入/粘贴；例如第 1 轮「哈哈」、第 2 轮「方法」、第 3 轮「试试」，记事本里依次变成「哈哈」→「哈哈方法」→「哈哈方法试试」。\n"
+    "12. 每行复制→搜索→回填（例：Excel 每行名称去系统查编码再填回同行）：① 在复制那步勾「逐行复制」（按键留空自动 Ctrl+C）；② 在搜索输入那步勾「用最近复制的内容」，就会把上一步复制的该行名称直接粘进搜索框，不用再填固定文字；③ 在回填那步「① 鼠标动作位置」框选目标起始格（如 K1），勾「逐行粘贴」、按键留空、鼠标动作选「左键单击」。若沿用了录制的「右键单击 + 点菜单粘贴」，软件也会自动转为左键起始格 + 按轮次下移 + Ctrl+V，并跳过紧跟的菜单点击步骤，保证第 1 轮填 K1、第 2 轮填 K2……\n"
 )
 
 
@@ -528,6 +529,16 @@ class App:
         Label(self.editor, text="　直接粘贴到当前光标处（剪贴板 Ctrl+V，非模拟键盘），支持中文、符号、换行",
               font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(padx=16, pady=0, anchor=W)
         self._editor_vars["text"] = txt
+        ic = BooleanVar(value=bool(step.get("input_from_clipboard", False)))
+        self._row("用最近复制的内容：", lambda p: ttk.Checkbutton(
+            p, variable=ic,
+            text="勾选 = 不输入上方固定文字，直接粘贴前面「逐行复制 / Ctrl+C」复制到的内容",
+            command=self._commit_editor))
+        self._editor_vars["input_from_clipboard"] = ic
+        Label(self.editor,
+              text="　配合「逐行复制」：每轮先复制表格当前行，到搜索框这步勾此项，就会把该行内容粘进搜索框；不改写剪贴板，后面仍可粘贴查询结果。",
+              wraplength=540, justify=LEFT, font=("Microsoft YaHei", 8), fg="#7f8c8d").pack(
+            padx=16, pady=0, anchor=W)
         clear = BooleanVar(value=bool(step.get("clear_first", True) and not step.get("append_prev", False)))
         self._row("输入前先清空：", lambda p: ttk.Checkbutton(
             p, variable=clear,
@@ -1264,6 +1275,8 @@ class App:
             # 同步旧字段，便于老版本任务文件/排查包识别
             step["double_click"] = step["click_action"] == "double_click"
             step["text"] = self._editor_vars["text"].get()
+            if "input_from_clipboard" in self._editor_vars:
+                step["input_from_clipboard"] = bool(self._editor_vars["input_from_clipboard"].get())
             step["clear_first"] = bool(self._editor_vars["clear_first"].get())
             step["file_path"] = self._editor_vars["file_path"].get().strip()
             step["upload_all"] = bool(self._editor_vars["upload_all"].get())

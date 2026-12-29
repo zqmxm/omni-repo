@@ -100,6 +100,7 @@ COMMON_DEFAULTS = {
     "recorded_trace": [],       # 本步对应的原始键鼠明细（毫秒时间线，便于完全复原）
     "copied_text": "",          # 复制快捷键附带读到的剪贴板文本（仅作核对，回放不自动写剪贴板）
     "text": "",                 # 输入内容
+    "input_from_clipboard": False,  # 输入内容取本步之前最近一次复制的文本（不改写剪贴板）
     "clear_first": True,        # 输入前是否先清空
     "file_path": "",            # 上传文件夹（兼容旧任务里的单个文件路径）
     "upload_all": False,        # 一次上传文件夹内全部文件（不勾则每轮按顺序传 1 个）
@@ -163,7 +164,9 @@ def step_summary(step: dict) -> str:
         nums = sorted(int(k) for k in loops_pos if str(k).isdigit())
         if nums:
             parts.append(f"多轮位置:第{','.join(str(n) for n in nums)}轮")
-    if step.get("text"):
+    if step.get("input_from_clipboard"):
+        parts.append("输入:最近复制内容")
+    elif step.get("text"):
         parts.append(f"输入:{str(step['text'])[:16]}")
     if step.get("file_path"):
         fp = Path(step["file_path"])
@@ -197,6 +200,7 @@ def has_action(step: dict) -> bool:
     """判断一个步骤是否配置了至少一个动作。"""
     return bool(
         step.get("template")
+        or step.get("input_from_clipboard")
         or step.get("text") or step.get("file_path")
         or step.get("key")
         or (step.get("seconds") and float(step.get("seconds", 0) or 0) > 0)
