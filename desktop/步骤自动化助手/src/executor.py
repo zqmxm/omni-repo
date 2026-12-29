@@ -1308,6 +1308,111 @@ class Executor:
         return {"score": float(score), "scale": sx, "left": left, "top": top,
                 "nw": nw, "nh": nh, "cx": ex, "cy": ey, "anchor_match": True}
 
+    def _dynamic_content_candidate(self, step: dict, tpl_img: np.ndarray,
+                                   ctx_img: np.ndarray | None, pad: int,
+                                   rx: float, ry: float, screen_bgr: np.ndarray,
+                                   sw: int, sh: int, confidence: float,
+                                   checked: list) -> tuple[dict, dict] | None:
+        """模板含「逐轮变化的数据文字」时，按同场景录制落点严格放行。
+
+        录制框选常落在列表行里的站点名/编号/金额上，多轮运行时搜索词变化后
+        这些文字必然不同：模板分、周围外圈相关性一起下降，识图复核会拦下，
+        但页面结构（工具栏、表格列、行高、窗口位置）其实完全没变，正确动作
+        仍是点同一位置。仅在以下证据全部成立时放行，不会盲点：
+          1) 已有候选在录制落点附近且模板分不低（说明找对了区域）；
+          2) 当前画面与录制完整帧属于同一窗口/页面（顶部、左侧、整体边缘结构）；
+          3) 录制落点周围的「结构」一致（大尺度模糊抹掉文字后比相关性），
+             且颜色差很小（排除弹窗/遮罩/新页面覆盖）。
+        放行后点击坐标严格取录制落点换算值，不采用候选位置。
+        """
+        ap = self._recorded_anchor_point(step)
+        if ap is None or ctx_img is None or not checked:
+            return None
+        cx, cy, iw, ih = ap
+        sx, sy = sw / iw, sh / ih
+        ex, ey = cx * sx, cy * sy
+        th, tw = tpl_img.shape[:2]
+        nw = max(12, int(round(tw * sx)))
+        nh = max(12, int(round(th * sy)))
+        left = int(round(ex - nw * rx))
+        top = int(round(ey - nh * ry))
+        if left < 0 or top < 0 or left + nw > sw or top + nh > sh:
+            return None
+
+        # 证据 1：候选确实在录制落点附近，且仍有可辨识的相似度
+        near, best_tpl = False, 0.0
+        for c, v in checked:
+            px = c["left"] + c["nw"] * rx
+            py = c["top"] + c["nh"] * ry
+            best_tpl = max(best_tpl, float(v.get("tpl_score") or 0))
+            if math.hypot(px - ex, py - ey) <= max(60.0, 0.6 * max(tw, th)):
+                near = True
+        if not near or best_tpl < min(confidence, 0.62):
+            return None
+
+        # 证据 2：与录制完整画面做同场景结构比对
+        top_corr = left_corr = edge_corr = None
+        try:
+            cap_rel = str(step.get("capture_full") or Path(str(step.get("template", ""))).with_name(
+                Path(str(step.get("template", ""))).stem + ".full.png"))
+            cap = self.resolve_template(cap_rel)
+            if cap.exists():
+                ref = _imread_unicode(cap)
+                if ref is not None:
+                    ref = cv2.resize(ref, (sw, sh), interpolation=cv2.INTER_AREA)
+                    band_h = max(24, int(sh * 0.20))
+                    band_w = max(24, int(sw * 0.20))
+                    top_corr = _corr(cv2.resize(ref[:band_h], (160, 60)),
+                                     cv2.resize(screen_bgr[:band_h], (160, 60)))
+                    left_corr = _corr(cv2.resize(ref[:, :band_w], (60, 160)),
+                                      cv2.resize(screen_bgr[:, :band_w], (60, 160)))
+                    r_small = cv2.resize(ref, (160, 100), interpolation=cv2.INTER_AREA)
+                    s_small = cv2.resize(screen_bgr, (160, 100), interpolation=cv2.INTER_AREA)
+                    edge_corr = _corr(cv2.Canny(cv2.cvtColor(r_small, cv2.COLOR_BGR2GRAY), 50, 150),
+                                      cv2.Canny(cv2.cvtColor(s_small, cv2.COLOR_BGR2GRAY), 50, 150))
+        except Exception:
+            pass
+        scene_ok = (edge_corr is not None and edge_corr >= 0.70
+                    and ((top_corr is not None and top_corr >= 0.70)
+                         or (left_corr is not None and left_corr >= 0.70)))
+        if not scene_ok:
+            return None
+
+        # 证据 3：落点周围结构一致（抹掉文字差异），且未被新窗口/遮罩覆盖
+        pad_s = int(round(pad * sx))
+        cw, ch = nw + 2 * pad_s, nh + 2 * pad_s
+        ctx_scaled = cv2.resize(ctx_img, (cw, ch),
+                                interpolation=cv2.INTER_AREA if sx < 1 else cv2.INTER_CUBIC)
+        cur_ctx = _safe_crop(screen_bgr, left - pad_s, top - pad_s, cw, ch)
+        blur_s = 21
+        b_ref = cv2.GaussianBlur(ctx_scaled, (blur_s, blur_s), 0)
+        b_cur = cv2.GaussianBlur(cur_ctx, (blur_s, blur_s), 0)
+        struct_corr = _corr(b_cur, b_ref)
+        struct_diff = float(np.mean(np.abs(b_cur.astype(np.float32) - b_ref.astype(np.float32))))
+        if struct_corr is None or struct_corr < 0.75 or struct_diff > 14.0:
+            return None
+
+        cand = {"score": round(best_tpl, 4), "scale": sx, "left": left, "top": top,
+                "nw": nw, "nh": nh, "cx": ex, "cy": ey, "dynamic_content": True}
+        v = {
+            "passed": True, "dynamic_content": True, "core_match": False,
+            "uniform_tint": False, "tpl_score": round(best_tpl, 4),
+            "ctx_score": None if struct_corr is None else round(struct_corr, 4),
+            "ring_score": None if edge_corr is None else round(edge_corr, 4),
+            "ring_bad": None, "comp_bad": None, "anchor_score": None,
+            "orb_score": None, "combined": round(0.35 * best_tpl + 0.35 * struct_corr
+                                                 + 0.30 * (edge_corr or 0.0), 4),
+            "top_corr": None if top_corr is None else round(top_corr, 4),
+            "left_corr": None if left_corr is None else round(left_corr, 4),
+            "edge_corr": None if edge_corr is None else round(edge_corr, 4),
+            "struct_corr": None if struct_corr is None else round(struct_corr, 4),
+            "struct_diff": round(struct_diff, 2),
+            "reason": (f"模板含逐轮变化的数据文字；同场景结构一致（顶部{top_corr:.2f}/"
+                       f"左侧{left_corr:.2f}/边缘{edge_corr:.2f}）、落点周围结构{struct_corr:.2f}，"
+                       f"按录制落点放行"),
+        }
+        return cand, v
+
     def _flat_anchor_check(self, step: dict, tpl_img: np.ndarray,
                            rx: float, ry: float, screen_bgr: np.ndarray,
                            sw: int, sh: int) -> tuple[dict, dict]:
@@ -1601,6 +1706,20 @@ class Executor:
                         checked.append(tm)
                         hover_note = "（悬停提示气泡未复现·中心核心匹配放行）"
                         self._log("INFO", f"第 {idx} 步 · {hover_note}：{tm[1]['reason']}")
+                if not passed and roi is not None and not flat_anchor and verify_enabled:
+                    # 模板恰好框在逐轮变化的数据文字上（站点名/编号/金额等）：
+                    # 文字变了会拉低模板与外圈分数，但页面结构没变，仍应按录制落点执行。
+                    dc = self._dynamic_content_candidate(
+                        step, tpl_img, ctx_img, pad, rx, ry, screen_bgr,
+                        sw, sh, confidence, checked)
+                    if dc is not None:
+                        passed.append(dc)
+                        checked.append(dc)
+                        hover_note = "（模板内容随轮变化·同场景录制落点放行）"
+                        self._log("INFO", f"第 {idx} 步 · {hover_note}：{dc[1]['reason']}")
+                        self._event("dynamic_content_anchor_pass",
+                                    f"第 {idx} 步 · {dc[1]['reason']}",
+                                    extra={"step": idx, "loop": self.loop_i, "verify": dc[1]})
                 if passed:
                     cand, v = max(passed, key=lambda item: item[1]["combined"])
                     scale, score = cand["scale"], cand["score"]
@@ -1616,9 +1735,10 @@ class Executor:
                         if rx >= 0.95 and left + nw >= sw - 4:
                             px = left + nw - max(6.0, nw * 0.25)
                     core_tag = ("（纯色空白按录制落点定位）" if flat_anchor else
+                                ("（模板内容随轮变化·同场景录制落点放行）" if v.get("dynamic_content") else
                                 ("（悬停提示气泡未复现·中心核心放行）" if v.get("tooltip_miss") else
                                  ("（抗悬停核心匹配）" if cand.get("core_match") else
-                                  ("（低信息模板·录制落点兜底复核）" if cand.get("anchor_match") else ""))))
+                                  ("（低信息模板·录制落点兜底复核）" if cand.get("anchor_match") else "")))))
                     self._log("DEBUG",
                               f"第 {idx} 步 · 第 {attempt} 次识图复核通过{core_tag}{hover_note}：候选 {len(checked)} 个，"
                               f"模板相似度={score:.3f}，周围上下文={v['ctx_score']}，紧邻外圈={v['ring_score']}，"

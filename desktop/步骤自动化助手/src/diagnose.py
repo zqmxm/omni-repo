@@ -38,7 +38,7 @@ IMPORTANT_KINDS = {
     "paste_row_menu_converted", "paste_row_move", "row_menu_popup",
     "auto_clipboard_input_learned", "auto_clipboard_input",
     "auto_skip_enabled", "auto_failure_choice", "ui_auto_skip_change",
-    "sheet_auto_scroll", "row_height_detect_fail",
+    "sheet_auto_scroll", "row_height_detect_fail", "dynamic_content_anchor_pass",
 }
 
 
@@ -216,6 +216,29 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                 "cause": "运行按钮的回调在进入执行前就失败或被拦截，通常是步骤编辑区有未提交内容/按钮状态未刷新导致的界面异常。",
                 "evidence": f"最后一次点击运行：{last_click['time']} {last_click['detail'][:200]}；之后没有任何 run_start/step_start 事件。",
                 "advice": "① 先点「💾 保存并下一步」或空白处提交当前编辑；② 关掉软件重开再运行；③ 仍不行把本包发来查具体异常。",
+            }
+
+    # ---- 1.5 模板框在逐轮变化的数据文字上（站点名/编号/金额）----
+    if fail is not None and "识图复核未通过" in fail["detail"]:
+        sc0 = _scores(fail["detail"])
+        clip_changes = [e for e in seg if e.get("kind") == "auto_clipboard_input"]
+        dyn_ok = [e for e in seg if e.get("kind") == "dynamic_content_anchor_pass"]
+        if (clip_changes and sc0["tpl"] is not None and 0.60 <= sc0["tpl"] <= 0.95
+                and sc0["ctx"] is not None and 0.30 <= sc0["ctx"] <= 0.65
+                and not dyn_ok):
+            return {
+                "tag": "模板含逐轮变化文字（旧版误拦）", "level": "ERROR",
+                "title": f"{_locate_text(fail)} 框选模板是列表里会随轮次变化的文字，被识图复核拦下",
+                "cause": ("多轮运行按名称逐行搜索时，列表行里的站点名/编号/金额每轮都不同；"
+                          "录制时框选的那一小块恰好是这些文字，换词后模板分、上下文与紧邻外圈一起下降，"
+                          "但页面结构（工具栏、列宽、行高、窗口位置）其实没变，正确动作仍是点同一落点。"),
+                "evidence": (f"模板 {sc0['tpl']} / 上下文 {sc0['ctx']} / 外圈 {sc0['ring']} / 落点 {sc0['anchor']}；"
+                             f"本轮已自动改用最近复制的内容作为搜索词 {len(clip_changes)} 次；\n"
+                             f"{fail['detail'][:400]}"),
+                "advice": ("① 升级到 v0.0.60 及以上：新增「同场景·录制落点」严格兜底，"
+                           "只有同页面结构 + 落点周围结构一致时才按录制落点放行，不会盲点；"
+                           "② 或把该步重新框选到不会随内容变化的固定元素（如列标题、按钮边框）；"
+                           "③ 临时应急可取消该步「识图复核」用录制落点直接定位。"),
             }
 
     # ---- 2. 识图复核误拦（悬停/按钮态变色）----
