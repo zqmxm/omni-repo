@@ -466,6 +466,92 @@ class Executor:
                             extra={"step": j, "copy_menu_step": copy_menu_idx,
                                    "recorded_text": txt})
 
+    def _sheet_row_height(self, screen_bgr: np.ndarray,
+                          anchor_xy: tuple[float, float],
+                          sx: float, sy: float) -> float | None:
+        """从表格空白列的水平网格线周期推算当前行高（单位：当前屏幕像素）。
+
+        Shift+F10 的键盘菜单位置与鼠标右键菜单不一致，需改用真实鼠标右键；
+        逐行下移时只要知道行高，就能把录制落点按轮次平移到目标格再右键。
+        结果按屏幕尺寸缓存，检测不到可靠网格时返回 None。
+        """
+        if not hasattr(self, "_row_height_cache"):
+            self._row_height_cache = {}
+        key = (screen_bgr.shape[1], screen_bgr.shape[0], round(sx, 3), round(sy, 3))
+        if key in self._row_height_cache:
+            return self._row_height_cache[key]
+        h, w = screen_bgr.shape[:2]
+        ex, ey = anchor_xy
+        # 取目标列左侧的空白列带（避开数据文字与右键菜单），用中位灰度提取水平网格线
+        x0 = max(0, int(ex - 650 * sx))
+        x1 = min(w, max(x0 + 60, int(ex - 350 * sx)))
+        y0 = max(0, int(ey - 280 * sy))
+        y1 = min(h, int(ey + 480 * sy))
+        if x1 - x0 < 40 or y1 - y0 < 120:
+            return None
+        band = screen_bgr[y0:y1, x0:x1]
+        prof = np.median(band.mean(axis=2), axis=1).astype(float)
+        dips = [i for i in range(2, len(prof) - 2)
+                if prof[i] < prof[i - 1] - 3 and prof[i] < prof[i + 1] - 3 and prof[i] < 248]
+        lines: list[int] = []
+        for d in dips:
+            if not lines or d - lines[-1] > 4:
+                lines.append(d)
+        lo, hi = 20 * sy, 160 * sy
+        diffs = [lines[j + 1] - lines[j] for j in range(len(lines) - 1)
+                 if lo <= lines[j + 1] - lines[j] <= hi]
+        val = None
+        if len(diffs) >= 3:
+            # 取出现最集中的周期（允许 ±2px 抖动），排除偶发文字/分隔线干扰
+            buckets: dict[int, list[int]] = {}
+            for d in diffs:
+                b = int(round(d / 4.0) * 4)
+                buckets.setdefault(b, []).append(d)
+            best_b = max(buckets, key=lambda b: len(buckets[b]))
+            val = float(np.median(buckets[best_b])) / sy
+            # 若部分网格线漏检导致周期翻倍（如 160=2 行），折半校正
+            for _ in range(3):
+                if val >= 36 and sum(1 for d in diffs if abs(d / sy - 2 * val) <= 6) >= 2:
+                    val /= 2.0
+                else:
+                    break
+            if val < 16 or val > 200:
+                val = None
+        self._row_height_cache[key] = val
+        return val
+
+    def _shifted_cell_click(self, step: dict, idx: int, shift_y: float,
+                            right_click: bool) -> StepResult:
+        """按表格行高把录制落点平移到本轮目标格，再做真实鼠标左键/右键单击。"""
+        ap = self._recorded_anchor_point(step)
+        if ap is None:
+            return StepResult(False, "录制落点缺失，无法按行高定位目标格", need_choice=True)
+        cx, cy, iw, ih = ap
+        sw, sh = pyautogui.size()
+        sx, sy = sw / iw, sh / ih
+        ex, ey = cx * sx, cy * sy
+        tx, ty = ex, ey + shift_y
+        if tx < 4 or ty < 4 or tx >= sw - 4 or ty >= sh - 4:
+            return StepResult(False, f"按行高推算的目标格坐标 ({tx:.0f},{ty:.0f}) 超出屏幕",
+                              need_choice=True)
+        # 先移动到目标格再点击，复现录制时的悬停状态，确保右键菜单位置与录制一致
+        pyautogui.moveTo(int(round(tx)), int(round(ty)), duration=0.12)
+        time.sleep(0.18)
+        if right_click:
+            pyautogui.click(int(round(tx)), int(round(ty)), button="right")
+            action = "鼠标右键单击"
+        else:
+            pyautogui.click(int(round(tx)), int(round(ty)))
+            action = "鼠标左键单击"
+        msg = (f"{action}本轮目标格 ({int(round(tx))},{int(round(ty))})"
+               f"（录制落点 ({int(round(ex))},{int(round(ey))})，第 {self.loop_i} 轮平移 {shift_y:.0f}px）")
+        self._log("INFO", f"第 {idx} 步 · {msg}")
+        self._event("row_menu_cell_click", f"第 {idx} 步 · {msg}",
+                    extra={"step": idx, "loop": self.loop_i, "xy": [int(round(tx)), int(round(ty))],
+                           "recorded_xy": [int(round(ex)), int(round(ey))],
+                           "shift_y": round(shift_y, 1), "right_click": right_click})
+        return StepResult(True, msg)
+
     def run(self, task: dict, loops: int = 1) -> dict:
         """执行整个任务，返回统计。loops<=0 表示无限循环，直到用户点「停止」。"""
         stats = {"loops": 0, "steps": 0, "ok": 0, "failed": 0, "skipped": 0}
@@ -489,12 +575,12 @@ class Executor:
             self._log("WARN", msg)
             self._event("paste_row_warning", msg,
                         extra={"paste_steps": paste_idxs, "kept": paste_idxs[0]})
-        # 兼容录制的「右键菜单 + 点菜单复制/匹配目标格式粘贴」流程（v0.0.53）：
-        # 用户录制的是「左键选单元格 → 右键 → 点菜单『复制』/『粘贴选项-匹配目标格式』」。
-        # 旧版跳过菜单步并改发 Ctrl+V/C，会丢失「匹配目标格式」等原操作，且 WPS 普通
-        # Ctrl+V 会把长编码粘成科学计数法。现改为保留第 i+1 步菜单项原样执行，
-        # 只在弹出菜单之前完成「左键选中起始格 → 按轮次下移 → Shift+F10 弹菜单」，
-        # 避免右键菜单吃掉 ↓ 键导致每轮都落在同一格。
+        # 兼容录制的「右键菜单 + 点菜单复制/匹配目标格式粘贴」流程（v0.0.54）：
+        # 用户录制的是「左键选单元格 → 鼠标右键 → 点菜单『复制』/『粘贴选项-匹配目标格式』」。
+        # 旧版跳过菜单步改发 Ctrl+V/C 会丢「匹配目标格式」；v0.0.53 改用 Shift+F10 弹菜单，
+        # 但键盘菜单比鼠标右键菜单横向偏移约 180px 且高亮态不同，菜单项模板无法匹配。
+        # 现改为按表格行高把鼠标移到目标格，做真实鼠标右键单击：菜单位置与录制完全一致，
+        # 同时第 1 轮起每轮点击的目标行自动下移，完整保留录制的复制/匹配目标格式方式。
         self._menu_row_converted: dict[int, dict] = {}
         self._skip_steps: set[int] = set()
         self._last_copied_text = ""
@@ -519,8 +605,6 @@ class Executor:
             src_step = steps[src_i - 1]
             stride = int(src_step.get("paste_row_stride", 1) or 1)
             conv = dict(s)
-            conv["click_action"] = "left_click"
-            conv["double_click"] = False
             conv["_menu_row_mode"] = row_mode
             conv["_menu_row_stride"] = stride
             conv["copy_row_auto"] = False
@@ -530,12 +614,13 @@ class Executor:
                 prev = dict(src_step)
                 prev["copy_row_auto"] = False
                 prev["paste_row_auto"] = False
+                prev["_menu_row_shift"] = stride
                 self._menu_row_converted[src_i] = prev
             if row_mode == "copy":
                 self._row_copy_menu_steps.add(i + 1)
             verb = "逐行复制" if row_mode == "copy" else "逐行粘贴"
             msg = (f"第 {i} 步与第 {i+1} 步为录制的右键菜单操作（{verb}）；"
-                   f"已改为「左键选中起始格 → 按轮次下移 → Shift+F10 弹出当前格菜单」，"
+                   f"已改为「按表格行高把鼠标移到本轮目标格 → 鼠标右键单击弹菜单」，"
                    f"第 {i+1} 步菜单项照常执行，完整保留录制的复制/匹配目标格式粘贴方式")
             self._log("INFO", msg)
             self._event("paste_row_menu_converted", msg,
@@ -625,12 +710,31 @@ class Executor:
         done = []
         upload_handled = False
         row_mode = "copy" if step.get("copy_row_auto") else ("paste" if step.get("paste_row_auto") else "")
-        # 录制的「右键菜单 + 点菜单复制/匹配目标格式粘贴」：本步已转换为左键选中起始格，
-        # 在弹出菜单之前先按轮次下移，再用 Shift+F10 弹出当前选中格的右键菜单，
+        # 录制的「右键菜单 + 点菜单复制/匹配目标格式粘贴」：按表格行高把鼠标移到
+        # 本轮目标格后做真实鼠标右键单击，使菜单位置/高亮态与录制完全一致，
         # 下一步的菜单项照常识图点击，完整保留录制的粘贴格式与复制方式。
         menu_row_mode = str(step.get("_menu_row_mode", "") or "")
+        menu_row_shift = int(step.get("_menu_row_shift", 0) or 0)
         if menu_row_mode:
             row_mode = ""
+        shift_y = 0.0
+        if (menu_row_mode or menu_row_shift) and self.loop_i > 1:
+            stride = int(step.get("_menu_row_stride", menu_row_shift) or 1)
+            shift_rows = (self.loop_i - 1) * stride
+            ap = self._recorded_anchor_point(step)
+            if ap is not None:
+                sx, sy = pyautogui.size()[0] / ap[2], pyautogui.size()[1] / ap[3]
+                shot0 = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                row_h = self._sheet_row_height(shot0, (ap[0] * sx, ap[1] * sy), sx, sy)
+                if row_h is not None:
+                    shift_y = shift_rows * row_h
+                    self._log("INFO", f"第 {idx} 步 · 表格行高={row_h:.1f}px，"
+                                      f"第 {self.loop_i} 轮按 {shift_rows} 行平移 {shift_y:.0f}px 到目标格")
+                else:
+                    self._log("WARN", f"第 {idx} 步 · 未能从表格网格线识别行高，"
+                                      f"本轮流用录制原格（如需逐行请改用「左键单击起始格 + 逐行粘贴/复制」）")
+                    self._event("row_height_detect_fail", f"第 {idx} 步 · 未能识别表格行高",
+                                extra={"step": idx, "loop": self.loop_i})
         # 右键单击会弹出菜单：菜单弹出后按 ↓ 移动的是菜单项而非单元格，
         # 而在点击前按 ↓ 又可能落到上一个步骤所在的窗口。此类步骤不自动下移/补按键，
         # 明确提示改成「左键单击目标单元格 + 勾逐行粘贴 + 按键留空自动 Ctrl+V」。
@@ -646,11 +750,24 @@ class Executor:
         try:
             # 1) 鼠标移动到粘贴截图框选的位置并执行所选动作
             if str(step.get("template", "")).strip():
-                r = self._click_image(step, idx=idx)
+                if shift_y > 0.5:
+                    r = self._shifted_cell_click(
+                        step, idx, shift_y, right_click=(get_click_action(step) == "right_click"))
+                else:
+                    r = self._click_image(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 鼠标动作：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
+                if idx in self._row_copy_menu_steps:
+                    try:
+                        import pyperclip
+                        copied = pyperclip.paste()
+                        if copied:
+                            self._last_copied_text = copied
+                            self._log("INFO", f"第 {idx} 步 · 菜单复制内容：{copied[:60]!r}")
+                    except Exception:
+                        pass
                 # 鼠标点击上传按钮后弹出的「选择文件」窗口：自动接入本步配置的文件夹
                 if str(step.get("file_path", "")).strip():
                     dlg = _wait_file_dialog(1.5)
@@ -679,21 +796,8 @@ class Executor:
                 done.append(r.message)
 
             # 3.5) 按循环次数自动下移行（逐行复制/逐行粘贴：第 1 轮起始行，第 2 轮下移 1 行…）
-            if menu_row_mode:
-                mv_step = dict(step, paste_row_stride=step.get("_menu_row_stride", 1))
-                r = self._move_down_rows(mv_step, idx=idx, mode=menu_row_mode)
-                self._log("DEBUG", f"第 {idx} 步 · 菜单前逐行下移：{r.message}")
-                if not r.ok:
-                    return r
-                done.append(r.message)
-                time.sleep(0.25)
-                pyautogui.hotkey("shift", "f10")
-                time.sleep(0.65)
-                popup_note = "按 Shift+F10 弹出当前选中格的右键菜单，下一步点击原录制的菜单项"
-                self._event("row_menu_popup", f"第 {idx} 步 · {popup_note}",
-                            extra={"step": idx, "mode": menu_row_mode})
-                done.append(popup_note)
-            elif row_mode:
+            # 菜单组已通过真实鼠标右键完成定位，不再按 ↓ 或 Shift+F10
+            if row_mode:
                 r = self._move_down_rows(step, idx=idx, mode=row_mode)
                 self._log("DEBUG", f"第 {idx} 步 · 逐行下移：{r.message}")
                 if not r.ok:

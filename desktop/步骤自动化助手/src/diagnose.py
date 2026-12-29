@@ -274,6 +274,22 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                            "② 或重新框选，把图标/按钮边缘一起框进去（少带大片纯色背景）。"),
             }
 
+    # ---- 3.7 v0.0.53 Shift+F10 菜单位置偏移 ----
+    popup = next((e for e in reversed(seg) if e.get("kind") == "row_menu_popup"), None)
+    if fail is not None and popup is not None:
+        pstep, fstep = popup.get("_step"), fail.get("_step")
+        if pstep is not None and fstep == pstep + 1:
+            return {
+                "tag": "键盘菜单位置偏移（v0.0.53 旧版）", "level": "ERROR",
+                "title": f"{_locate_text(fail)} 右键菜单位置与录制时不一致，菜单项模板找不到",
+                "cause": ("v0.0.53 用 Shift+F10 弹出键盘菜单，其横向位置比录制时的鼠标右键菜单偏移约 180 像素、"
+                          "高亮态也不同，紧随其后的「复制 / 匹配目标格式」菜单项模板按录制落点找不到。"),
+                "evidence": f"菜单弹出事件：{popup['detail'][:200]}\n首次失败：{fail['detail'][:400]}",
+                "advice": ("① 升级到 v0.0.54 及以上：软件改为「按表格行高把鼠标移到本轮目标格 → 真实鼠标右键单击」，"
+                           "菜单位置与录制完全一致，完整保留匹配目标格式；"
+                           "② 无需重新录制，也无需手动改第 3/4 步配置。"),
+            }
+
     # ---- 4. 场景漂移 / 被其他窗口遮挡 ----
     drift = next((e for e in seg if e.get("kind") == "scene_drift"), None)
     if fail is not None and (drift is not None or "画面整体比对" in fail["detail"]
@@ -466,7 +482,7 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                       "每轮都点同一个起始格、不会自动下移，运行统计仍显示成功但结果不对。"),
             "evidence": row_warn["detail"][:300],
             "advice": ("① v0.0.53 及以上已自动保留录制的右键菜单「复制 / 匹配目标格式」操作："
-                       "在弹出菜单之前先按轮次下移，再用 Shift+F10 弹出当前格菜单，不会丢失粘贴格式；"
+                       "按表格行高把鼠标移到本轮目标格后做真实鼠标右键单击，不会丢失粘贴格式；"
                        "② 逐行复制的起始行文字若在后面被填进搜索框，第 2 轮起会自动改用最近复制的内容，无需手动勾选；"
                        "③ 手动配置时也可把该步改为「左键单击起始单元格」+ 勾「逐行粘贴/复制」+ 按键留空，并删除菜单点击步骤。"),
         }
@@ -483,7 +499,7 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                       "虽然逐行下移生效，但粘贴格式与录制原操作不同（WPS 长编码可能被粘成科学计数法），"
                       "且逐行复制的文字若未用于搜索，第 2 轮仍搜回第一行。"),
             "evidence": old_skip["detail"][:300],
-            "advice": "升级到 v0.0.53 及以上：保留原菜单点击，先在起始格按轮次下移再用 Shift+F10 弹菜单；逐行复制的起始行文字会自动用于后续搜索。",
+            "advice": "升级到 v0.0.54 及以上：保留原菜单点击，按表格行高把鼠标移到本轮目标格再右键单击弹菜单；逐行复制的起始行文字会自动用于后续搜索。",
         }
 
     end = ctx["run_end"]
