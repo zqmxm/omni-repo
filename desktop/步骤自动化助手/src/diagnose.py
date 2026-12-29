@@ -343,6 +343,33 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                        "绝不凭空扣行；② 无需重新录制，也无需改表格或步骤配置。"),
         }
 
+    # ---- 3.8.5 v0.0.62 复制虚线框被误认成活动单元格：前几轮重复复制上一行 ----
+    navs = [e for e in seg if e.get("kind") == "sheet_keyboard_nav"]
+    if len(navs) >= 2:
+        pts = []
+        for e in navs:
+            ex = e.get("extra") or {}
+            xy = ex.get("active_xy") or []
+            if len(xy) == 2:
+                pts.append((int(ex.get("loop") or 0), float(xy[1]),
+                            float(ex.get("row_h") or 80), int(ex.get("shift_rows") or 0)))
+        stuck_nav = sum(1 for a, b in zip(pts, pts[1:])
+                        if b[0] == a[0] + 1 and b[3] > a[3]
+                        and abs(b[1] - a[1]) <= 0.75 * b[2])
+        if stuck_nav >= 1:
+            return {
+                "tag": "复制虚线框被误认成活动单元格，前几轮重复复制同一行（v0.0.62）",
+                "level": "ERROR",
+                "title": "键盘导航后落点仍停在旧复制框，连续重复复制同一行",
+                "cause": ("上一轮复制后 Excel 会留下绿色复制虚线框，与新选中格边框同色；"
+                          "旧版只取最上方的第一对边框作为活动单元格，把旧复制框当成新目标，"
+                          "于是第 2 轮重复复制 B1、第 3 轮点错行，等虚线框消失后才恢复正常。"),
+                "evidence": "；".join(f"第 {lp} 轮目标第 {sr + 1} 行，实测中心 y={y:.0f}（行高 {rh:.0f}）"
+                                     for lp, y, rh, sr in pts[:5]),
+                "advice": ("① 升级到 v0.0.63 及以上：收集全部同色边框对，按本轮目标行就近选择活动单元格；"
+                           "② 无需重新录制，也无需改动步骤或表格。"),
+            }
+
     # ---- 3.9 v0.0.61 滚动到底被夹死：连续多轮点同一格、反复复制同一个名称 ----
     clicks = [e for e in seg if e.get("kind") == "row_menu_cell_click"
               and (e.get("extra") or {}).get("shift_y", 0) > 0]
@@ -368,6 +395,25 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                 "advice": ("① 升级到 v0.0.62 及以上：改为键盘精确导航（Ctrl+Home → 右到录制列 → ↓到目标行），"
                            "再识别活动单元格边框中心做真实右键，行数由表格编辑器保证，不再受滚轮/安全底夹死；"
                            "② 无需重新录制，也无需改表格或步骤配置。"),
+            }
+
+    # ---- 3.11 任务栏图标运行态外圈变化被误拦（v0.0.62 及更早）----
+    if fail is not None and "紧邻外圈不一致" in fail["detail"]:
+        sc = _scores(fail["detail"])
+        ym = re.search(r"\((\d+)\s*,\s*(\d+)\)", fail["detail"])
+        taskbar_y = bool(ym and int(ym.group(2)) >= 1550)
+        if (taskbar_y and (sc["tpl"] or 0) >= 0.72 and (sc["ctx"] or 0) >= 0.65
+                and (sc["ring"] or 0) >= 0.55):
+            return {
+                "tag": "任务栏图标运行态变化被误拦（v0.0.62 及更早）",
+                "level": "ERROR",
+                "title": f"{_locate_text(fail)} 任务栏图标核心已匹配，却因外圈状态条变化被拦截",
+                "cause": ("任务栏图标在「已运行/未运行」之间切换时，底部状态条与相邻图标变化"
+                          "会让紧邻外圈坏点升到 0.32~0.35，超过默认 10% 阈值；图标本身与上下文高度一致。"),
+                "evidence": (f"模板 {sc['tpl']} / 上下文 {sc['ctx']} / 外圈 {sc['ring']} / 落点 {sc['anchor']}；"
+                             + fail["detail"][:350]),
+                "advice": ("① 升级到 v0.0.63 及以上：任务栏区域高核心分+上下文一致时自动补偿运行态外圈；"
+                           "② 若暂不升级，可先把目标程序窗口打开/固定在任务栏原位再运行。"),
             }
 
     # ---- 4. 场景漂移 / 被其他窗口遮挡 ----

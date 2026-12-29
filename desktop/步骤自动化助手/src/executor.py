@@ -601,11 +601,18 @@ class Executor:
 
     @staticmethod
     def _active_cell_y(screen_bgr: np.ndarray, ex: float, ey: float,
-                       row_h: float) -> tuple[float, float] | None:
-        """识别当前选中/复制单元格的上下边框，返回中心 y 与实测行高。
+                       row_h: float, expected_y: float | None = None
+                       ) -> tuple[float, float] | None:
+        """识别当前活动单元格的上下边框，返回中心 y 与实测行高。
 
         键盘精确导航后用本函数找到活动单元格中心，再在该处真实右键单击，
         使右键菜单位置与录制一致，且不受表格是否已滚动影响。
+
+        真机实测（v0.0.62）：上一轮复制后 Excel 会留下绿色复制虚线框，
+        它与新选中格边框同色，若取「第一对」会把旧复制框误认为新活动格，
+        导致第 2 轮重复复制 B1、第 3 轮点错行。改为收集所有合法边框对，
+        按本轮目标行 expected_y 就近选择（无期望值时取最下方的一对，
+        因为 ↓ 导航的活动格总在旧复制框下方）。
         """
         h, w = screen_bgr.shape[:2]
         band_w = max(60, int(1.5 * row_h))
@@ -619,6 +626,7 @@ class Executor:
             (((b - r > 60) & (b - g > 20)).mean(axis=1), 0.45),
         )
         y_lo = max(0, int(ey - 3 * row_h))
+        pairs: list[tuple[float, float]] = []
         for prof, thresh in profiles:
             ys = [y for y in range(y_lo, h) if prof[y] > thresh]
             clusters: list[list[int]] = []
@@ -632,8 +640,12 @@ class Executor:
                 top, bot = bs[i][1], bs[i + 1][0]
                 ch = bot - top
                 if 0.55 * row_h <= ch <= 2.2 * row_h:
-                    return (top + bot) / 2.0, float(ch)
-        return None
+                    pairs.append(((top + bot) / 2.0, float(ch)))
+        if not pairs:
+            return None
+        if expected_y is None:
+            return max(pairs, key=lambda p: p[0])
+        return min(pairs, key=lambda p: (abs(p[0] - expected_y), -p[0]))
 
     def _shifted_cell_click(self, step: dict, idx: int, shift_y: float,
                             right_click: bool, shift_rows: int = 0,
@@ -695,7 +707,8 @@ class Executor:
                     pyautogui.press("down", presses=max(1, int(shift_rows)), interval=0.035)
                     time.sleep(0.22)
                     shot_after = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
-                    det = self._active_cell_y(shot_after, ex, ey, row_h)
+                    det = self._active_cell_y(shot_after, ex, ey, row_h,
+                                              expected_y=ey + shift_rows * row_h)
                     if det is not None:
                         active_y, _ = det
                         if ey - 4 * row_h <= active_y <= sh - max(40.0, 0.5 * row_h):
@@ -1231,7 +1244,7 @@ class Executor:
     def _find_template(self, tpl_path: Path, confidence: float, diag: list | None = None):
         """兼容旧接口：返回得分最高的 (cx, cy, scale, score) 或 None。"""
         screen = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
-        tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
+        tpl = _imread_unicode(tpl_path)
         if tpl is None:
             return None
         cands = self._find_candidates(tpl, screen, confidence, diag)
@@ -1318,9 +1331,28 @@ class Executor:
         uniform_tint = _uniform_tint_ok(
             ring_bad, ring_bad_max, ring_score, ring_min,
             ctx_ok, anchor_ok, tpl_score, score_min, comp_bad, side_bad, side_comp)
+        # 真机实测：任务栏图标在「已运行/未运行」之间切换时，底部状态条与相邻图标
+        # 会让紧邻外圈坏点升到 0.32~0.35，但图标本身(模板0.75~0.87)与上下文
+        # (0.69~0.72)高度一致。仅对任务栏区域、高核心分、外圈结构仍相似时放行，
+        # 避免把「切回 Excel/浏览器」这种系统级图标误判为失败导致全线跳过。
+        taskbar_tint = False
+        if (ring_bad is not None and ring_bad > ring_bad_max and not uniform_tint
+                and cand.get("top", 0) >= screen.shape[0] - 160
+                and ctx_ok and ctx_score is not None and ctx_score >= 0.65
+                and ring_score is not None and ring_score >= 0.55
+                and (ring_bad is None or ring_bad <= 0.42)
+                and ((tpl_score >= max(0.84, score_min))
+                     or (tpl_score >= max(0.72, score_min - 0.08)
+                         and anchor_score is not None and anchor_score >= 0.22))):
+            taskbar_tint = True
+        if taskbar_tint:
+            anchor_ok = True  # 任务栏状态条变化会拉低落点局部相关，核心图标与上下文已足够
         ring_ok = ring_score is None or (ring_score >= ring_min and (
-            ring_bad is None or ring_bad <= ring_bad_max or uniform_tint))
-        bad_for_score = (comp_bad if uniform_tint and comp_bad is not None else ring_bad) or 0.0
+            ring_bad is None or ring_bad <= ring_bad_max or uniform_tint or taskbar_tint))
+        if uniform_tint or taskbar_tint:
+            bad_for_score = comp_bad if comp_bad is not None else 0.0
+        else:
+            bad_for_score = ring_bad or 0.0
         if ctx is not None:
             combined = (0.35 * tpl_score
                         + 0.30 * (ctx_score if ctx_score is not None else tpl_score)
@@ -1338,10 +1370,13 @@ class Executor:
             reasons.append(f"落点局部不一致({anchor_score:.2f}<0.50)")
         if uniform_tint:
             reasons.append("外圈均匀色偏已补偿（同一按钮悬停/激活态配色变化）")
+        if taskbar_tint:
+            reasons.append("任务栏图标运行态外圈变化已补偿（高核心分+上下文一致）")
         return {
             "passed": tpl_score >= score_min and ctx_ok and ring_ok and anchor_ok,
             "core_match": core_match,
             "uniform_tint": uniform_tint,
+            "taskbar_tint": taskbar_tint,
             "tpl_score": round(tpl_score, 4),
             "ctx_score": None if ctx_score is None else round(ctx_score, 4),
             "ring_score": None if ring_score is None else round(ring_score, 4),
@@ -1752,7 +1787,7 @@ class Executor:
             self._event("action_click_fail", msg, extra={"template": rel})
             return StepResult(False, msg, need_choice=True)
 
-        tpl_img = cv2.imread(str(tpl))
+        tpl_img = _imread_unicode(tpl)
         if tpl_img is None:
             msg = f"图片模板无法读取（可能已损坏或格式不支持）：{tpl}"
             self._log("ERROR", f"第 {idx} 步 · {msg}")
@@ -1788,7 +1823,7 @@ class Executor:
 
         # 识图复核基准：框选区域 + 周围一圈上下文（旧任务无此文件时回退模板自身）
         ctx_path = tpl.with_name(tpl.stem + ".ctx.png")
-        ctx_img = cv2.imread(str(ctx_path), cv2.IMREAD_COLOR) if ctx_path.exists() else None
+        ctx_img = _imread_unicode(ctx_path) if ctx_path.exists() else None
         pad = context_pad((tw, th))
         roi = self._recorded_roi(step, sw, sh, tw, th)
         flat, flat_std, flat_edge = _flat_template_info(tpl_img)
@@ -2118,7 +2153,7 @@ class Executor:
                 cap_rel = str(step.get("capture_full") or Path(rel).with_name(Path(rel).stem + ".full.png"))
                 cap = self.resolve_template(cap_rel)
                 if cap.exists():
-                    ref = cv2.imread(str(cap))
+                    ref = _imread_unicode(cap)
                     if ref is not None:
                         size = (160, 100)
                         whole = float(_corr(cv2.resize(ref, size, interpolation=cv2.INTER_AREA),
