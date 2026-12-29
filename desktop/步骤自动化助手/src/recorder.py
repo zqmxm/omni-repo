@@ -665,7 +665,9 @@ def build_steps(
         nonlocal cur, has_cur, text_buf, text_start, text_frame
         if not text_buf:
             return
-        content = "".join(text_buf).strip()
+        # Ctrl+V 粘贴来的搜索词，回放时先清空旧词再粘贴，避免多轮累积
+        from_paste = any(str(item[1]) == "ctrl_v" for item in text_buf)
+        content = "".join(str(item[0]) for item in text_buf).strip()
         if content:
             # 清理按 backspace 产生的占位
             content = content.replace("\x08", "").strip()
@@ -674,7 +676,7 @@ def build_steps(
             if has_cur and cur.get("text"):
                 flush()
             cur["text"] = content
-            cur["clear_first"] = False
+            cur["clear_first"] = bool(from_paste)
             cur["recorded_t"] = round(text_start if text_start is not None else until_t, 3)
             has_cur = True
             if text_frame is not None and not cur.get("template"):
@@ -699,7 +701,7 @@ def build_steps(
             if has_cur:
                 flush()  # 文字独立成步，避免误并到前一个点击/上传步骤里
             flush_text(t)
-            text_buf.append(str(ev.get("text", "")))
+            text_buf.append((str(ev.get("text", "")), str(ev.get("source", ""))))
             text_start = text_start if text_start is not None else t
             if text_frame is None:
                 text_frame = ev.get("frame_index")
@@ -1468,6 +1470,16 @@ class ScreenRecorder:
         if vk == VK_V and self._ctrl_down:
             self._paste_time = t
             self._ime_seen_t = t
+            # Ctrl+V 粘贴时剪贴板往往没变化，且网页/办公软件的编辑框 UIA 常读不到文字；
+            # 必须在按下瞬间主动取剪贴板，否则「复制搜索词 → Ctrl+V」会整段丢失，
+            # 导致回放时搜索框为空、后续结果列表步骤全部对不上。
+            try:
+                pasted = (pyperclip.paste() or "").strip()
+            except Exception:
+                pasted = ""
+            if pasted and not _looks_like_file_copy(pasted):
+                self._clipboard_prev = pasted
+                self._append_text_event(pasted, "ctrl_v", t)
             return
         if vk == 0x43 and self._ctrl_down:  # Ctrl+C：稍后读取剪贴板核对复制内容
             self._pending_copy_t = t

@@ -36,7 +36,7 @@ from runlog import RunLogger, desktop_dir
 from recorder import ScreenRecorder, win32_window_rect
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.33"
+APP_TITLE = "步骤自动化助手 v1.2.34"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"

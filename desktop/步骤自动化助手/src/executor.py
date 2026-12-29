@@ -694,7 +694,9 @@ class Executor:
                             self._event("auto_failure_choice",
                                         f"第 {idx} 步失败，已按「步骤失败自动跳过」设置自动跳过并继续运行下一步",
                                         extra={"loop": loop_i, "step": idx, "choice": "skip",
-                                               "error": result.message}, level="WARN")
+                                               "error": result.message})
+                            self._log("WARN",
+                                      f"第 {idx} 步失败，已按「步骤失败自动跳过」设置自动跳过并继续运行下一步")
                         else:
                             choice = self.on_failure(idx, eff_step, result.message)
                         if choice == "skip":
