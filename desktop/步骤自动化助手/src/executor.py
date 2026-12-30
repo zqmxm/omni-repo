@@ -1762,12 +1762,18 @@ class Executor:
             anchor_score = _corr(screen_tpl[ay0:ay0 + ah, ax0:ax0 + aw],
                                  scaled[ay0:ay0 + ah, ax0:ax0 + aw])
 
+        menu_content_same = False
         if menu_relocated:
-            # v0.0.67：右键菜单在目标格靠近底部时会向上翻转并被顶到屏幕顶部，
-            # 菜单本身内容与录制完全一致，但菜单外的表格背景/行号已不同。
-            # 以「菜单项模板 + 紧邻菜单行外圈 + 落点局部」三项高一致把关，
-            # 仅放宽菜单外的上下文阈值，避免把真菜单项误拦成「纯色/周围环境不一致」。
-            score_min, ctx_min, ring_min, ring_bad_max, anchor_min = min(confidence, 0.65), 0.45, 0.62, 0.16, 0.58
+            # v0.0.67/0.0.68：右键菜单在目标格靠近底部时会向上翻转并被顶到屏幕顶部，
+            # 菜单本身内容与录制完全一致，但菜单外的表格背景/行号/功能区已完全不同。
+            # v0.0.68 起：菜单整体位移后，菜单外上下文分数可能低到 0.26~0.28，
+            # 只要「菜单项模板 + 紧邻菜单行外圈 + 落点局部」三项强一致，
+            # 即确认是同一菜单项并直接放行，不再被菜单外背景阈值误拦。
+            menu_content_same = (tpl_score >= 0.72
+                                 and ring_score is not None and ring_score >= 0.80
+                                 and ring_bad is not None and ring_bad <= 0.08
+                                 and anchor_score is not None and anchor_score >= 0.72)
+            score_min, ctx_min, ring_min, ring_bad_max, anchor_min = min(confidence, 0.65), 0.20, 0.62, 0.16, 0.58
         elif core_match:
             # 抗悬停核心匹配：录制模板含鼠标悬停高亮背景，回放时未悬停导致整块/上下文分数下降；
             # 核心图标相似度 + 录制锚点就近 + 落点局部一致共同把关，放宽整块背景门槛
@@ -1775,6 +1781,8 @@ class Executor:
         else:
             score_min, ctx_min, ring_min, ring_bad_max, anchor_min = confidence, 0.55, 0.55, 0.10, 0.50
         ctx_ok = ctx_score is None or ctx_score >= ctx_min
+        if menu_content_same:
+            ctx_ok = True  # 菜单本体三项强一致，菜单外背景变化不再作为硬门槛
         anchor_ok = anchor_score is None or anchor_score >= anchor_min
         # 紧邻外圈阈值 10%：正常循环里鼠标悬停高亮、窗口边缘、提示条会带来约 5% 轻微变化，
         # 而点到相邻图标/文字时坏点占比通常 >15%（实测相邻目标 17.7%），10% 既能放行轻微变化又能拦住误点。
@@ -1831,6 +1839,8 @@ class Executor:
             reasons.append(f"紧邻外圈不一致(相关{ring_score},差异占比{ring_bad})")
         if not anchor_ok:
             reasons.append(f"落点局部不一致({anchor_score:.2f}<0.50)")
+        if menu_content_same:
+            reasons.append("右键菜单上翻/顶部钳位，菜单本体三项强一致已放行")
         if uniform_tint:
             reasons.append("外圈均匀色偏已补偿（同一按钮悬停/激活态配色变化）")
         if taskbar_tint:
@@ -1843,6 +1853,7 @@ class Executor:
             "core_match": core_match,
             "uniform_tint": uniform_tint,
             "taskbar_tint": taskbar_tint,
+            "menu_content_same": menu_content_same,
             "tpl_score": round(tpl_score, 4),
             "ctx_score": None if ctx_score is None else round(ctx_score, 4),
             "ring_score": None if ring_score is None else round(ring_score, 4),
@@ -2352,11 +2363,20 @@ class Executor:
                     taskbar_step = anchor_xy[1] >= sh - 160
 
                 def _menu_relocated(cand: dict) -> bool:
-                    """候选是否落在原录制/顺移窗口之外（右键菜单上翻或顶部钳位）。"""
+                    """候选是否相对录制锚点明显位移（右键菜单上翻或顶部钳位）。
+
+                    v0.0.68：不能只看是否超出 base_roi。菜单上翻后可能仍落在 base_roi 内
+                    （录制锚点 y=542、margin=192 时 base_roi 上界 286，而真菜单项 y=379），
+                    但相对录制锚点已偏移 >72px，菜单外上下文必然改变，同样应走翻转补偿。
+                    """
                     if not menu_step or base_roi is None:
                         return False
                     cpy = cand["top"] + cand["nh"] * ry
-                    return cpy < base_roi[1] - 8 or cpy > base_roi[3] + 8
+                    if cpy < base_roi[1] - 8 or cpy > base_roi[3] + 8:
+                        return True
+                    if anchor_xy is not None:
+                        return abs(cpy - anchor_xy[1]) > max(72.0, 0.55 * cand["nh"])
+                    return False
 
                 def _scan():
                     if flat_anchor:
