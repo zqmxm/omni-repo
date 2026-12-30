@@ -515,6 +515,222 @@ class Executor:
                 val = None
         return [y0 + d for d in lines], val
 
+    @staticmethod
+    def _com_sheet():
+        """连接当前前台 Excel/WPS 表格的 COM 实例（绝不启动新进程）。
+
+        v0.0.66 根因修复：靠网格线像素周期猜行高、数竖线猜列号，在视图滚动、
+        整列选中、非表格前景时都会算错（B 列被算成偏移 3/5、行高 48.5px、
+        活动单元格误认到底部标签栏 1496px）。直接向表格编辑器查询真实单元格
+        地址与屏幕矩形，行列与落点 100% 精确。
+        """
+        try:
+            import ctypes
+            u = ctypes.windll.user32
+            fg = u.GetForegroundWindow()
+            # comtypes 已随主程序打包（无需额外 pywin32 依赖）；兼容 win32com 环境
+            try:
+                import comtypes.client as cc
+            except Exception:
+                import win32com.client as cc
+            for prog in ("Excel.Application", "Ket.Application", "et.Application"):
+                try:
+                    app = cc.GetActiveObject(prog)
+                    hwnd = int(app.ActiveWindow.Hwnd)
+                    h = fg
+                    for _ in range(8):
+                        if h == hwnd:
+                            return app
+                        h = u.GetParent(h)
+                        if not h:
+                            break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _com_grid_origin(app) -> tuple[float, float, float]:
+        """返回表格数据区左上角物理屏幕坐标 (ox, oy) 与 point→物理像素系数。"""
+        import ctypes
+        win = app.ActiveWindow
+        u = ctypes.windll.user32
+        ox = float(win.PointsToScreenPixelsX(0))
+        oy = float(win.PointsToScreenPixelsY(0))
+        sw, sh = pyautogui.size()
+        if not (0 <= ox < sw and 0 <= oy < sh):
+            return 0.0, 0.0, 0.0
+        try:
+            dpi = float(u.GetDpiForSystem()) / 96.0
+        except Exception:
+            dpi = 1.0
+        return ox, oy, (96.0 / 72.0) * max(1.0, dpi)
+
+    @classmethod
+    def _com_cell_at_xy(cls, app, x: float, y: float) -> dict | None:
+        """由物理屏幕坐标反查所在单元格 (row, col) 与屏幕矩形。"""
+        try:
+            win, ws = app.ActiveWindow, app.ActiveSheet
+            ox, oy, pt2px = cls._com_grid_origin(app)
+            if pt2px <= 0:
+                return None
+            vr = win.VisibleRange
+            r0, c0 = max(1, int(vr.Row)), max(1, int(vr.Column))
+            col, acc_x, c_left, c_w = 1, ox, None, 0.0
+            while col <= 64:
+                w = float(ws.Columns(col).Width) * pt2px
+                if w <= 0:
+                    break
+                if x < acc_x + w:
+                    c_left, c_w = acc_x, w
+                    break
+                acc_x += w
+                col += 1
+            row, acc_y, r_top, r_h = r0, oy, None, 0.0
+            while row <= r0 + 200:
+                h = float(ws.Rows(row).RowHeight) * pt2px
+                if h <= 0:
+                    break
+                if y < acc_y + h:
+                    r_top, r_h = acc_y, h
+                    break
+                acc_y += h
+                row += 1
+            if c_left is None or r_top is None:
+                return None
+            return {"row": row, "col": col, "left": c_left, "top": r_top,
+                    "width": c_w, "height": r_h}
+        except Exception:
+            return None
+
+    @classmethod
+    def _com_cell_screen_rect(cls, app, row: int, col: int) -> tuple[float, float, float, float] | None:
+        """返回指定单元格在物理屏幕上的 (left, top, width, height)。"""
+        try:
+            win, ws = app.ActiveWindow, app.ActiveSheet
+            ox, oy, pt2px = cls._com_grid_origin(app)
+            if pt2px <= 0:
+                return None
+            origin = win.VisibleRange.Cells(1, 1)
+            cell = ws.Cells(int(row), int(col))
+            left = ox + (float(cell.Left) - float(origin.Left)) * pt2px
+            top = oy + (float(cell.Top) - float(origin.Top)) * pt2px
+            w = float(cell.Width) * pt2px
+            h = float(cell.Height) * pt2px
+            if w <= 0 or h <= 0:
+                return None
+            return left, top, w, h
+        except Exception:
+            return None
+
+    def _com_nav_cell(self, step: dict, idx: int, ex: float, ey: float,
+                      shift_rows: int, right_click: bool) -> dict | None:
+        """用 COM 精确选中本轮目标格并给出真实落点；失败返回 None 让键盘导航兜底。"""
+        try:
+            return self._com_nav_cell_inner(step, idx, ex, ey, shift_rows, right_click)
+        except Exception:
+            return None
+
+    def _com_nav_cell_inner(self, step: dict, idx: int, ex: float, ey: float,
+                            shift_rows: int, right_click: bool) -> dict | None:
+        app = self._com_sheet()
+        if app is None:
+            return None
+        cache = getattr(self, "_com_cell_cache", None)
+        if cache is None:
+            cache = {}
+            self._com_cell_cache = cache
+        base = cache.get(idx)
+        if base is None:
+            info = self._com_cell_at_xy(app, ex, ey)
+            if info is None:
+                return None
+            # 只在第 1 轮（视图尚未被逐行下移）学习录制落点对应的基准单元格
+            if self.loop_i != 1:
+                return None
+            base = {"row": info["row"], "col": info["col"],
+                    "off_x": max(0.15, min(0.85, (ex - info["left"]) / info["width"])),
+                    "off_y": max(0.15, min(0.85, (ey - info["top"]) / info["height"]))}
+            cache[idx] = base
+        target_row = int(base["row"]) + int(shift_rows)
+        target_col = int(base["col"])
+        app.ActiveSheet.Cells(target_row, target_col).Select()
+        time.sleep(0.10)
+        ac = app.ActiveCell
+        if int(ac.Row) != target_row or int(ac.Column) != target_col:
+            return None
+        rect = self._com_cell_screen_rect(app, target_row, target_col)
+        if rect is None:
+            return None
+        left, top, w, h = rect
+        tx = left + base["off_x"] * w
+        ty = top + base["off_y"] * h
+        sw, sh = pyautogui.size()
+        if not (4 <= tx < sw - 4 and 4 <= ty < sh - 4):
+            return None
+        addr = ac.Address() if callable(ac.Address) else str(ac.Address)
+        msg = (f"第 {idx} 步 · 第 {self.loop_i} 轮目标第 {target_row} 行 "
+               f"({app.ActiveSheet.Name}!{str(addr).replace('$', '')})："
+               f"COM 精确选中并定位到 ({tx:.0f},{ty:.0f})，不再靠像素猜行列")
+        self._log("INFO", msg)
+        self._event("sheet_com_nav", msg,
+                    extra={"step": idx, "loop": self.loop_i, "cell": str(addr),
+                           "row": target_row, "col": target_col,
+                           "shift_rows": int(shift_rows), "xy": [round(tx), round(ty)]})
+        return {"tx": tx, "ty": ty, "shift_y": ty - ey, "row_h": h}
+
+    @staticmethod
+    def _ensure_sheet_foreground() -> bool:
+        """逐行表格步骤前确保 Excel/WPS 在前台，避免把钉钉/浏览器画面当表格识图。"""
+        if Executor._is_sheet_foreground():
+            return True
+        try:
+            import ctypes
+            import ctypes.wintypes as w
+            u = ctypes.windll.user32
+            targets = []
+            def _cb(hwnd, lp):
+                if u.IsWindowVisible(hwnd):
+                    cn = ctypes.create_unicode_buffer(256)
+                    u.GetClassNameW(hwnd, cn, 256)
+                    n = u.GetWindowTextLengthW(hwnd)
+                    tb = ctypes.create_unicode_buffer(n + 1)
+                    u.GetWindowTextW(hwnd, tb, n + 1)
+                    if cn.value == "XLMAIN" or any(
+                            ext in tb.value.lower() for ext in (".xlsx", ".xls", ".et", ".csv")):
+                        targets.append(hwnd)
+                return True
+            u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, w.HWND, w.LPARAM)(_cb), 0)
+            for h in targets:
+                u.ShowWindow(h, 9)
+                u.SetForegroundWindow(h)
+                time.sleep(0.15)
+                if Executor._is_sheet_foreground():
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _is_sheet_foreground() -> bool:
+        """前台窗口是否为 Excel/WPS 表格（避免把钉钉/浏览器画面误当表格缓存行高）。"""
+        try:
+            import ctypes
+            import ctypes.wintypes as w
+            u = ctypes.windll.user32
+            h = u.GetForegroundWindow()
+            n = u.GetWindowTextLengthW(h)
+            tb = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(h, tb, n + 1)
+            cb = ctypes.create_unicode_buffer(256)
+            u.GetClassNameW(h, cb, 256)
+            title = tb.value.lower()
+            return (cb.value == "XLMAIN" or cb.value.startswith("XL")
+                    or any(ext in title for ext in (".xlsx", ".xls", ".et", ".csv", "wps", "表格")))
+        except Exception:
+            return False
+
     def _sheet_row_height(self, screen_bgr: np.ndarray,
                           anchor_xy: tuple[float, float],
                           sx: float, sy: float) -> float | None:
@@ -522,15 +738,19 @@ class Executor:
 
         Shift+F10 的键盘菜单位置与鼠标右键菜单不一致，需改用真实鼠标右键；
         逐行下移时只要知道行高，就能把录制落点按轮次平移到目标格再右键。
-        结果按屏幕尺寸缓存，检测不到可靠网格时返回 None。
+        只在表格前台时缓存，避免钉钉/浏览器画面的伪周期污染后续轮次。
         """
         if not hasattr(self, "_row_height_cache"):
             self._row_height_cache = {}
         key = (screen_bgr.shape[1], screen_bgr.shape[0], round(sx, 3), round(sy, 3))
         if key in self._row_height_cache:
             return self._row_height_cache[key]
+        if not self._is_sheet_foreground():
+            # 前台是钉钉/浏览器时不测行高，直接复用之前在表格前台缓存的可靠值
+            return None
         _, val = self._sheet_grid_lines(screen_bgr, anchor_xy, sx, sy)
-        self._row_height_cache[key] = val
+        if val is not None:
+            self._row_height_cache[key] = val
         return val
 
     @staticmethod
@@ -649,8 +869,13 @@ class Executor:
 
     def _shifted_cell_click(self, step: dict, idx: int, shift_y: float,
                             right_click: bool, shift_rows: int = 0,
-                            row_h: float = 0.0) -> StepResult:
-        """按表格行高把录制落点平移到本轮目标格，超出一屏时自动滚动表格，再真实左/右键单击。"""
+                            row_h: float = 0.0,
+                            force_nav: bool = False) -> StepResult:
+        """按表格行高把录制落点平移到本轮目标格，超出一屏时自动滚动表格，再真实左/右键单击。
+
+        force_nav=True 时即使第 1 轮（shift_rows=0）也走键盘归零导航，
+        消除 Ctrl+A 等按键引起的表格视图滚动漂移。
+        """
         ap = self._recorded_anchor_point(step)
         if ap is None:
             return StepResult(False, "录制落点缺失，无法按行高定位目标格", need_choice=True)
@@ -660,10 +885,23 @@ class Executor:
         ex, ey = cx * sx, cy * sy
         tx, ty = ex, ey + shift_y
         scroll_clicks = 0
+        # v0.0.66：优先用 Excel/WPS COM 直接定位真实单元格（行列与屏幕矩形都来自编辑器本身），
+        # 彻底消除像素周期猜行高/列偏移在视图滚动、Ctrl+A 选整列、非表格前景时的错行。
+        com_done = False
+        if force_nav:
+            com = self._com_nav_cell(step, idx, ex, ey, shift_rows, right_click)
+            if com is not None:
+                tx, ty, shift_y, row_h = com["tx"], com["ty"], com["shift_y"], com["row_h"]
+                com_done = True
+            else:
+                # 无 COM 时先确保表格在前台、清掉可能污染的像素缓存，再做键盘精确导航
+                self._ensure_sheet_foreground()
+                self._row_height_cache = {}
+                self._row_scroll_cache = None
         # 逐行下移不能把 y 无限加到标签栏/任务栏；同轮「复制起点」与「粘贴起点」
         # 必须共享同一份视图滚动状态，否则两边行号错位，表现为「到下面又去复制上面的」。
         # 安全底再预留 3 行给右键菜单，保证菜单始终朝下弹出（与录制菜单位置一致）。
-        if shift_rows > 0 and row_h > 0:
+        if (not com_done) and (shift_rows > 0 or force_nav) and row_h > 0:
             try:
                 shot = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
                 grid_ys, det_h = self._sheet_grid_lines(shot, (ex, ey), sx, sy)
@@ -695,6 +933,7 @@ class Executor:
                 # →×列偏移 → ↓×目标行 → 抓屏识别活动单元格边框中心 → 在该处真实右键。
                 # 行数由编辑器本身保证（不依赖滚轮、不依赖画面滚动测量、不会撞到底部夹死）。
                 try:
+                    self._ensure_sheet_foreground()
                     shot_before = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
                     col_idx = self._sheet_col_index(shot_before, ex, ey, sx, sy, row_h)
                     pyautogui.click(int(round(ex)), int(round(ey)))
@@ -704,14 +943,17 @@ class Executor:
                     time.sleep(0.14)
                     if col_idx > 0:
                         pyautogui.press("right", presses=col_idx, interval=0.025)
-                    pyautogui.press("down", presses=max(1, int(shift_rows)), interval=0.035)
+                    if int(shift_rows) > 0:
+                        pyautogui.press("down", presses=int(shift_rows), interval=0.035)
                     time.sleep(0.22)
                     shot_after = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
                     det = self._active_cell_y(shot_after, ex, ey, row_h,
                                               expected_y=ey + shift_rows * row_h)
                     if det is not None:
                         active_y, _ = det
-                        if ey - 4 * row_h <= active_y <= sh - max(40.0, 0.5 * row_h):
+                        # 底部 Sheet 标签栏/水平滚动条常出现与单元格同色的边框，
+                        # 必须留出足够下边距，否则会把标签栏误认成目标行（1496px 事故）。
+                        if ey - 4 * row_h <= active_y <= sh - 220 * sy:
                             row_offset = active_y - ey
                             key_presses = col_idx + int(shift_rows)
                             view_rows = int(shift_rows)
@@ -860,7 +1102,20 @@ class Executor:
         p_idx, p_step = parent
         shift_y = float(getattr(self, "_menu_row_last_shift_y", 0.0) or 0.0)
         try:
-            if abs(shift_y) > 0.5:
+            self._row_scroll_cache = None
+            if p_idx in getattr(self, "_sheet_cell_steps", set()):
+                stride = int(getattr(self, "_sheet_cell_stride", {}).get(p_idx, 1) or 1)
+                shift_rows = (self.loop_i - 1) * stride
+                ap = self._recorded_anchor_point(p_step)
+                row_h = 40.0
+                if ap is not None:
+                    sx, sy = pyautogui.size()[0] / ap[2], pyautogui.size()[1] / ap[3]
+                    shot = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                    row_h = self._sheet_row_height(shot, (ap[0] * sx, ap[1] * sy), sx, sy) or (40.0 * sy)
+                pr = self._shifted_cell_click(p_step, p_idx, shift_rows * row_h,
+                                              right_click=True, shift_rows=shift_rows,
+                                              row_h=row_h, force_nav=True)
+            elif abs(shift_y) > 0.5:
                 stride = int(p_step.get("_menu_row_stride", 1) or 1)
                 shift_rows = max(1, (self.loop_i - 1) * stride)
                 row_h = abs(shift_y) / shift_rows
@@ -972,6 +1227,21 @@ class Executor:
         for i, conv in self._menu_row_converted.items():
             if str(conv.get("_menu_row_mode", "") or ""):
                 self._menu_parent_step[i + 1] = (i, conv)
+        # v0.0.66：逐行复制/粘贴链路的「选单元格」步骤（含前置左键单击与右键菜单弹出步）
+        # 一律改用键盘 Ctrl+Home 归零 + 精确行列导航，不再假定表格视图仍停在录制时的滚动位置。
+        # 典型事故：第 2 步录制带 ctrl+a，WPS 选中整列后自动滚到第 17 行，
+        # 后续右键复制识图失败被跳过，最终粘贴按录制坐标落到 F17 而非 F1/F2。
+        self._sheet_cell_steps: set[int] = set()
+        self._sheet_cell_stride: dict[int, int] = {}
+        for i, conv in self._menu_row_converted.items():
+            if str(conv.get("_menu_row_mode", "") or ""):
+                stride = int(conv.get("_menu_row_stride", 1) or 1)
+                self._sheet_cell_steps.add(i)
+                self._sheet_cell_stride[i] = stride
+                prev_idx = i - 1
+                if prev_idx >= 1 and get_click_action(steps[prev_idx - 1]) == "left_click":
+                    self._sheet_cell_steps.add(prev_idx)
+                    self._sheet_cell_stride[prev_idx] = stride
         # v0.0.65：第 1 轮复制菜单项偶发识图未通过时，靠剪贴板文本学习不到后续搜索输入步，
         # 第 2 轮起就会继续搜第一行的固定文字、贴回第一行的项目编码。
         # 结构兜底：存在「逐行复制菜单项」时，在它与「逐行粘贴菜单项」之间若只有 1 个
@@ -1107,6 +1377,7 @@ class Executor:
         shift_y = 0.0
         shift_rows = 0
         row_h = 0.0
+        sheet_cell_nav = idx in getattr(self, "_sheet_cell_steps", set())
         if (menu_row_mode or menu_row_shift) and self.loop_i > 1:
             stride = int(step.get("_menu_row_stride", menu_row_shift) or 1)
             shift_rows = (self.loop_i - 1) * stride
@@ -1124,6 +1395,20 @@ class Executor:
                                       f"本轮流用录制原格（如需逐行请改用「左键单击起始格 + 逐行粘贴/复制」）")
                     self._event("row_height_detect_fail", f"第 {idx} 步 · 未能识别表格行高",
                                 extra={"step": idx, "loop": self.loop_i})
+        elif sheet_cell_nav:
+            # v0.0.66：第 1 轮也做精确归零导航，防止 ctrl+a 等按键让表格滚到别的行
+            stride = int(getattr(self, "_sheet_cell_stride", {}).get(idx, 1) or 1)
+            shift_rows = (self.loop_i - 1) * stride
+            ap = self._recorded_anchor_point(step)
+            if ap is not None:
+                sx, sy = pyautogui.size()[0] / ap[2], pyautogui.size()[1] / ap[3]
+                self._ensure_sheet_foreground()
+                shot0 = np.array(pyautogui.screenshot().convert("RGB"))[:, :, ::-1]
+                row_h = self._sheet_row_height(shot0, (ap[0] * sx, ap[1] * sy), sx, sy)
+                if row_h is not None:
+                    shift_y = shift_rows * row_h
+                else:
+                    row_h = 40.0 * sy
         # 右键单击会弹出菜单：菜单弹出后按 ↓ 移动的是菜单项而非单元格，
         # 而在点击前按 ↓ 又可能落到上一个步骤所在的窗口。此类步骤不自动下移/补按键，
         # 明确提示改成「左键单击目标单元格 + 勾逐行粘贴 + 按键留空自动 Ctrl+V」。
@@ -1139,13 +1424,21 @@ class Executor:
         try:
             # 1) 鼠标移动到粘贴截图框选的位置并执行所选动作
             if str(step.get("template", "")).strip():
-                if shift_y > 0.5:
+                if shift_y > 0.5 or sheet_cell_nav:
                     r = self._shifted_cell_click(
                         step, idx, shift_y, right_click=(get_click_action(step) == "right_click"),
-                        shift_rows=shift_rows, row_h=row_h)
+                        shift_rows=shift_rows, row_h=row_h, force_nav=sheet_cell_nav)
                 else:
                     r = self._click_image(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 鼠标动作：{r.message}")
+                if not r.ok and sheet_cell_nav:
+                    # 键盘导航未成功（例如行高识别失效）：清掉轮次缓存后再尝试一次归零点击
+                    self._row_scroll_cache = None
+                    r2 = self._shifted_cell_click(
+                        step, idx, 0.0, right_click=(get_click_action(step) == "right_click"),
+                        shift_rows=shift_rows, row_h=row_h or 40.0, force_nav=True)
+                    if r2.ok:
+                        r = r2
                 if not r.ok and idx in getattr(self, "_menu_parent_step", {}):
                     r = self._retry_menu_click(idx, step)
                     self._log("DEBUG", f"第 {idx} 步 · 重弹右键菜单重试结果：{r.message}")
@@ -1210,6 +1503,9 @@ class Executor:
                 if not r.ok:
                     return r
                 done.append(r.message)
+                # v0.0.66：Ctrl+A 等按键可能让 WPS/Excel 选中整列并自动滚到数据末尾，
+                # 清掉轮次定位缓存，逼迫下一个表格单元格步骤重新按实际画面归零导航。
+                self._row_scroll_cache = None
 
             # 5) 等待（填了秒数才等）
             if step.get("seconds") and float(step.get("seconds", 0) or 0) > 0:

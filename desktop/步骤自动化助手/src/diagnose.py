@@ -453,6 +453,27 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                        "相邻 <=0.72），并在整个任务栏条带内重排兜底；② 无需重新录制任务。"),
         }
 
+    # ---- 3.13 v0.0.65 及更早：Ctrl+A 等按键让表格视图滚动跳行，后续粘贴落到别的行 ----
+    ctrl_a = [e for e in seg if e.get("kind") == "step_ok"
+              and "ctrl+a" in (e.get("detail") or "").lower()]
+    cell_fail = [e for e in seg if e.get("kind") in ("action_verify_fail", "action_click_fail")
+                 and ctrl_a and e.get("time", "") > ctrl_a[0].get("time", "")]
+    if ctrl_a and cell_fail:
+        return {
+            "tag": "表格按键导致视图滚动跳行（v0.0.65 及更早）", "level": "ERROR",
+            "title": "Ctrl+A 选中整列后表格自动滚到数据末尾，后续复制被拦、粘贴落到了别的行",
+            "cause": ("WPS/Excel 在单元格上按 Ctrl+A 会选中整列并自动滚动到数据区末尾，"
+                      "而旧版后续步骤仍按录制时的屏幕坐标点击：视图已滚走导致右键复制识图失败被跳过，"
+                      "最后粘贴按旧坐标点到了滚动后的行（如第 17 行）而不是目标行，统计仍显示多数步骤成功。"),
+            "evidence": (f"按键步骤：{ctrl_a[0]['detail'][:160]}；\n"
+                         f"随后识图失败：{cell_fail[0]['detail'][:220]}"),
+            "advice": ("① 升级到 v0.0.66 及以上：逐行复制/粘贴链路的表格单元格步骤优先通过"
+                       "Excel/WPS 自身的 COM 接口精确选中目标行列并读取真实屏幕坐标，"
+                       "无 COM 时再按「Ctrl+Home 归零 + 键盘导航」兜底，按键后立即清空定位缓存，"
+                       "不再依赖视图未滚动或按像素周期猜行高/列号；"
+                       "② 无需重新录制任务，也不要在表格单元格步骤里额外录制 Ctrl+A。"),
+        }
+
     # ---- 4. 场景漂移 / 被其他窗口遮挡 ----
     drift = next((e for e in seg if e.get("kind") == "scene_drift"), None)
     if fail is not None and (drift is not None or "画面整体比对" in fail["detail"]
