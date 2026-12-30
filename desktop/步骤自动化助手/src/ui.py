@@ -24,6 +24,11 @@ from tkinter import (
     DISABLED, NORMAL, Canvas, VERTICAL,
 )
 
+from structured_task import (
+    DEFAULT_LEDGER, DEFAULT_SRC_COL, DEFAULT_DST_COL,
+    preview_fill, apply_fill,
+)
+
 from model import (
     new_step, new_task, step_summary,
     load_task, validate_task, friendly_error,
@@ -39,7 +44,7 @@ from recorder import (
 )
 import input_sheet as input_sheet_mod
 
-APP_TITLE = "步骤自动化助手 v1.2.46"
+APP_TITLE = "步骤自动化助手 v1.2.47"
 TIPS = (
     "使用提示：\n"
     "1. 每步填好后点「💾 保存并下一步」：自动保存当前步骤，并直接新增/跳到下一步，无需反复点「＋ 添加步骤」；自动新增的空白步骤运行时自动跳过。\n"
@@ -55,6 +60,7 @@ TIPS = (
     "11. 逐轮追加到上一轮后面：勾选「追加到上轮后面」（输入区与按键区均可勾，作用相同），每轮不清空目标、先把光标移到末尾再输入/粘贴；例如第 1 轮「哈哈」、第 2 轮「方法」、第 3 轮「试试」，记事本里依次变成「哈哈」→「哈哈方法」→「哈哈方法试试」。\n"
     "12. 每行复制→搜索→回填（例：Excel 每行名称去系统查编码再填回同行）：① 在复制那步勾「逐行复制」；② 若搜索输入步录制时填的是第一行名称，第 2 轮起会自动改用「最近复制的内容」，也可手动勾选该选项；③ 在回填那步「① 鼠标动作位置」框选目标起始格（如 K1），勾「逐行粘贴」。若沿用了录制的「右键单击 + 点菜单『复制』/『匹配目标格式』」，软件会完整保留该菜单操作：按表格行高把鼠标移到本轮目标格后做真实鼠标右键单击，由下一步点击原菜单项，保证第 1 轮 K1、第 2 轮 K2……且粘贴格式与录制一致。\n"
     "13. 步骤失败自动跳过：左下角「＋ 添加步骤」右侧勾选后，任一步骤失败不再弹「是/否」确认窗口，直接跳过该步并继续运行下一步；不勾时仍按原方式弹窗询问。该设置会记住，导出/导入任务也会一起带上。\n"
+    "14. ⚡ 站点编码回填（推荐替代第 12 条的录制回放）：如果任务只是「按站点名称查站点编码并填回同一行」，直接点底部「⚡ 站点编码回填」，选待回填表格与本地台账即可精确查表回填；全程不读屏幕、不点鼠标，不受菜单翻转/视图滚动影响，有歧义或未命中一律拒绝写入，并逐行读回校验。回填前请先关闭正在编辑的该表格。\n"
 )
 
 
@@ -193,11 +199,13 @@ class App:
             ("导入任务", self.import_task), ("🎥 录制生成步骤", self.start_recording),
             ("⏹ 停止录制", self.stop_recording),
             ("运行", self.run_task), ("停止(F12)", self.stop_task),
+            ("⚡ 站点编码回填", self.open_structured_fill),
         ]:
             color = ("#27ae60" if text == "运行" else
                      "#c0392b" if text.startswith("停止(") else
                      "#8e44ad" if text == "🎥 录制生成步骤" else
-                     "#e67e22" if text == "⏹ 停止录制" else "#3498db")
+                     "#e67e22" if text == "⏹ 停止录制" else
+                     "#16a085" if text.startswith("⚡") else "#3498db")
             btn = Button(ops, text=text, command=cmd, fg="white", bg=color,
                          font=("Microsoft YaHei", 10), padx=10)
             btn.pack(side=LEFT, padx=4)
@@ -1967,6 +1975,109 @@ class App:
         logger = getattr(self, "runlog", None)
         if logger is not None:
             logger.event(kind, msg, extra=extra, screenshot=screenshot)
+
+    # ---------- 结构化任务：站点编码批量回填（确定性、零坐标） ----------
+    def open_structured_fill(self):
+        """按本地台账精确查表回填站点编码，完全不依赖截图坐标与鼠标点击。"""
+        top = Toplevel(self.root)
+        top.title("站点编码批量回填（结构化，无需录制）")
+        top.geometry(f"{int(860 * self.dpi_scale)}x{int(580 * self.dpi_scale)}")
+        top.transient(self.root)
+        top.grab_set()
+
+        default_src = desktop_dir() / "9999.xlsx"
+        var_src = StringVar(value=str(default_src) if default_src.exists() else "")
+        var_ledger = StringVar(value=str(DEFAULT_LEDGER) if DEFAULT_LEDGER.exists() else "")
+        var_scol = StringVar(value=DEFAULT_SRC_COL)
+        var_dcol = StringVar(value=DEFAULT_DST_COL)
+
+        def row_input(parent, label, var, browse=False, title="选择文件"):
+            f = Frame(parent)
+            f.pack(fill=X, pady=3)
+            Label(f, text=label, font=("Microsoft YaHei", 9), width=12, anchor=W).pack(side=LEFT)
+            Entry(f, textvariable=var, font=("Microsoft YaHei", 9)).pack(
+                side=LEFT, fill=X, expand=True, padx=4)
+            if browse:
+                def _pick():
+                    p = filedialog.askopenfilename(
+                        title=title, filetypes=[("Excel 表格", "*.xlsx *.xlsm"), ("所有文件", "*.*")])
+                    if p:
+                        var.set(p)
+                Button(f, text="浏览…", command=_pick, font=("Microsoft YaHei", 9)).pack(side=LEFT)
+
+        head = Frame(top)
+        head.pack(fill=X, padx=12, pady=(10, 4))
+        Label(head, text="直接读取单元格文本 → 在本地台账精确查表 → 写回目标列并逐行读回校验。\n"
+                         "不占屏幕、不点鼠标、不受菜单翻转/视图滚动影响；有歧义或未命中一律拒绝写入。",
+              justify=LEFT, anchor=W, fg="#1f618d", font=("Microsoft YaHei", 9)).pack(anchor=W)
+
+        form = Frame(top)
+        form.pack(fill=X, padx=12, pady=4)
+        row_input(form, "待回填表格", var_src, browse=True, title="选择待回填表格")
+        row_input(form, "台账文件", var_ledger, browse=True, title="选择站点名称-编码台账")
+        cols = Frame(form)
+        cols.pack(fill=X, pady=3)
+        Label(cols, text="站点名称列", font=("Microsoft YaHei", 9), width=12, anchor=W).pack(side=LEFT)
+        Entry(cols, textvariable=var_scol, width=6, font=("Microsoft YaHei", 9)).pack(side=LEFT, padx=4)
+        Label(cols, text="编码写入列", font=("Microsoft YaHei", 9), width=12, anchor=W).pack(side=LEFT, padx=(16, 0))
+        Entry(cols, textvariable=var_dcol, width=6, font=("Microsoft YaHei", 9)).pack(side=LEFT, padx=4)
+
+        out = Frame(top)
+        out.pack(fill=BOTH, expand=True, padx=12, pady=6)
+        txt = Text(out, font=("Consolas", 9), wrap="none")
+        txt.pack(side=LEFT, fill=BOTH, expand=True)
+        sb = Scrollbar(out)
+        sb.pack(side=RIGHT, fill=Y)
+        txt.config(yscrollcommand=sb.set)
+        sb.config(command=txt.yview)
+
+        def show_report(rep):
+            txt.delete("1.0", END)
+            txt.insert(END, rep.summary() + "\n")
+            if rep.error:
+                txt.insert(END, "\n" + rep.error + "\n")
+                return
+            txt.insert(END, f"\n台账索引 {rep.index_size} 个站点｜行号  站点名称  →  站点编码  来源\n")
+            txt.insert(END, "-" * 88 + "\n")
+            for r in rep.rows:
+                mark = {"unique": "待写", "already_ok": "一致", "ambiguous": "歧义", "missing": "缺失"}.get(r.status, r.status)
+                code = r.code or " / ".join(r.sources[:3])
+                src = r.sources[0] if r.code and r.sources else ""
+                txt.insert(END, f"{r.row:>4}  [{mark}]  {r.name}  →  {code}  {src}\n")
+
+        def do_fill(apply: bool):
+            if not var_src.get().strip() or not Path(var_src.get().strip()).exists():
+                messagebox.showwarning("提示", "请选择存在的待回填表格", parent=top)
+                return
+            try:
+                rep = (apply_fill if apply else preview_fill)(
+                    var_src.get().strip(), var_scol.get().strip(),
+                    var_dcol.get().strip(), var_ledger.get().strip() or DEFAULT_LEDGER)
+            except Exception as exc:
+                messagebox.showerror("失败", friendly_error(exc), parent=top)
+                return
+            show_report(rep)
+            if apply:
+                if rep.error:
+                    self._event("structured_fill_fail", rep.error, level="ERROR")
+                    messagebox.showwarning("未写入", rep.error, parent=top)
+                else:
+                    self._event("structured_fill", rep.summary(), extra={
+                        "src": rep.src, "dst_col": rep.dst_col,
+                        "total": rep.total, "changed": rep.changed,
+                        "ambiguous": rep.ambiguous, "missing": rep.missing})
+                    messagebox.showinfo("回填完成", rep.summary(), parent=top)
+            else:
+                self._log_ui("INFO", rep.summary())
+
+        bar = Frame(top)
+        bar.pack(fill=X, padx=12, pady=(0, 10))
+        Button(bar, text="预览对照", command=lambda: do_fill(False),
+               font=("Microsoft YaHei", 9), bg="#3498db", fg="white", padx=12).pack(side=LEFT, padx=4)
+        Button(bar, text="确认回填", command=lambda: do_fill(True),
+               font=("Microsoft YaHei", 9, "bold"), bg="#16a085", fg="white", padx=12).pack(side=LEFT, padx=4)
+        Button(bar, text="关闭", command=top.destroy,
+               font=("Microsoft YaHei", 9), padx=12).pack(side=RIGHT, padx=4)
 
     def export_diagnostic_bundle(self):
         """一键导出到桌面：包内首位自带「诊断摘要_先看我.txt」，无需另存为。"""
