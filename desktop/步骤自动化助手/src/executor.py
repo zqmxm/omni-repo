@@ -1700,7 +1700,8 @@ class Executor:
                           verify_enabled: bool, confidence: float,
                           core_match: bool = False,
                           anchor_xy: tuple[float, float] | None = None,
-                          taskbar_reflow: bool = False) -> dict:
+                          taskbar_reflow: bool = False,
+                          menu_relocated: bool = False) -> dict:
         """识图复核：确认候选位置与用户框选的「是同一个地方」，而非仅靠坐标。
 
         核对三层证据：
@@ -1761,7 +1762,13 @@ class Executor:
             anchor_score = _corr(screen_tpl[ay0:ay0 + ah, ax0:ax0 + aw],
                                  scaled[ay0:ay0 + ah, ax0:ax0 + aw])
 
-        if core_match:
+        if menu_relocated:
+            # v0.0.67：右键菜单在目标格靠近底部时会向上翻转并被顶到屏幕顶部，
+            # 菜单本身内容与录制完全一致，但菜单外的表格背景/行号已不同。
+            # 以「菜单项模板 + 紧邻菜单行外圈 + 落点局部」三项高一致把关，
+            # 仅放宽菜单外的上下文阈值，避免把真菜单项误拦成「纯色/周围环境不一致」。
+            score_min, ctx_min, ring_min, ring_bad_max, anchor_min = min(confidence, 0.65), 0.45, 0.62, 0.16, 0.58
+        elif core_match:
             # 抗悬停核心匹配：录制模板含鼠标悬停高亮背景，回放时未悬停导致整块/上下文分数下降；
             # 核心图标相似度 + 录制锚点就近 + 落点局部一致共同把关，放宽整块背景门槛
             score_min, ctx_min, ring_min, ring_bad_max, anchor_min = min(confidence, 0.62), 0.35, 0.35, 0.60, 0.58
@@ -2284,11 +2291,25 @@ class Executor:
         ctx_path = tpl.with_name(tpl.stem + ".ctx.png")
         ctx_img = _imread_unicode(ctx_path) if ctx_path.exists() else None
         pad = context_pad((tw, th))
-        roi = self._recorded_roi(step, sw, sh, tw, th)
+        base_roi = self._recorded_roi(step, sw, sh, tw, th)
+        roi = base_roi
+        menu_step = idx in getattr(self, "_menu_item_steps", set())
+        menu_shift = float(step.get("_roi_shift_y", 0) or 0)
+        if menu_step and base_roi is not None:
+            # v0.0.67：目标格靠近底部时 WPS/Excel 右键菜单会向上翻转并被顶到屏幕顶部，
+            # 菜单项实际落在录制锚点上方 300~450px；而旧逻辑按「目标格下移量」把 ROI
+            # 往下平移，恰好把真正的「复制 / 选择性粘贴」排除在搜索范围外。
+            # 纵向覆盖「翻转后顶部位置 ~ 顺移后位置」，横向仍限制在录制列附近。
+            ap0 = self._recorded_anchor_point(step)
+            ay0 = (ap0[1] * sh / ap0[3]) if ap0 is not None else (base_roi[1] + base_roi[3]) / 2.0
+            roi = (base_roi[0], max(0, int(ay0 - 1000 * sh / 1800)),
+                   base_roi[2], min(sh, int(ay0 + menu_shift + 400 * sh / 1800)))
         flat, flat_std, flat_edge = _flat_template_info(tpl_img)
         # 仅对录制生成的纯色空白步骤启用落点比例定位，避免影响手动框选的纯色按钮
         flat_anchor = flat and roi is not None and self._recorded_anchor_point(step) is not None
         verify_mode = "模板+周围上下文+落点特征+ORB" if ctx_img is not None else "模板+落点局部+ORB（旧任务）"
+        if menu_step and roi is not None:
+            verify_mode += "+右键菜单翻转/顶部钳位补偿"
         if flat_anchor:
             verify_mode = f"纯色空白区域按录制落点定位+背景色与同场景校验（灰度标准差{flat_std:.1f}，边缘{flat_edge:.4f}）"
         roi_desc = f"，搜索范围=录制落点附近{roi}" if roi and not flat_anchor else ""
@@ -2330,6 +2351,13 @@ class Executor:
                     anchor_xy = (ap_scan[0] * sw / ap_scan[2], ap_scan[1] * sh / ap_scan[3])
                     taskbar_step = anchor_xy[1] >= sh - 160
 
+                def _menu_relocated(cand: dict) -> bool:
+                    """候选是否落在原录制/顺移窗口之外（右键菜单上翻或顶部钳位）。"""
+                    if not menu_step or base_roi is None:
+                        return False
+                    cpy = cand["top"] + cand["nh"] * ry
+                    return cpy < base_roi[1] - 8 or cpy > base_roi[3] + 8
+
                 def _scan():
                     if flat_anchor:
                         # 纯色空白模板没有可辨识特征：直接按录制落点换算并用背景+同场景把关
@@ -2338,20 +2366,34 @@ class Executor:
                             v = dict(v, passed=True, reason="按录制落点定位（未开启识图复核）")
                         chk = [(cand, v)]
                         return [cand], ([ (cand, v) ] if v["passed"] else []), chk
-                    cands = self._find_candidates(tpl_img, screen_bgr, confidence, diag, roi=roi)
-                    # 录制步骤增加中心图标抗悬停备用通道
-                    if roi is not None:
+                    find_conf = min(confidence, 0.65) if (menu_step and roi != base_roi) else confidence
+                    cands = self._find_candidates(tpl_img, screen_bgr, find_conf, diag, roi=roi)
+                    # 录制步骤增加中心图标抗悬停备用通道（只围绕录制锚点，不跟随菜单翻转扩大）
+                    if base_roi is not None:
                         cands.extend(self._core_candidates(
-                            tpl_img, screen_bgr, roi, confidence, rx, ry,
+                            tpl_img, screen_bgr, base_roi, confidence, rx, ry,
                             step.get("recorded_anchor") or [], sw, sh, diag))
                     chk = []
                     for cand in cands:
+                        relocated = _menu_relocated(cand)
                         v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
                                                    screen_bgr, verify_enabled, confidence,
                                                    core_match=bool(cand.get("core_match")),
-                                                   anchor_xy=anchor_xy)
+                                                   anchor_xy=anchor_xy,
+                                                   menu_relocated=relocated)
+                        if relocated and v["passed"]:
+                            cand["menu_relocated"] = True
                         chk.append((cand, v))
                     passed = [(c, v) for c, v in chk if v["passed"]]
+                    if any(c.get("menu_relocated") for c, _ in passed):
+                        best = next(c for c, _ in passed if c.get("menu_relocated"))
+                        self._event("menu_relocated_pass",
+                                    f"第 {idx} 步 · 右键菜单上翻/顶部钳位，按菜单内容重新定位到 "
+                                    f"({best['left'] + best['nw'] * rx:.0f},{best['top'] + best['nh'] * ry:.0f})",
+                                    extra={"step": idx, "loop": self.loop_i,
+                                           "recorded_xy": [round(anchor_xy[0]), round(anchor_xy[1])] if anchor_xy else None,
+                                           "found_xy": [round(best["left"] + best["nw"] * rx),
+                                                        round(best["top"] + best["nh"] * ry)]})
                     if not passed:
                         # 低信息模板（空白框/细线边）会让多个无关空白位置拿到相同高分，
                         # 把真落点挤出候选；单独用录制落点做同一套复核把关。

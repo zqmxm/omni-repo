@@ -285,6 +285,32 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                            "② 或在按钮未悬停的默认状态重新截图框选；③ 循环后几轮才出现，多为鼠标留在按钮上产生的 hover 态，关复核最快。"),
             }
 
+    # ---- 3.14 v0.0.66 及更早：目标格靠下时右键菜单上翻并被顶到屏幕顶部 ----
+    shifted_menu = [e for e in seg
+                    if e.get("kind") == "row_menu_cell_click"
+                    and "平移" in (e.get("detail") or "")]
+    prior_menu = ([e for e in shifted_menu if e.get("time", "") <= fail.get("time", "")]
+                  if fail is not None else [])
+    if (fail is not None and prior_menu
+            and any(k in fail["detail"] for k in ("识图复核未通过", "周围环境不一致", "纯色"))):
+        menu_click = prior_menu[-1]
+        m = re.search(r"平移\s*(\d+)px", menu_click["detail"] or "")
+        dy = int(m.group(1)) if m else 0
+        if dy >= 400:
+            return {
+                "tag": "右键菜单上翻并被顶到屏幕顶部（v0.0.66 及更早）", "level": "ERROR",
+                "title": "目标行靠下时右键菜单整体翻到上方，复制/粘贴菜单项被识图复核拦下并跳步",
+                "cause": ("WPS/Excel 在靠近屏幕底部的单元格上弹右键菜单时，菜单会向上翻转并被顶部钳位，"
+                          "菜单项实际落在录制锚点上方 300~450px；旧版却按目标格下移量把识图搜索窗口"
+                          "往下平移，真正的「复制 / 选择性粘贴」菜单项根本不在搜索范围内，"
+                          "自动跳过后该行就没有复制或粘贴成功（统计仍显示失败 0、跳过极少）。"),
+                "evidence": (f"前置右键点击：{menu_click['detail'][:200]}；\n"
+                             f"菜单项识图失败：{fail['detail'][:260]}"),
+                "advice": ("① 升级到 v0.0.67 及以上：菜单项步骤的搜索范围同时覆盖「翻转后顶部位置」与"
+                           "「顺移后位置」，并以菜单项模板 + 紧邻菜单行外圈 + 落点局部高一致放行，"
+                           "不再只按目标格下移量单向平移 ROI；② 无需重新录制任务。"),
+            }
+
     # ---- 3. 录制的纯色空白区域误拦 ----
     if fail is not None and "识图复核未通过" in fail["detail"]:
         sc = _scores(fail["detail"])
