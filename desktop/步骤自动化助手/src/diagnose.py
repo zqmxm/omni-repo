@@ -416,6 +416,43 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
                            "② 若暂不升级，可先把目标程序窗口打开/固定在任务栏原位再运行。"),
             }
 
+    # ---- 3.12 任务栏图标重排/色偏补偿误点相邻图标（v0.0.63 及更早）----
+    tb_wrong = []
+    for e in seg:
+        if e.get("kind") != "match_ok" or "任务栏图标" not in e.get("detail", ""):
+            continue
+        xy = (e.get("extra") or {}).get("click_xy") or []
+        if len(xy) != 2 or xy[1] < 1550:
+            continue
+        sm = re.search(r"第\s*(\d+)\s*步", e.get("detail", ""))
+        if not sm:
+            continue
+        prefix = f"第 {sm.group(1)} 步"
+        st = next((s for s in seg if s.get("kind") == "step_start"
+                   and (s.get("detail", "").startswith(prefix)
+                        or f"· {prefix}" in s.get("detail", ""))), None)
+        if not st:
+            continue
+        cfg = (st.get("extra") or {}).get("config") or {}
+        ra = cfg.get("recorded_anchor") or []
+        if len(ra) >= 4 and ra[2] > 0:
+            ax = ra[0] * 2880.0 / ra[2]
+            if abs(xy[0] - ax) > 120:
+                tb_wrong.append((sm.group(1), int(xy[0]), int(ax)))
+    if tb_wrong:
+        return {
+            "tag": "任务栏图标重排导致点中相邻图标（v0.0.63 及更早）",
+            "level": "ERROR",
+            "title": "任务栏图标运行态补偿放行了相邻图标，实际点到了别的程序",
+            "cause": ("Windows 任务栏图标会随固定/运行分组整体重排，录制落点已偏移 ~200px；"
+                      "v0.0.63 仅按整块背景与外圈色差补偿，未核对图标本身，于是把相邻图标当成目标，"
+                      "表现为点任务栏切不出目标窗口、后续页面/表格步骤连锁跳过。"),
+            "evidence": "；".join(f"第 {s} 步实际点 x={x}，录制落点 x={a}（偏移 {x - a:+d}px）"
+                                 for s, x, a in tb_wrong[:6]),
+            "advice": ("① 升级到 v0.0.64 及以上：按图标中心 60% 核心相关度认图标（真图标 0.95~0.98，"
+                       "相邻 <=0.72），并在整个任务栏条带内重排兜底；② 无需重新录制任务。"),
+        }
+
     # ---- 4. 场景漂移 / 被其他窗口遮挡 ----
     drift = next((e for e in seg if e.get("kind") == "scene_drift"), None)
     if fail is not None and (drift is not None or "画面整体比对" in fail["detail"]
@@ -627,6 +664,36 @@ def _classify(fail: dict | None, evs: list[dict], ctx: dict,
             "evidence": old_skip["detail"][:300],
             "advice": "升级到 v0.0.54 及以上：保留原菜单点击，按表格行高把鼠标移到本轮目标格再右键单击弹菜单；逐行复制的起始行文字会自动用于后续搜索。",
         }
+
+    # ---- 13.7 v0.0.64 及更早：逐轮搜索词未跟随最近复制内容（隐性错行）----
+    copy_conv = [e for e in seg if e.get("kind") == "paste_row_menu_converted"
+                 and (e.get("extra") or {}).get("mode") == "copy"]
+    auto_in = [e for e in seg if e.get("kind") == "auto_clipboard_input"]
+    loops_run = max([int((e.get("extra") or {}).get("loop") or 0) for e in seg
+                     if e.get("kind") == "step_start"] or [0])
+    if copy_conv and loops_run >= 2 and not auto_in:
+        fixed_repeat: dict[str, int] = {}
+        for e in seg:
+            if e.get("kind") != "action_input":
+                continue
+            ex = e.get("extra") or {}
+            txt = str(ex.get("text") or "").strip()
+            if txt and not ex.get("input_from_clipboard"):
+                fixed_repeat[txt] = fixed_repeat.get(txt, 0) + 1
+        repeat_txt = next((t for t, c in fixed_repeat.items() if c >= 2), "")
+        if repeat_txt:
+            return {
+                "tag": "逐轮搜索词未跟随复制内容（隐性错行，v0.0.64 及更早）", "level": "WARN",
+                "title": "运行统计显示成功，但第 2 轮起搜索框仍贴第一行的固定文字",
+                "cause": ("第 1 轮逐行复制菜单项若因识图复核未通过被跳过，旧版「靠剪贴板文本学习"
+                          "后续搜索输入步」的机制不会触发，于是第 2/3 轮继续搜索第一行站点名，"
+                          "取回的项目编码也全是第一行的；Excel 看似填满，实际逐行不对应。"),
+                "evidence": (f"共运行 {loops_run} 轮，未触发「输入文字自动改用最近复制的内容」；"
+                             f"固定文字 {repeat_txt[:30]!r} 被重复粘贴 {fixed_repeat[repeat_txt]} 次"),
+                "advice": ("升级到 v0.0.65 及以上：新增结构兜底学习（逐行复制与逐行粘贴之间唯一的"
+                           "固定文字输入步自动跟随最近复制内容），且菜单项识图失败时重弹右键菜单重试；"
+                           "无需重新录制任务。"),
+            }
 
     auto_skips = [e for e in seg if e.get("kind") == "auto_failure_choice"]
     if auto_skips:

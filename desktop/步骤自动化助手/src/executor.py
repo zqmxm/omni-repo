@@ -848,6 +848,42 @@ class Executor:
         self._menu_row_last_shift_y = ty - ey
         return StepResult(True, msg)
 
+    def _retry_menu_click(self, idx: int, step: dict) -> StepResult:
+        """右键菜单项识图复核未通过时，重弹一次前置右键菜单再重试菜单项点击。
+
+        典型场景：目标格右键因焦点/残留菜单未真正弹出，菜单项模板整块对不上；
+        仅重试菜单项本身不会让菜单重新出现，补一次真实右键即可恢复。
+        """
+        parent = getattr(self, "_menu_parent_step", {}).get(idx)
+        if not parent:
+            return StepResult(False, "无前置右键菜单步骤", need_choice=True)
+        p_idx, p_step = parent
+        shift_y = float(getattr(self, "_menu_row_last_shift_y", 0.0) or 0.0)
+        try:
+            if abs(shift_y) > 0.5:
+                stride = int(p_step.get("_menu_row_stride", 1) or 1)
+                shift_rows = max(1, (self.loop_i - 1) * stride)
+                row_h = abs(shift_y) / shift_rows
+                pr = self._shifted_cell_click(p_step, p_idx, shift_y,
+                                              right_click=True, shift_rows=shift_rows,
+                                              row_h=row_h)
+            else:
+                pr = self._click_image(p_step, idx=p_idx)
+            if not pr.ok:
+                return StepResult(False, f"重弹右键菜单失败：{pr.message}")
+            time.sleep(0.45)
+            eff = dict(step)
+            if abs(shift_y) > 0.5:
+                eff["_roi_shift_y"] = shift_y
+            r = self._click_image(eff, idx=idx)
+            if r.ok:
+                self._log("INFO", f"第 {idx} 步 · 重弹右键菜单后重试菜单项成功")
+                self._event("menu_reclick_ok", f"第 {idx} 步 · 重弹右键菜单后重试菜单项成功",
+                            extra={"step": idx, "parent_step": p_idx, "loop": self.loop_i})
+            return r
+        except Exception as e:
+            return StepResult(False, f"重试右键菜单异常：{friendly_error(e)}")
+
     def run(self, task: dict, loops: int = 1) -> dict:
         """执行整个任务，返回统计。loops<=0 表示无限循环，直到用户点「停止」。"""
         stats = {"loops": 0, "steps": 0, "ok": 0, "failed": 0, "skipped": 0}
@@ -931,6 +967,35 @@ class Executor:
             self._event("paste_row_menu_converted", msg,
                         extra={"step": i, "menu_step": i + 1, "source_step": src_i,
                                "mode": row_mode})
+        # 记录每个「右键菜单项」对应的前置右键单击步骤，供菜单识图失败时重弹菜单重试
+        self._menu_parent_step: dict[int, tuple[int, dict]] = {}
+        for i, conv in self._menu_row_converted.items():
+            if str(conv.get("_menu_row_mode", "") or ""):
+                self._menu_parent_step[i + 1] = (i, conv)
+        # v0.0.65：第 1 轮复制菜单项偶发识图未通过时，靠剪贴板文本学习不到后续搜索输入步，
+        # 第 2 轮起就会继续搜第一行的固定文字、贴回第一行的项目编码。
+        # 结构兜底：存在「逐行复制菜单项」时，在它与「逐行粘贴菜单项」之间若只有 1 个
+        # 固定文字输入步（典型链路：复制站点名 → 搜索 → 复制编码 → 粘贴编码），
+        # 直接把它标为跟随最近复制内容，保证逐轮业务数据严格对应。
+        if self._row_copy_menu_steps and not self._clipboard_input_idxs:
+            copy_first = min(self._row_copy_menu_steps)
+            paste_steps = self._menu_item_steps - self._row_copy_menu_steps
+            paste_first = min(paste_steps) if paste_steps else len(steps) + 1
+            text_idxs = [j for j in range(copy_first + 1, min(paste_first, len(steps) + 1))
+                         if str(steps[j - 1].get("text", "")).strip()
+                         and not steps[j - 1].get("input_from_clipboard")
+                         and not steps[j - 1].get("paste_row_auto")
+                         and not steps[j - 1].get("copy_row_auto")]
+            if len(text_idxs) == 1:
+                j = text_idxs[0]
+                self._clipboard_input_idxs.add(j)
+                msg = (f"第 {j} 步位于第 {copy_first} 步逐行复制与第 {paste_first} 步逐行粘贴之间，"
+                       f"且是唯一固定文字输入步；第 2 轮起自动改用最近复制的内容，逐行搜索对应名称")
+                self._log("INFO", msg)
+                self._event("auto_clipboard_input_learned", msg,
+                            extra={"step": j, "copy_menu_step": copy_first,
+                                   "recorded_text": str(steps[j - 1].get("text", ""))[:80],
+                                   "method": "structure"})
         try:
             loop_i = 0
             while infinite or loop_i < loops:
@@ -992,7 +1057,7 @@ class Executor:
                                     extra={"loop": loop_i, "step": idx, "cost": round(cost, 2)},
                                     screenshot=shot)
                         self._log("OK", f"第 {idx} 步成功（耗时 {cost:.1f} 秒）：{result.message}")
-                        if loop_i == 1 and idx in self._row_copy_menu_steps and not self._row_copy_first_text:
+                        if idx in self._row_copy_menu_steps and not self._row_copy_first_text:
                             self._learn_row_copy_input(steps, idx)
                     else:
                         if getattr(self, "_auto_skip_active", False):
@@ -1081,6 +1146,9 @@ class Executor:
                 else:
                     r = self._click_image(step, idx=idx)
                 self._log("DEBUG", f"第 {idx} 步 · 鼠标动作：{r.message}")
+                if not r.ok and idx in getattr(self, "_menu_parent_step", {}):
+                    r = self._retry_menu_click(idx, step)
+                    self._log("DEBUG", f"第 {idx} 步 · 重弹右键菜单重试结果：{r.message}")
                 if not r.ok:
                     return r
                 done.append(r.message)
@@ -1253,10 +1321,90 @@ class Executor:
         c = cands[0]
         return c["cx"], c["cy"], c["scale"], c["score"]
 
+    @staticmethod
+    def _taskbar_icon_glyph(tpl: np.ndarray) -> tuple[int, int, int, int] | None:
+        """提取任务栏图标的彩色字形区域（最大高饱和连通域，排除背景/状态条/相邻图标）。"""
+        hsv = cv2.cvtColor(tpl, cv2.COLOR_BGR2HSV)
+        mask = ((hsv[:, :, 1] > 90) & (hsv[:, :, 2] > 90)).astype(np.uint8)
+        h, w = mask.shape
+        mask[:int(h * 0.08), :] = 0
+        mask[int(h * 0.92):, :] = 0
+        mask[:, :int(w * 0.08)] = 0
+        mask[:, int(w * 0.92):] = 0
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+        comps = [s for s in stats[1:] if s[4] >= 120]
+        if not comps:
+            return None
+        x, y, bw, bh, _ = max(comps, key=lambda s: s[4])
+        pad = 2
+        return (max(0, x - pad), max(0, y - pad),
+                min(w, x + bw + pad), min(h, y + bh + pad))
+
+    @staticmethod
+    def _taskbar_icon_candidates(tpl: np.ndarray, screen: np.ndarray,
+                                 min_core: float = 0.85) -> list[dict]:
+        """任务栏重排兜底：只按图标彩色字形搜索，不受悬停高亮/壁纸/网格背景变化影响。
+
+        整块模板含任务栏背景与运行态状态条，切换窗口时背景可能由桌面壁纸变成
+        Excel 网格，整块相关度掉到 0.4~0.5 连候选都进不去；图标字形始终稳定
+        （真机实测真图标 0.96~0.98，相邻图标 <=0.72）。
+        """
+        box = Executor._taskbar_icon_glyph(tpl)
+        if box is None:
+            return []
+        gx0, gy0, gx1, gy1 = box
+        glyph = tpl[gy0:gy1, gx0:gx1]
+        gh, gw = glyph.shape[:2]
+        sh, sw = screen.shape[:2]
+        y_lo = max(0, sh - 220)
+        res = cv2.matchTemplate(screen[y_lo:sh, :], glyph, cv2.TM_CCOEFF_NORMED)
+        flat = res.ravel()
+        cands: list[dict] = []
+        for idx in np.argsort(flat)[-80:][::-1]:
+            v = float(flat[idx])
+            if v < min_core:
+                break
+            py, px = np.unravel_index(idx, res.shape)
+            cx, cy = px + gw / 2.0, y_lo + py + gh / 2.0
+            if cy < sh - 120:
+                continue
+            if any(abs(cx - p["cx"]) < 60 and abs(cy - p["cy"]) < 60 for p in cands):
+                continue
+            th, tw = tpl.shape[:2]
+            left = min(max(0, int(round(cx - (gx0 + gw / 2.0)))), max(0, sw - tw))
+            top = min(max(0, int(round(cy - (gy0 + gh / 2.0)))), max(0, sh - th))
+            full = _corr(_safe_crop(screen, left, top, tw, th), tpl) or 0.0
+            cands.append({"left": left, "top": top, "nw": tw, "nh": th,
+                          "scale": 1.0, "score": round(full, 4), "cx": cx, "cy": cy,
+                          "glyph_score": round(v, 4), "icon_core": round(v, 4),
+                          "taskbar_reflow": True})
+        return cands
+
+    @staticmethod
+    def _icon_core_corr(cand: dict, tpl: np.ndarray, screen: np.ndarray) -> float | None:
+        """任务栏图标中心 60% 核心相关度：区分相邻图标的关键证据。
+
+        真机实测：同一图标在不同运行/悬停态下核心相关 0.95~0.98，
+        相邻图标即使整块背景相似也只有 <=0.72，可据此可靠认出图标本身。
+        """
+        nw, nh = cand["nw"], cand["nh"]
+        left, top = cand["left"], cand["top"]
+        ch, cw = max(8, int(nh * 0.6)), max(8, int(nw * 0.6))
+        y0, x0 = (nh - ch) // 2, (nw - cw) // 2
+        scaled = cv2.resize(tpl, (nw, nh),
+                            interpolation=cv2.INTER_AREA if cand["scale"] < 1 else cv2.INTER_CUBIC)
+        patch = _safe_crop(screen, left + x0, top + y0, cw, ch)
+        if patch is None or patch.shape[:2] != (ch, cw):
+            return None
+        v = _corr(patch, scaled[y0:y0 + ch, x0:x0 + cw])
+        return None if v is None else float(v)
+
     def _verify_candidate(self, cand: dict, tpl: np.ndarray, ctx: np.ndarray | None,
                           pad: int, rx: float, ry: float, screen: np.ndarray,
                           verify_enabled: bool, confidence: float,
-                          core_match: bool = False) -> dict:
+                          core_match: bool = False,
+                          anchor_xy: tuple[float, float] | None = None,
+                          taskbar_reflow: bool = False) -> dict:
         """识图复核：确认候选位置与用户框选的「是同一个地方」，而非仅靠坐标。
 
         核对三层证据：
@@ -1331,24 +1479,36 @@ class Executor:
         uniform_tint = _uniform_tint_ok(
             ring_bad, ring_bad_max, ring_score, ring_min,
             ctx_ok, anchor_ok, tpl_score, score_min, comp_bad, side_bad, side_comp)
-        # 真机实测：任务栏图标在「已运行/未运行」之间切换时，底部状态条与相邻图标
-        # 会让紧邻外圈坏点升到 0.32~0.35，但图标本身(模板0.75~0.87)与上下文
-        # (0.69~0.72)高度一致。仅对任务栏区域、高核心分、外圈结构仍相似时放行，
-        # 避免把「切回 Excel/浏览器」这种系统级图标误判为失败导致全线跳过。
+        # 真机实测：Windows 任务栏图标会随「已运行/未运行」切换底部状态条，且图标位置
+        # 会因固定/运行分组重排而整体平移 ~200px。旧版只按外圈色差放行，会把相邻图标
+        # 误认成目标（点到别的图标），或把真图标拦下（回 Excel 粘贴全线跳过）。
+        # 现以「图标中心 60% 核心相关度」区分是否同一个图标：真图标 0.95~0.98，相邻 <=0.72。
+        in_taskbar = cand.get("top", 0) >= screen.shape[0] - 160
+        icon_core = cand.get("glyph_score")
+        if icon_core is None and in_taskbar:
+            icon_core = self._icon_core_corr(cand, tpl, screen)
+        icon_same = icon_core is not None and icon_core >= 0.85
+        near_anchor = False
+        if anchor_xy is not None:
+            cpx = left + nw * rx
+            cpy = top + nh * ry
+            near_anchor = abs(cpx - anchor_xy[0]) <= 72 and abs(cpy - anchor_xy[1]) <= 72
         taskbar_tint = False
-        if (ring_bad is not None and ring_bad > ring_bad_max and not uniform_tint
-                and cand.get("top", 0) >= screen.shape[0] - 160
-                and ctx_ok and ctx_score is not None and ctx_score >= 0.65
-                and ring_score is not None and ring_score >= 0.55
-                and (ring_bad is None or ring_bad <= 0.42)
-                and ((tpl_score >= max(0.84, score_min))
-                     or (tpl_score >= max(0.72, score_min - 0.08)
-                         and anchor_score is not None and anchor_score >= 0.22))):
-            taskbar_tint = True
+        if in_taskbar and icon_same and not uniform_tint:
+            if (near_anchor and ctx_ok and ctx_score is not None and ctx_score >= 0.62
+                    and ring_bad is not None and ring_bad <= 0.45):
+                taskbar_tint = True  # 录制位置附近：运行态状态条/外圈变化补偿
+            elif taskbar_reflow and tpl_score >= 0.72 and (ctx_score is None or ctx_score >= 0.55):
+                taskbar_tint = True  # 任务栏整体重排：按图标核心重新定位
         if taskbar_tint:
             anchor_ok = True  # 任务栏状态条变化会拉低落点局部相关，核心图标与上下文已足够
         ring_ok = ring_score is None or (ring_score >= ring_min and (
             ring_bad is None or ring_bad <= ring_bad_max or uniform_tint or taskbar_tint))
+        score_ok = tpl_score >= score_min or (taskbar_reflow and icon_same and tpl_score >= 0.30)
+        if taskbar_reflow and icon_same and not uniform_tint:
+            ctx_ok = True  # 图标核心 0.85+ 已足以确认是同一个图标，忽略背景/状态条变化
+            ring_ok = True
+            anchor_ok = True
         if uniform_tint or taskbar_tint:
             bad_for_score = comp_bad if comp_bad is not None else 0.0
         else:
@@ -1371,9 +1531,12 @@ class Executor:
         if uniform_tint:
             reasons.append("外圈均匀色偏已补偿（同一按钮悬停/激活态配色变化）")
         if taskbar_tint:
-            reasons.append("任务栏图标运行态外圈变化已补偿（高核心分+上下文一致）")
+            reasons.append("任务栏图标核心一致（运行态/重排补偿）")
+        elif taskbar_reflow and icon_same:
+            reasons.append(f"任务栏图标核心一致({icon_core:.3f})，已忽略背景与状态条变化")
         return {
-            "passed": tpl_score >= score_min and ctx_ok and ring_ok and anchor_ok,
+            "passed": score_ok and ctx_ok and ring_ok and anchor_ok,
+            "icon_core": None if icon_core is None else round(icon_core, 4),
             "core_match": core_match,
             "uniform_tint": uniform_tint,
             "taskbar_tint": taskbar_tint,
@@ -1864,6 +2027,13 @@ class Executor:
         for attempt in range(1, retries + 1):
             diag: list = []
             try:
+                ap_scan = self._recorded_anchor_point(step)
+                anchor_xy = None
+                taskbar_step = False
+                if ap_scan is not None:
+                    anchor_xy = (ap_scan[0] * sw / ap_scan[2], ap_scan[1] * sh / ap_scan[3])
+                    taskbar_step = anchor_xy[1] >= sh - 160
+
                 def _scan():
                     if flat_anchor:
                         # 纯色空白模板没有可辨识特征：直接按录制落点换算并用背景+同场景把关
@@ -1882,7 +2052,8 @@ class Executor:
                     for cand in cands:
                         v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
                                                    screen_bgr, verify_enabled, confidence,
-                                                   core_match=bool(cand.get("core_match")))
+                                                   core_match=bool(cand.get("core_match")),
+                                                   anchor_xy=anchor_xy)
                         chk.append((cand, v))
                     passed = [(c, v) for c, v in chk if v["passed"]]
                     if not passed:
@@ -1891,11 +2062,34 @@ class Executor:
                         ac = self._anchor_candidate(step, tpl_img, rx, ry, screen_bgr, sw, sh)
                         if ac is not None:
                             v = self._verify_candidate(ac, tpl_img, ctx_img, pad, rx, ry,
-                                                       screen_bgr, verify_enabled, confidence)
+                                                       screen_bgr, verify_enabled, confidence,
+                                                       anchor_xy=anchor_xy)
                             chk.append((ac, v))
                             if v["passed"]:
                                 passed.append((ac, v))
                                 cands.append(ac)
+                    if not passed and roi is not None and verify_enabled and taskbar_step:
+                        # 任务栏图标会随固定/运行分组整体重排，录制的 ROI 可能整体错过真图标。
+                        # 在整个任务栏条带内按「图标核心一致」重新定位，避免误点相邻图标。
+                        tb_cands = self._taskbar_icon_candidates(tpl_img, screen_bgr, min_core=0.85)
+                        for cand in tb_cands:
+                            v = self._verify_candidate(cand, tpl_img, ctx_img, pad, rx, ry,
+                                                       screen_bgr, verify_enabled, confidence,
+                                                       core_match=bool(cand.get("core_match")),
+                                                       anchor_xy=anchor_xy,
+                                                       taskbar_reflow=True)
+                            cand["taskbar_reflow"] = True
+                            chk.append((cand, v))
+                            if v["passed"]:
+                                passed.append((cand, v))
+                                cands.append(cand)
+                        if passed:
+                            best = max(passed, key=lambda item: item[1]["combined"])
+                            self._event("taskbar_reflow",
+                                        f"第 {idx} 步 · 任务栏图标重排后按图标核心重新定位",
+                                        extra={"step": idx, "recorded_xy": [round(anchor_xy[0]), round(anchor_xy[1])],
+                                               "found_xy": [round(best[0]["cx"]), round(best[0]["cy"])],
+                                               "icon_core": best[1].get("icon_core")})
                     return cands, passed, chk
 
                 candidates, passed, checked = _scan()
