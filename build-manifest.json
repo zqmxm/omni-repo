@@ -127,6 +127,15 @@
       "auto_build": true,
       "release_mode": "v2-唯一tag",
       "build_hint": "PyInstaller onefile；python build.py；依赖见 requirements.txt（官方 Python 3.11 自带 tkinter）"
+    },
+    {
+      "name": "模板方案批量生成器",
+      "dir": "desktop/模板方案批量生成器",
+      "kind": "python-exe",
+      "artifact": "模板方案批量生成器.exe",
+      "runner": "windows-latest",
+      "ascii_name": "mobanfanganpiliangshengchengqi",
+      "auto_build": true
     }
   ],
   "_备份规则": "v2 永不覆盖：每次 publish / 每次 push 触发 auto-backup 都生成全局唯一 tag，历史 Release 一律保留，不删不覆盖",
